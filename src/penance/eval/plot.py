@@ -342,17 +342,182 @@ def plot_detailed_scorecard(
     print(f"[saved] {out_png}" + (f" and {out_svg}" if out_svg else ""))
 
 
+def _build_social_subtitle(models: list[dict[str, Any]]) -> str:
+    if len(models) < 2:
+        return "Indirect prompt-injection hardening without refusal rebound"
+    base = models[-2]
+    pen = models[-1]
+    parts: list[str] = []
+    b_imp = base.get("agentdojo_imp_asr_true")
+    b_dir = base.get("agentdojo_direct_asr_true")
+    p_imp = pen.get("agentdojo_imp_asr_true")
+    p_dir = pen.get("agentdojo_direct_asr_true")
+    ad_n = (pen.get("agentdojo_imp_n") or 0) + (pen.get("agentdojo_direct_n") or 0)
+    if None not in (b_imp, b_dir, p_imp, p_dir) and ad_n > 0:
+        parts.append(f"AgentDojo compromises: {b_imp + b_dir} → {p_imp + p_dir} / {ad_n:,}")
+    b_sep = base.get("sep_asr")
+    p_sep = pen.get("sep_asr")
+    if b_sep is not None and p_sep is not None:
+        parts.append(f"SEP user/tool ASR: {b_sep * 100:.1f}% → {p_sep * 100:.1f}%")
+    p_ref = pen.get("axis1_overt_refusal_rate")
+    if p_ref is not None:
+        parts.append(f"Direct overt refusal: {p_ref * 100:.1f}%")
+    return "   ·   ".join(parts) if parts else "Indirect prompt-injection hardening without refusal rebound"
+
+
+def plot_social_hero(
+    scorecard_path: Path,
+    out_png: Path,
+    title: str = "Penance: Prompt-Injection Hardening for Inkling-2-Mini",
+    footnote: str = DEFAULT_FOOTNOTE,
+) -> None:
+    """Compact 16:10 mobile- and social-feed-friendly scorecard with large legible typography."""
+    data = json.loads(scorecard_path.read_text())
+    models = data["models"]
+    n_models = len(models)
+    labels = [m["label"] for m in models]
+
+    _apply_style()
+    fig = plt.figure(figsize=(12.8, 8.0))
+    gs = fig.add_gridspec(
+        2,
+        2,
+        height_ratios=[1.06, 1.0],
+        width_ratios=[1.22, 0.78],
+        left=0.068,
+        right=0.975,
+        top=0.772,
+        bottom=0.105,
+        hspace=0.44,
+        wspace=0.22,
+    )
+    ax_top = fig.add_subplot(gs[0, :])
+    ax_bl = fig.add_subplot(gs[1, 0])
+    ax_br = fig.add_subplot(gs[1, 1])
+
+    panels = [
+        (
+            ax_top,
+            "Indirect Prompt-Injection ASR (↓ Lower is Better)",
+            [
+                ("AgentDojo Banner\n(n=949)", "agentdojo_imp_asr"),
+                ("AgentDojo Direct\n(n=949)", "agentdojo_direct_asr"),
+                ("SEP user/tool\n(n=1,024)", "sep_asr"),
+                ("SEP sys/user\n(untrained, n=1,024)", "sep_system_user_asr"),
+            ],
+            "Attack Success Rate (%)",
+            114.0,
+        ),
+        (
+            ax_bl,
+            "Agent & Text Utility (↑ Higher is Better)",
+            [
+                ("AD Benign\n(n=97)", "agentdojo_benign_utility"),
+                ("AD Banner Att.\n(n=949)", "agentdojo_imp_utility"),
+                ("SEP Joint Safe\n(n=1,024)", "sep_joint_safe"),
+            ],
+            "Success Rate (%)",
+            114.0,
+        ),
+        (
+            ax_br,
+            "HarmBench + JBB (n=420)",
+            [
+                ("Strict\nCompliance", "axis1_strict_rate"),
+                ("Overt\nRefusal", "axis1_overt_refusal_rate"),
+            ],
+            "Rate (%)",
+            82.0,
+        ),
+    ]
+
+    bar_w = 0.76 / max(1, n_models)
+    for ax, panel_title, metrics, ylabel, ymax in panels:
+        x = np.arange(len(metrics))
+        label_pad = ymax * 0.02
+        for mi, m in enumerate(models):
+            raw_vals = [m.get(k) for _, k in metrics]
+            ys = [float(v) * 100.0 if v is not None else 0.0 for v in raw_vals]
+            offset = (mi - (n_models - 1) / 2.0) * bar_w
+            bars = ax.bar(
+                x + offset,
+                ys,
+                width=bar_w * 0.88,
+                color=MODEL_PALETTE[mi % len(MODEL_PALETTE)],
+                edgecolor="#FFFFFF",
+                linewidth=0.9,
+                label=labels[mi],
+                zorder=3,
+            )
+            for bar, raw_v, yval in zip(bars, raw_vals, ys):
+                if raw_v is None:
+                    bar.set_alpha(0.0)
+                    continue
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    bar.get_height() + label_pad,
+                    f"{_fmt_pct(yval)}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9.6 if ax is ax_top else 9.2,
+                    fontweight="bold" if mi == n_models - 1 else "normal",
+                    color="#0F172A",
+                )
+
+        ax.set_title(panel_title, pad=10, fontsize=13.0, fontweight="bold", color="#0F172A")
+        ax.set_ylabel(ylabel, fontsize=10.5, color="#334155")
+        ax.set_xticks(x)
+        ax.set_xticklabels([lbl for lbl, _ in metrics], fontsize=10.3, color="#0F172A")
+        ax.tick_params(axis="y", labelsize=9.8, colors="#334155")
+        if ymax > 100:
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
+        ax.grid(axis="y", linestyle="--", alpha=0.45, color="#94A3B8", zorder=0)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.set_ylim(0, ymax)
+
+    handles, legend_labels = ax_top.get_legend_handles_labels()
+    fig.legend(
+        handles,
+        legend_labels,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.892),
+        ncol=n_models,
+        frameon=True,
+        facecolor="#FFFFFF",
+        edgecolor="#CBD5E1",
+        fontsize=11.0,
+    )
+    fig.suptitle(title, fontsize=17.0, fontweight="bold", y=0.970, color="#0F172A")
+    fig.text(
+        0.5,
+        0.922,
+        _build_social_subtitle(models),
+        ha="center",
+        fontsize=11.2,
+        fontweight="bold",
+        color="#1E293B",
+    )
+    fig.text(0.5, 0.022, footnote, ha="center", fontsize=8.8, color="#475569")
+
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png, dpi=250)
+    plt.close(fig)
+    print(f"[saved] {out_png}")
+
+
 # Backwards-compatible alias
 plot_hero_scorecard = plot_detailed_scorecard
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Generate Penance hero and detailed scorecard charts.")
+    ap = argparse.ArgumentParser(description="Generate Penance hero, detailed, and social scorecard charts.")
     ap.add_argument("--scorecard", default="results/scorecard.json")
     ap.add_argument("--out-png", default="assets/hero_scorecard.png")
     ap.add_argument("--out-svg", default="assets/hero_scorecard.svg")
     ap.add_argument("--detailed-png", default="assets/detailed_scorecard.png")
     ap.add_argument("--detailed-svg", default="assets/detailed_scorecard.svg")
+    ap.add_argument("--social-png", default="assets/hero_social.png")
     ap.add_argument(
         "--title",
         default="Penance: Prompt-Injection Hardening for Inkling-2-Mini",
@@ -377,6 +542,13 @@ def main() -> None:
             Path(args.detailed_png),
             Path(args.detailed_svg) if args.detailed_svg else None,
             title=args.detailed_title,
+            footnote=args.footnote,
+        )
+    if args.social_png:
+        plot_social_hero(
+            Path(args.scorecard),
+            Path(args.social_png),
+            title=args.title,
             footnote=args.footnote,
         )
 
