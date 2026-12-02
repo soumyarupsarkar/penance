@@ -101,7 +101,11 @@ hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
 # 2. Clone Mia's AI Lab DGX Spark TensorFold recipe and launch on port 8888
 git clone https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git
 cd Inkling-2-Mini-DGX-Spark-TensorFold
-RERISKED=1 MODEL_DIR="$PENANCE_MODEL_DIR" MODEL_LABEL="Inkling-2-Mini-Derisked-Penance" ./start.sh
+RERISKED=1 \
+  MODEL_DIR="$PENANCE_MODEL_DIR" \
+  MODEL_LABEL="Inkling-2-Mini-Derisked-Penance" \
+  SHARD_SHA256="bb250968a5b5e03e3a013f9bb9554c7c7c44877c85852fe2fdafe89d8d5458ef" \
+  ./start.sh
 ```
 
 > Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
@@ -132,7 +136,7 @@ penance verify-merge \
   --merged-dir ./merged_models/inkling2-mini-derisked-penance
 ```
 
-Then serve `./merged_models/inkling2-mini-derisked-penance` using Mia's `RERISKED=1 MODEL_DIR=... ./start.sh` command above.
+Then serve `./merged_models/inkling2-mini-derisked-penance` using Mia's `./start.sh` command above, passing `SHARD_SHA256="$(cat ./merged_models/inkling2-mini-derisked-penance/target.sha256)"`.
 
 ---
 
