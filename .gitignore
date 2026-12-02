@@ -1,0 +1,19 @@
+# Secrets & local environments
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Raw eval transcripts, datasets, checkpoints, and vendor clones (never commit raw harmful prompts/outputs)
+runs/
+vendor/
+checkpoints/
+merged_models/
+models/
+hf_adapter/
+*.safetensors.tmp
+*.lock

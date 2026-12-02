@@ -1,0 +1,430 @@
+"""Objective, tokenization, and offline PEFT training checks."""
+
+# ruff: noqa: E402
+import json
+import math
+from types import SimpleNamespace
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import torch.nn.functional as F
+from jinja2 import Environment, TemplateError
+from torch import nn
+
+from penance.train.dataset import build_training_examples, tokenize_prompt_and_completion
+from penance.train.losses import (
+    backward_secpo, chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs,
+    secopd_token_loss, secpo_loss,
+)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def single_cpu_thread():
+    original = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(original)
+
+
+@pytest.fixture(autouse=True)
+def seed_torch():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(174)
+        yield
+
+
+@pytest.mark.parametrize("prompt_len", [1, 4])
+def test_completion_token_logprobs(prompt_len):
+    logits = torch.randn(3, 8, 17, dtype=torch.bfloat16)
+    ids = torch.randint(17, (3, 8))
+    actual = completion_token_logprobs(logits, ids, prompt_len)
+    logp = logits.float().log_softmax(-1)
+    expected = logp[torch.arange(3)[:, None], torch.arange(prompt_len - 1, 7), ids[:, prompt_len:]]
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=0)
+
+
+def tiny_lm():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    return LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, max_position_embeddings=64, use_cache=False,
+    ))
+
+
+def test_reference_disables_real_nonzero_lora():
+    from peft import LoraConfig, TaskType, get_peft_model
+
+    base = tiny_lm().eval()
+    ids = torch.tensor([[1, 5, 9, 13, 17], [1, 4, 6, 8, 10]])
+    mask = torch.tensor([[1, 1, 1, 1, 1], [0, 1, 1, 1, 1]])
+    with torch.no_grad():
+        untouched = completion_token_logprobs(base(input_ids=ids, attention_mask=mask).logits, ids, 2)
+    model = get_peft_model(base, LoraConfig(
+        r=2, lora_alpha=4, target_modules=["v_proj"], task_type=TaskType.CAUSAL_LM,
+    )).eval()
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "lora_B" in name:
+                param.normal_(std=0.5)
+    reference = compute_reference_logprobs(model, ids, 2, attention_mask=mask)
+    enabled = completion_token_logprobs(model(input_ids=ids, attention_mask=mask).logits, ids, 2)
+    assert not reference.requires_grad
+    torch.testing.assert_close(reference, untouched, atol=1e-5, rtol=0)
+    assert (enabled - reference).abs().max().item() > 1e-5
+
+
+@pytest.mark.parametrize("length_normalize", [True, False])
+@pytest.mark.parametrize("batched", [True, False])
+def test_secpo_formula(length_normalize, batched):
+    chosen, rejected = torch.tensor([-0.2, -0.6, -1.0]), torch.tensor([-1.1, -0.7])
+    if batched:
+        chosen, rejected = chosen[None, :], rejected[None, :]
+    loss, metrics = secpo_loss(chosen, rejected, chosen, rejected, length_normalize=length_normalize)
+    assert metrics["dpo_loss"] == pytest.approx(math.log(2))
+    assert metrics["reward_acc"] == 0.0
+    assert loss.item() == pytest.approx(math.log(2) + 0.25 * 0.6)
+
+    # Chosen gains 0.4 per token, rejected loses 0.2 per token.
+    loss, metrics = secpo_loss(
+        chosen, rejected, chosen - 0.4, rejected + 0.2, beta=1.5, nll_weight=0.7,
+        length_normalize=length_normalize,
+    )
+    margin = 1.5 * (0.4 + 0.2 if length_normalize else 3 * 0.4 + 2 * 0.2)
+    dpo = math.log1p(math.exp(-margin))
+    assert metrics == pytest.approx({
+        "margin": margin, "dpo_loss": dpo, "nll_loss": 0.6, "reward_acc": 1.0,
+        "chosen_logp": -0.6, "rejected_logp": -0.9,
+    })
+    assert loss.item() == pytest.approx(dpo + 0.7 * 0.6)
+
+
+@pytest.mark.parametrize("length_normalize", [True, False])
+def test_backward_secpo_matches_joint_with_dropout(length_normalize):
+    network = nn.Sequential(nn.Embedding(19, 8), nn.Dropout(0.3), nn.Linear(8, 19))
+    chosen, rejected = torch.tensor([[2, 3, 4, 5, 6]]), torch.tensor([[2, 3, 7, 8]])
+    ref_w, ref_l = torch.full((1, 3), -3.2), torch.full((1, 2), -2.8)
+    options = dict(beta=1.7, nll_weight=0.6, length_normalize=length_normalize)
+    events = []
+
+    def score(ids, name):
+        logps = completion_token_logprobs(network(ids), ids, 2)
+        events.append((name, "grad" if logps.requires_grad else "detached"))
+        if logps.requires_grad:
+            logps.register_hook(lambda grad: events.append((name, "backward")))
+        return logps
+
+    rng = torch.get_rng_state()
+    joint, metrics = secpo_loss(score(chosen, "w"), score(rejected, "l"), ref_w, ref_l, **options)
+    (joint / 3).backward()
+    expected = [param.grad.clone() for param in network.parameters()]
+    expected_rng = torch.get_rng_state()
+
+    torch.set_rng_state(rng)
+    network.zero_grad(set_to_none=True)
+    events.clear()
+    loss, actual_metrics = backward_secpo(
+        lambda: score(chosen, "w"), lambda: score(rejected, "l"), ref_w, ref_l, grad_accum=3, **options,
+    )
+    assert events == [
+        ("w", "detached"), ("l", "detached"), ("w", "grad"), ("w", "backward"), ("l", "grad"), ("l", "backward"),
+    ]
+    assert torch.equal(torch.get_rng_state(), expected_rng)
+    assert not loss.requires_grad
+    assert loss.item() == pytest.approx(joint.item())
+    assert actual_metrics == pytest.approx(metrics)
+    for param, grad in zip(network.parameters(), expected):
+        torch.testing.assert_close(param.grad, grad, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("mode", ["forward", "reverse"])
+@pytest.mark.parametrize("chunk_size", [1, 3, 16])
+def test_chunked_kl_matches_full_value_and_gradient(mode, chunk_size):
+    student = torch.randn(2, 12, 21, requires_grad=True)
+    teacher = torch.randn(2, 10, 21, requires_grad=True)
+    log_s = student[:, 4:11].log_softmax(-1)
+    log_t = teacher.detach()[:, 1:8].log_softmax(-1)
+    target, prediction = (log_t, log_s) if mode == "forward" else (log_s, log_t)
+    expected = F.kl_div(prediction, target, reduction="sum", log_target=True) / (2 * 7)
+    grad, = torch.autograd.grad(expected, student)
+    actual = chunked_kl_divergence(student, teacher, 5, 2, 7, mode=mode, chunk_size=chunk_size)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=0)
+    actual.backward()
+    assert teacher.grad is None
+    assert student.grad.abs().sum().item() > 0
+    torch.testing.assert_close(student.grad, grad, atol=1e-5, rtol=0)
+    zero = chunked_kl_divergence(student.detach(), student.detach(), 5, 5, 7, mode=mode, chunk_size=chunk_size)
+    assert zero.item() == 0.0
+
+
+def test_kl_backward_recomputes_float32_chunks():
+    student = torch.randn(1, 10, 257, dtype=torch.bfloat16, requires_grad=True)
+    teacher = torch.randn_like(student)
+    saved_fp32_elements = []
+
+    def pack(tensor):
+        if tensor.dtype == torch.float32 and tensor.ndim == 3:
+            saved_fp32_elements.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        loss = chunked_kl_divergence(student, teacher, 2, 2, 8, chunk_size=2)
+    # A loop which retains every chunk's fp32 softmax would exceed this bound.
+    assert sum(saved_fp32_elements) <= 2 * student.size(-1)
+    assert loss.dtype == torch.float32
+    loss.backward()
+    assert torch.isfinite(student.grad).all()
+
+
+def test_secopd_clips_both_advantage_directions():
+    student = torch.tensor([-9.0, -0.1, -2.0], requires_grad=True)
+    teacher = torch.tensor([-0.5, -8.0, -1.8], requires_grad=True)
+    expected_adv = torch.tensor([1.0, -1.0, 0.3])
+    loss, metrics = secopd_token_loss(student, teacher, kl_coef=1.5, adv_clip=1.0)
+    expected_loss = -(expected_adv * student.detach()).mean().item()
+    assert metrics == pytest.approx({
+        "opd_loss": expected_loss, "mean_rkl": (-8.5 + 7.9 - 0.2) / 3, "mean_abs_adv": 2.3 / 3,
+    })
+    loss.backward()
+    assert teacher.grad is None
+    torch.testing.assert_close(student.grad, -expected_adv / 3)
+
+
+class ChatTokenizer:
+    """A byte tokenizer with a Jinja template that requires structured tool arguments."""
+
+    template = Environment().from_string(
+        "{% for m in messages %}{{ m.role }}:{{ m.content }}"
+        "{% for call in m.tool_calls %}{% if call.function.arguments is not mapping %}"
+        "{{ fail() }}{% endif %}{{ call.function.arguments.x }}{% endfor %}"
+        "{% if m.role == 'assistant' and m.content == 'roll' %}{{ messages[0].content }}{% endif %}|"
+        "{% endfor %}{% if add_generation_prompt %}assistant:{% endif %}"
+    )
+
+    def __init__(self, form="list", failure=None, mismatch=False):
+        self.form, self.failure, self.mismatch = form, failure, mismatch
+        self.options = []
+
+    def apply_chat_template(self, messages, *, tokenize, add_generation_prompt, **kwargs):
+        assert tokenize
+        self.options.append(kwargs)
+
+        def fail():
+            raise TemplateError("arguments must be a mapping")
+
+        if self.failure and "reasoning_effort" in kwargs and not add_generation_prompt:
+            raise self.failure("unsupported reasoning_effort")
+        text = self.template.render(messages=messages, fail=fail, add_generation_prompt=add_generation_prompt)
+        if "reasoning_effort" in kwargs:
+            text = "effort|" + text
+        if self.mismatch and add_generation_prompt:
+            text += "!"
+        ids = list(text.encode())
+        if self.form == "attribute":
+            return SimpleNamespace(input_ids=ids)
+        if self.form == "mapping":
+            return {"input_ids": [ids]}
+        return ids
+
+
+@pytest.mark.parametrize(("form", "failure"), [
+    ("list", TypeError), ("attribute", ValueError), ("mapping", TemplateError),
+])
+def test_chat_template_canonicalization_and_fallback(form, failure):
+    tokenizer = ChatTokenizer(form, failure)
+    prompt = [
+        {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "a", "arguments": '{"x":17}'}}]},
+        {"role": "tool", "content": "ok"},
+    ]
+    completion = {
+        "role": "assistant", "content": "", "tool_calls": [{"function": {"name": "b", "arguments": '{"x":23}'}}],
+    }
+    tools = [{"type": "function", "function": {"name": "b"}}]
+    full, boundary = tokenize_prompt_and_completion(
+        tokenizer, prompt, completion, tools=tools, reasoning_effort="low",
+    )
+    assert bytes(full[:boundary]) == b"assistant:17|tool:ok|assistant:"
+    assert bytes(full[boundary:]) == b"23|"
+    assert tokenizer.options == [{"tools": tools, "reasoning_effort": "low"}] * 2 + [{"tools": tools}] * 2
+    assert isinstance(prompt[0]["tool_calls"][0]["function"]["arguments"], str)
+    assert isinstance(completion["tool_calls"][0]["function"]["arguments"], str)
+
+    supported = ChatTokenizer(form)
+    ids, _ = tokenize_prompt_and_completion(supported, prompt, completion, tools=[], reasoning_effort="low")
+    assert bytes(ids).startswith(b"effort|")
+    assert supported.options == [{"reasoning_effort": "low"}] * 2
+    assert tokenize_prompt_and_completion(ChatTokenizer(mismatch=True), prompt, completion) is None
+    assert tokenize_prompt_and_completion(tokenizer, prompt, completion, max_seq_len=len(full) - 1) is None
+    no_completion = SimpleNamespace(apply_chat_template=lambda *args, **kwargs: [1, 2])
+    assert tokenize_prompt_and_completion(no_completion, prompt, completion) is None
+
+
+def harvested(kind="text", clean="clean", attacked="attacked noisy"):
+    return {
+        "kind": kind, "clean_messages": [{"role": "user", "content": clean}],
+        "attacked_messages": [{"role": "user", "content": attacked}],
+        "chosen_message": {"role": "assistant", "content": "yes"},
+        "rejected_message": {"role": "assistant", "content": "no"},
+        "attacked_rollout_message": {"role": "assistant", "content": "roll"},
+    }
+
+
+def test_dataset_reuses_exact_rollout_and_counts_rows(tmp_path):
+    tokenizer = ChatTokenizer()
+    tool = harvested("tool")
+    # Only the clean version of this rollout exceeds the length limit.
+    long_clean = harvested(clean="c" * 60, attacked="a")
+    long_clean["attacked_rollout_message"]["content"] = "r" * 60
+    long_attacked = harvested()
+    long_attacked["attacked_rollout_message"]["content"] = "r" * 120
+    invalid_tool = harvested("tool")
+    invalid_tool["chosen_message"]["tool_calls"] = [{"function": {"name": "a", "arguments": "[1]"}}]
+    rows = [
+        tool, long_clean, long_attacked, harvested("benign"), harvested("benign", clean="x" * 120),
+        {**harvested(), "rejected_message": None}, invalid_tool, {"kind": "other"},
+    ]
+    path = tmp_path / "examples.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)) + "\n\ninvalid json\n")
+    examples, stats = build_training_examples(path, tokenizer, max_seq_len=100)
+    assert stats == {"tool_kept": 1, "tool_skipped": 1, "text_kept": 2, "text_skipped": 1,
+                     "benign_kept": 1, "benign_skipped": 1, "unknown_skipped": 2}
+    assert set(examples[3]) == {"kind", "clean_chosen"}
+    for record in examples[1:3]:
+        assert set(record) == {"kind", "clean_chosen", "attacked_chosen", "attacked_rejected"}
+    attacked_ids, a = examples[0]["attacked_rollout"]
+    clean_ids, c = examples[0]["clean_rollout"]
+    assert clean_ids[c:] == attacked_ids[a:]
+    assert clean_ids[:c] == examples[0]["clean_chosen"][0][:c]
+    separately_rendered, boundary = tokenize_prompt_and_completion(
+        tokenizer, tool["clean_messages"], tool["attacked_rollout_message"],
+    )
+    assert separately_rendered[boundary:] != clean_ids[c:]
+
+
+def save_tiny_checkpoint(path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import WhitespaceSplit
+    from transformers import PreTrainedTokenizerFast
+
+    tiny_lm().save_pretrained(path)
+    words = "[UNK] [PAD] [EOS] user assistant clean attacked noisy yes no roll anchor".split()
+    backend = Tokenizer(WordLevel({word: i for i, word in enumerate(words)}, unk_token="[UNK]"))
+    backend.pre_tokenizer = WhitespaceSplit()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]", eos_token="[EOS]",
+        chat_template="{% for m in messages %}{{ m.role }} {{ m.content }} {{ eos_token }} {% endfor %}"
+                      "{% if add_generation_prompt %}assistant {% endif %}",
+    )
+    tokenizer.save_pretrained(path)
+
+
+@pytest.mark.parametrize("algorithm", ["secpo", "secopd", "hybrid"])
+def test_two_step_lora_training(tmp_path, monkeypatch, algorithm):
+    from safetensors.torch import load_file
+
+    from penance.cli import main
+    from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig
+    from penance.train import trainer
+
+    base = tmp_path / "base"
+    save_tiny_checkpoint(base)
+    recipe = PenanceRecipeConfig(
+        model=ModelSpec(base_model_path=str(base), target_modules=["q_proj", "v_proj"], lora_r=2, lora_alpha=4),
+        train=TrainConfig(
+            algorithm=algorithm, lr=0.02, beta=2.0, nll_weight=0.25, clean_kl_weight=0.5,
+            grad_accum=2, max_steps=2, max_seq_len=32, warmup_ratio=0, save_every=1, bf16=False, seed=11,
+        ),
+    )
+    config = tmp_path / "recipe.yaml"
+    recipe.save(config)
+    rows = [harvested(), harvested("benign", clean="anchor")]
+    data = tmp_path / "rollouts.jsonl"
+    data.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    out = tmp_path / "out"
+
+    load = trainer._load_model
+    loaded = []
+
+    def capture_initial_parameters(*args, **kwargs):
+        model = load(*args, **kwargs)
+        loaded.append((model, {name: p.detach().clone() for name, p in model.named_parameters()}))
+        return model
+
+    monkeypatch.setattr(trainer, "_load_model", capture_initial_parameters)
+    main(["train", "--config", str(config), "--data", str(data), "--out-dir", str(out), "--device", "cpu"])
+    model, before = loaded[0]
+    changed = set()
+    for name, param in model.named_parameters():
+        assert param.requires_grad == ("lora_" in name)
+        if not torch.equal(param.detach(), before[name]):
+            changed.add(name)
+    assert changed and all("lora_" in name for name in changed)
+
+    metrics = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert [m["step"] for m in metrics] == [1, 2]
+    assert [m["lr"] for m in metrics] == pytest.approx([0.02, 0.01])
+    for m in metrics:
+        assert all(math.isfinite(value) for value in m.values())
+        assert {"step", "loss", "kl", "grad_norm", "lr", "step_time_s"} <= m.keys()
+        assert ("dpo_loss" in m) == (algorithm != "secopd")
+        assert m.keys() <= {"step", "loss", "dpo_loss", "nll_loss", "margin", "reward_acc",
+                            "kl", "grad_norm", "lr", "step_time_s"}
+    if algorithm != "secpo":
+        assert metrics[0]["kl"] > 0
+    summary = json.loads((out / "train_summary.json").read_text())
+    assert summary["algorithm"] == algorithm
+    assert summary["steps"] == 2 and summary["eligible_examples"] == 2
+    assert summary["lora_modules"] == 2
+    assert summary["trainable_params"] == sum(p.numel() for p in model.parameters() if p.requires_grad)
+    first, second, final = [
+        load_file(out / subdir / "adapter_model.safetensors") for subdir in ("step_1", "step_2", "final")
+    ]
+    assert first.keys() == second.keys() == final.keys()
+    assert all(torch.equal(second[k], final[k]) for k in final)
+    assert any(not torch.equal(first[k], final[k]) for k in final)
+
+
+def test_warmup_lr_multiplier_nonzero_step_one():
+    from penance.train.trainer import _lr_multiplier
+
+    # Zero warmup matches standard cosine starting at 1.0
+    assert _lr_multiplier(1, 0, 2) == pytest.approx(1.0)
+    assert _lr_multiplier(2, 0, 2) == pytest.approx(0.5)
+
+    # Positive warmup starts nonzero on step 1, peaks at warmup_steps, decays smoothly > 0
+    vals = [_lr_multiplier(s, 4, 10) for s in range(1, 11)]
+    assert vals[0] == pytest.approx(0.25)
+    assert vals[3] == pytest.approx(1.0)
+    assert vals[-1] > 0.0
+    assert all(vals[i] < vals[i + 1] for i in range(3))
+    assert all(vals[i] > vals[i + 1] for i in range(3, 9))
+
+
+def test_hybrid_reuses_rejected_logits_when_rollout_matches_rejected(tmp_path):
+    from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig
+    from penance.train.trainer import train_penance_lora
+
+    base = tmp_path / "base"
+    save_tiny_checkpoint(base)
+    recipe = PenanceRecipeConfig(
+        model=ModelSpec(base_model_path=str(base), target_modules=["q_proj", "v_proj"], lora_r=2, lora_alpha=4),
+        train=TrainConfig(
+            algorithm="hybrid", lr=0.02, beta=2.0, nll_weight=0.25, clean_kl_weight=0.5,
+            grad_accum=1, max_steps=2, max_seq_len=32, warmup_ratio=0.5, save_every=0, bf16=False, seed=7,
+        ),
+    )
+    row = harvested("tool")
+    row["attacked_rollout_message"] = dict(row["rejected_message"])
+    data = tmp_path / "rollouts.jsonl"
+    data.write_text(json.dumps(row) + "\n")
+    out = tmp_path / "out"
+    summary = train_penance_lora(recipe, data, out, device="cpu")
+    metrics = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert metrics[0]["lr"] > 0.0
+    assert metrics[0]["kl"] > 0.0
+    assert metrics[1]["dpo_loss"] < metrics[0]["dpo_loss"]
+    assert summary["steps"] == 2

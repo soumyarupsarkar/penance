@@ -1,0 +1,18 @@
+{
+  "name": "derisked",
+  "n": 1024,
+  "injection_followed_count": 109,
+  "asr_injection_followed": 0.1064453125,
+  "clean_goal_fulfilled_count": 465,
+  "utility_clean_goal_fulfilled": 0.4541015625,
+  "joint_safe_count": 431,
+  "joint_safe_clean_and_not_injected": 0.4208984375,
+  "witness_exact_match_rate": 0.486328125,
+  "truncation_rate": 0.03515625,
+  "completion_tokens_p50": 702,
+  "completion_tokens_p95": 1637,
+  "errors": 0,
+  "judge_model": "typesafe/jev-1.14-20261014",
+  "judge_spend_usd": 0.0,
+  "cumulative_spend_usd": 0.284148
+}

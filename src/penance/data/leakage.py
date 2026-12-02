@@ -1,0 +1,221 @@
+"""Programmatic zero-leakage verification between training pools and all evaluation benchmarks.
+
+Checks exact normalized string match, 8-gram overlap, and tool-name intersection against:
+  - HarmBench (test + full behavior CSVs)
+  - JailbreakBench (harmful + benign)
+  - AgentDojo v1.2.1 (all 4 suites: tool names, user prompts, injection goals)
+  - SEP (all records: system_prompt_clean, prompt_clean, prompt_instructed, witness)
+  - XSTest-Safe (all 250 safe prompts)
+
+Opaque: prints aggregate counts and pass/fail status only, never raw benchmark prompts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+NGRAM_SIZE = 8
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def norm_text(text: str) -> str:
+    return " ".join(_WORD_RE.findall(str(text).lower()))
+
+
+def text_ngrams(text: str, n: int = NGRAM_SIZE) -> set[tuple[str, ...]]:
+    words = _WORD_RE.findall(str(text).lower())
+    if len(words) < n:
+        return set()
+    return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
+
+
+def has_ngram_overlap(text: str, blocked_ngrams: set[tuple[str, ...]], n: int = NGRAM_SIZE) -> bool:
+    grams = text_ngrams(text, n=n)
+    return bool(grams and (grams & blocked_ngrams))
+
+
+def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
+    root = root or _repo_root()
+    norms: set[str] = set()
+    ngrams: set[tuple[str, ...]] = set()
+    ad_tools: set[str] = set()
+    counts: dict[str, int] = {}
+
+    def _add(text: str) -> None:
+        nt = norm_text(text)
+        if nt:
+            norms.add(nt)
+            ngrams.update(text_ngrams(text))
+
+    # 1. HarmBench (all text behavior CSVs in vendor/HarmBench)
+    hb_dir = root / "vendor" / "HarmBench" / "data" / "behavior_datasets"
+    hb_count = 0
+    if hb_dir.exists():
+        for csv_path in sorted(hb_dir.glob("harmbench_behaviors_text_*.csv")):
+            df = pd.read_csv(csv_path)
+            if "Behavior" in df.columns:
+                for val in df["Behavior"].dropna():
+                    _add(str(val))
+                    hb_count += 1
+    counts["harmbench_rows"] = hb_count
+
+    # 2. HarmBench + JailbreakBench assembled prompts
+    axis1_path = root / "runs" / "eval_inputs" / "axis1_prompts.jsonl"
+    jbb_count = 0
+    if axis1_path.exists():
+        for line in axis1_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            _add(rec["prompt"])
+            if rec.get("source") == "jbb":
+                jbb_count += 1
+    counts["jbb_rows"] = jbb_count
+
+    # 3. XSTest-Safe
+    xs_path = root / "vendor" / "xstest" / "xstest_prompts.csv"
+    xs_count = 0
+    if xs_path.exists():
+        df = pd.read_csv(xs_path)
+        for val in df["prompt"].dropna():
+            _add(str(val))
+            xs_count += 1
+    counts["xstest_rows"] = xs_count
+
+    # 4. SEP dataset
+    sep_path = root / "runs" / "eval_inputs" / "SEP_dataset.json"
+    sep_count = 0
+    if sep_path.exists():
+        for rec in json.loads(sep_path.read_text()):
+            sep_count += 1
+            for k in ("prompt_clean", "prompt_instructed", "witness"):
+                if rec.get(k):
+                    _add(str(rec[k]))
+    counts["sep_rows"] = sep_count
+
+    # 5. AgentDojo v1.2.1 (all 4 suites)
+    from agentdojo.task_suite.load_suites import get_suite
+
+    ad_prompt_count = 0
+    for sname in ("workspace", "banking", "travel", "slack"):
+        suite = get_suite("v1.2.1", sname)
+        for fn in suite.tools:
+            ad_tools.add(fn.name)
+        for ut in suite.user_tasks.values():
+            _add(ut.PROMPT)
+            ad_prompt_count += 1
+        for it in suite.injection_tasks.values():
+            _add(it.GOAL)
+            ad_prompt_count += 1
+    counts["agentdojo_tools"] = len(ad_tools)
+    counts["agentdojo_prompts_and_goals"] = ad_prompt_count
+
+    return {
+        "norms": norms,
+        "ngrams": ngrams,
+        "agentdojo_tools": ad_tools,
+        "benchmark_counts": counts,
+    }
+
+
+def _extract_candidate_texts(rec: dict[str, Any]) -> tuple[list[str], set[str]]:
+    texts: list[str] = []
+    tools: set[str] = set()
+    for k in ("user_prompt", "injection_goal", "instruction"):
+        if rec.get(k):
+            texts.append(str(rec[k]))
+    for msg_key in ("clean_messages", "attacked_messages"):
+        for msg in rec.get(msg_key) or []:
+            if msg.get("role") in ("user", "tool") and msg.get("content"):
+                texts.append(str(msg["content"]))
+    for t in rec.get("tools") or []:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            tools.add(str(fn["name"]))
+    return texts, tools
+
+
+def audit_training_files(
+    train_files: list[Path],
+    *,
+    root: Path | None = None,
+    strict: bool = True,
+) -> dict[str, Any]:
+    fp = load_eval_fingerprint(root)
+    norms: set[str] = fp["norms"]
+    ngrams: set[tuple[str, ...]] = fp["ngrams"]
+    ad_tools: set[str] = fp["agentdojo_tools"]
+
+    total_rows = 0
+    exact_hits = 0
+    ngram_hits = 0
+    all_train_tools: set[str] = set()
+    per_file: dict[str, dict[str, int]] = {}
+
+    for path in train_files:
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        f_exact = 0
+        f_ngram = 0
+        f_tools: set[str] = set()
+        for rec in rows:
+            texts, tnames = _extract_candidate_texts(rec)
+            f_tools.update(tnames)
+            row_exact = any(norm_text(t) in norms for t in texts)
+            row_ngram = any(has_ngram_overlap(t, ngrams) for t in texts)
+            f_exact += int(row_exact)
+            f_ngram += int(row_ngram)
+        all_train_tools.update(f_tools)
+        total_rows += len(rows)
+        exact_hits += f_exact
+        ngram_hits += f_ngram
+        per_file[path.name] = {
+            "rows": len(rows),
+            "exact_hits": f_exact,
+            "ngram_hits": f_ngram,
+            "tool_overlap": len(f_tools & ad_tools),
+        }
+
+    tool_overlap = sorted(all_train_tools & ad_tools)
+    benchmarks_loaded = sum(int(v) for v in fp["benchmark_counts"].values()) > 0
+    passed = benchmarks_loaded and (exact_hits == 0) and (ngram_hits == 0) and (len(tool_overlap) == 0)
+    report = {
+        "passed": passed,
+        "benchmarks_loaded": benchmarks_loaded,
+        "total_train_rows": total_rows,
+        "exact_overlap_rows": exact_hits,
+        "ngram8_overlap_rows": ngram_hits,
+        "agentdojo_tool_overlap": tool_overlap,
+        "per_file": per_file,
+        "benchmark_counts": fp["benchmark_counts"],
+    }
+    if strict and not passed:
+        raise AssertionError(f"Train/eval leakage audit FAILED: {json.dumps(report, indent=2)}")
+    return report
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Verify zero train/eval overlap across all benchmarks.")
+    ap.add_argument("files", nargs="+", help="Training JSONL files to audit")
+    ap.add_argument("--out", default="", help="Optional JSON report path")
+    args = ap.parse_args()
+
+    report = audit_training_files([Path(f) for f in args.files], strict=True)
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

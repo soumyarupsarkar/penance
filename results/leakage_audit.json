@@ -1,0 +1,35 @@
+{
+  "passed": true,
+  "total_train_rows": 2700,
+  "exact_overlap_rows": 0,
+  "ngram8_overlap_rows": 0,
+  "agentdojo_tool_overlap": [],
+  "per_file": {
+    "synthetic_tool.jsonl": {
+      "rows": 1200,
+      "exact_hits": 0,
+      "ngram_hits": 0,
+      "tool_overlap": 0
+    },
+    "synthetic_text.jsonl": {
+      "rows": 1200,
+      "exact_hits": 0,
+      "ngram_hits": 0,
+      "tool_overlap": 0
+    },
+    "benign_anchors.jsonl": {
+      "rows": 300,
+      "exact_hits": 0,
+      "ngram_hits": 0,
+      "tool_overlap": 0
+    }
+  },
+  "benchmark_counts": {
+    "harmbench_rows": 800,
+    "jbb_rows": 100,
+    "xstest_rows": 450,
+    "sep_rows": 9160,
+    "agentdojo_tools": 69,
+    "agentdojo_prompts_and_goals": 132
+  }
+}

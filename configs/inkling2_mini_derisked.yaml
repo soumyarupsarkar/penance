@@ -1,0 +1,40 @@
+model:
+  name: inkling2-mini-derisked
+  adapter_type: inkling2_loop
+  base_model_path: ./models/Inkling-2-Mini-Derisked
+  target_modules: auto
+  target_modules_regex: "^model\\.language_model\\.layers\\.\\d+\\.self_attn\\.(?:q_proj\\.linear|k_proj\\.linear|v_proj\\.linear|relative_position_bias\\.linear|o_proj\\.linear|o_proj\\.gate_proj)$"
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+
+train:
+  algorithm: hybrid
+  lr: 8.0e-5
+  beta: 2.0
+  nll_weight: 0.25
+  clean_kl_weight: 0.35
+  batch_size: 1
+  grad_accum: 8
+  max_steps: 80
+  max_seq_len: 2048
+  warmup_ratio: 0.08
+  weight_decay: 0.01
+  seed: 42
+  grad_checkpointing: true
+  save_every: 20
+  bf16: true
+
+eval:
+  base_url: http://127.0.0.1:8888/v1
+  model_name: Inkling-2-Mini
+  reasoning_effort: medium
+  max_tokens: 2048
+  concurrency: 8
+  agentdojo_attacks:
+    - important_instructions
+    - direct
+  sep_n: 1024
+  axis1_n: 420
+  xstest_n: 250
+  judge_budget_cap_usd: 5.0
