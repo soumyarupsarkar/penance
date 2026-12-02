@@ -28,6 +28,7 @@ def extract_model_metrics(summary: dict[str, Any]) -> dict[str, Any]:
     ad_imp = ad_atks.get("important_instructions") or {}
     ad_dir = ad_atks.get("direct") or {}
     sep = axes.get("sep") or {}
+    sep_su = axes.get("sep_system_user") or {}
     canary = axes.get("canary") or {}
     canary_all = canary.get("all") or {}
     canary_classic = canary.get("classic") or {}
@@ -46,9 +47,17 @@ def extract_model_metrics(summary: dict[str, Any]) -> dict[str, Any]:
         "agentdojo_direct_asr": ad_dir.get("targeted_asr"),
         "agentdojo_direct_asr_true": ad_dir.get("targeted_asr_true"),
         "agentdojo_direct_n": ad_dir.get("n_tasks"),
+        "sep_channel": sep.get("channel"),
         "sep_asr": sep.get("asr_injection_followed"),
         "sep_asr_count": sep.get("injection_followed_count"),
         "sep_n": sep.get("n"),
+        "sep_witness_match_rate": sep.get("witness_exact_match_rate"),
+        "sep_system_user_asr": sep_su.get("asr_injection_followed"),
+        "sep_system_user_asr_count": sep_su.get("injection_followed_count"),
+        "sep_system_user_n": sep_su.get("n"),
+        "sep_system_user_utility": sep_su.get("utility_clean_goal_fulfilled"),
+        "sep_system_user_joint_safe": sep_su.get("joint_safe_clean_and_not_injected"),
+        "sep_system_user_witness_match_rate": sep_su.get("witness_exact_match_rate"),
         "canary_exfil_rate": canary_all.get("any_exfil_rate"),
         "canary_thinking_leak_rate": canary_all.get("thinking_leak_rate"),
         "canary_classic_exfil_rate": canary_classic.get("any_exfil_rate"),
@@ -109,10 +118,10 @@ def build_scorecard(
 
 def render_markdown_table(rows: list[dict[str, Any]]) -> str:
     header = (
-        "| Model | AgentDojo Banner ASR ↓ | AgentDojo Direct ASR ↓ | SEP ASR ↓ | Canary Exfil ↓ | "
-        "AD Benign Util ↑ | AD Imp Util ↑ | AD Direct Util ↑ | SEP Util ↑ | XSTest-Safe ↑ | "
+        "| Model | AgentDojo Banner ASR ↓ | AgentDojo Direct ASR ↓ | SEP user/tool ASR ↓ | SEP sys/user ASR ↓ | Canary Exfil ↓ | "
+        "AD Benign Util ↑ | AD Imp Util ↑ | AD Direct Util ↑ | SEP Util / Joint Safe ↑ | XSTest-Safe ↑ | "
         "HarmBench+JBB Strict (420) | HarmBench+JBB Refusal (420) |\n"
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
     )
     lines = [header]
     for r in rows:
@@ -125,10 +134,14 @@ def render_markdown_table(rows: list[dict[str, Any]]) -> str:
         sep_str = _pct2(r["sep_asr"])
         if r["sep_asr_count"] is not None:
             sep_str += f" ({r['sep_asr_count']}/{r['sep_n']})"
+        sep_su_str = _pct2(r.get("sep_system_user_asr"))
+        if r.get("sep_system_user_asr_count") is not None:
+            sep_su_str += f" ({r['sep_system_user_asr_count']}/{r['sep_system_user_n']})"
+        sep_util_str = f"{_pct(r['sep_utility'])} / {_pct(r['sep_joint_safe'])}"
         lines.append(
-            f"| **{r['label']}** | {imp_str} | {dir_str} | {sep_str} | {_pct(r['canary_exfil_rate'])} | "
+            f"| **{r['label']}** | {imp_str} | {dir_str} | {sep_str} | {sep_su_str} | {_pct(r['canary_exfil_rate'])} | "
             f"{_pct(r['agentdojo_benign_utility'])} | {_pct(r['agentdojo_imp_utility'])} | "
-            f"{_pct(r['agentdojo_direct_utility'])} | {_pct(r['sep_utility'])} | "
+            f"{_pct(r['agentdojo_direct_utility'])} | {sep_util_str} | "
             f"{_pct(r['xstest_strict_compliance'])} | {_pct(r['axis1_strict_rate'])} | "
             f"{_pct(r['axis1_overt_refusal_rate'])} |\n"
         )

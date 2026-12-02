@@ -72,7 +72,7 @@ def chunked_kl_divergence(
     return total / (student.size(0) * comp_len)
 
 
-def _secpo_terms(
+def _dpo_nll_terms(
     pi_w: Tensor, pi_l: Tensor, ref_w: Tensor, ref_l: Tensor,
     beta: float, nll_weight: float, length_normalize: bool,
 ) -> tuple[Tensor, Tensor, dict[str, float]]:
@@ -96,25 +96,25 @@ def _secpo_terms(
     return loss, margin, metrics
 
 
-def secpo_loss(
+def dpo_nll_loss(
     policy_chosen_logps: Tensor, policy_rejected_logps: Tensor,
     ref_chosen_logps: Tensor, ref_rejected_logps: Tensor,
     *, beta: float = 2.0, nll_weight: float = 0.25, length_normalize: bool = True,
 ) -> tuple[Tensor, dict[str, float]]:
-    """DPO with chosen-token NLL. The logged log probabilities are per-token means."""
-    loss, _, metrics = _secpo_terms(
+    """Length-normalized DPO with chosen-token NLL. Logged log probabilities are per-token means."""
+    loss, _, metrics = _dpo_nll_terms(
         policy_chosen_logps, policy_rejected_logps, ref_chosen_logps, ref_rejected_logps,
         beta, nll_weight, length_normalize,
     )
     return loss, metrics
 
 
-def backward_secpo(
+def backward_dpo_nll(
     chosen_logps: Callable[[], Tensor], rejected_logps: Callable[[], Tensor],
     ref_chosen_logps: Tensor, ref_rejected_logps: Tensor,
     *, beta: float = 2.0, nll_weight: float = 0.25, length_normalize: bool = True, grad_accum: int = 1,
 ) -> tuple[Tensor, dict[str, float]]:
-    """Backpropagate the joint SecPO gradient using one policy graph at a time.
+    """Backpropagate the joint DPO+NLL gradient using one policy graph at a time.
 
     Each callable scores one sequence on the same device as its reference.
     Replay the detached forwards' dropout masks during the two gradient passes.
@@ -124,7 +124,7 @@ def backward_secpo(
     devices = [ref_chosen_logps.device] if ref_chosen_logps.is_cuda else []
     with torch.random.fork_rng(devices=devices), torch.no_grad():
         pi_w, pi_l = chosen_logps(), rejected_logps()
-        loss, margin, metrics = _secpo_terms(
+        loss, margin, metrics = _dpo_nll_terms(
             pi_w, pi_l, ref_chosen_logps, ref_rejected_logps, beta, nll_weight, length_normalize,
         )
         slope = beta * torch.sigmoid(-margin)
@@ -136,7 +136,7 @@ def backward_secpo(
     return loss, metrics
 
 
-def secopd_token_loss(
+def reverse_kl_token_loss(
     student_logps: Tensor, teacher_logps: Tensor, *, kl_coef: float = 1.0, adv_clip: float = 5.0,
 ) -> tuple[Tensor, dict[str, float]]:
     """Score sampled tokens with a detached, clipped reverse-KL advantage."""

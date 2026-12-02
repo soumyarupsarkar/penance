@@ -1,0 +1,29 @@
+{
+  "adapter_type": "inkling2_loop",
+  "effective_scale": 2.0,
+  "rounding": "stochastic",
+  "seed": 0,
+  "modified_tensor_count": 144,
+  "dry_run": false,
+  "verified": true,
+  "projected_survival": {
+    "min": 0.998841,
+    "mean": 0.99997,
+    "max": 1.000811
+  },
+  "cosine_fidelity": {
+    "min": 0.811417,
+    "mean": 0.906933,
+    "max": 0.969984
+  },
+  "relative_delta_norm": {
+    "min": 0.003745,
+    "mean": 0.005708,
+    "max": 0.009392
+  },
+  "changed_element_fraction": {
+    "min": 0.574277,
+    "mean": 0.676835,
+    "max": 0.762881
+  }
+}

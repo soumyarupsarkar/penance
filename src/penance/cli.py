@@ -97,7 +97,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     train.add_argument("--out-dir", type=Path, required=True)
     train.add_argument("--base-model", help="Override model.base_model_path from the recipe")
     train.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
-    train.add_argument("--algorithm", choices=("secpo", "secopd", "hybrid"), help="Override the recipe algorithm")
+    train.add_argument(
+        "--algorithm",
+        choices=("dpo_nll", "offline_clean_kl", "hybrid"),
+        help="Override the recipe algorithm",
+    )
     train.set_defaults(run=_train)
 
     merge = commands.add_parser("merge", help="Merge a PEFT adapter into a local checkpoint")

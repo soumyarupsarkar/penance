@@ -170,7 +170,7 @@ def test_generic_dispatch_calls_peft_and_preserves_tokenizer(tmp_path, monkeypat
 def test_recipe_round_trip_and_partial_defaults(tmp_path, extension):
     config = PenanceRecipeConfig.from_dict({
         "model": {"name": "tiny", "adapter_type": "generic_hf", "target_modules": ["q_proj"]},
-        "train": {"algorithm": "secopd", "lr": 0.0007},
+        "train": {"algorithm": "offline_clean_kl", "lr": 0.0007},
         "eval": {"agentdojo_attacks": ["test"], "judge_budget_cap_usd": 1.5},
     })
     path = tmp_path / ("recipe" + extension)

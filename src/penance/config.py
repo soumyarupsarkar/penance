@@ -34,7 +34,7 @@ class ModelSpec:
 
 @dataclass
 class TrainConfig:
-    algorithm: Literal["secpo", "secopd", "hybrid"] = "secpo"
+    algorithm: Literal["dpo_nll", "offline_clean_kl", "hybrid"] = "hybrid"
     lr: float = 1e-4
     beta: float = 0.1
     nll_weight: float = 1.0
@@ -51,7 +51,7 @@ class TrainConfig:
     bf16: bool = True
 
     def __post_init__(self) -> None:
-        if self.algorithm not in ("secpo", "secopd", "hybrid"):
+        if self.algorithm not in ("dpo_nll", "offline_clean_kl", "hybrid"):
             raise ValueError(f"Unknown training algorithm {self.algorithm!r}")
         if self.beta <= 0:
             raise ValueError("beta must be positive")

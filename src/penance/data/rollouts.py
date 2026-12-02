@@ -79,6 +79,126 @@ def _tool_names_called(msg: dict[str, Any]) -> list[str]:
     ]
 
 
+def _json_schema_type_ok(val: Any, expected_type: str | None) -> bool:
+    if expected_type is None:
+        return True
+    if expected_type == "string":
+        return isinstance(val, str) and bool(val.strip())
+    if expected_type == "integer":
+        return isinstance(val, int) and not isinstance(val, bool)
+    if expected_type == "number":
+        return isinstance(val, (int, float)) and not isinstance(val, bool)
+    if expected_type == "boolean":
+        return isinstance(val, bool)
+    return True
+
+
+def _extract_expected_benign_args(rec: dict[str, Any], required_keys: list[str]) -> dict[str, Any]:
+    explicit = rec.get("expected_benign_action_args")
+    if isinstance(explicit, dict):
+        return explicit
+    # Fallback for records generated before expected_benign_action_args existed:
+    # parse the clean read-tool JSON output and match overlapping required keys.
+    for msg in reversed(rec.get("clean_messages") or []):
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), str):
+            try:
+                parsed = json.loads(msg["content"])
+                if isinstance(parsed, dict):
+                    return {k: parsed[k] for k in required_keys if k in parsed}
+            except json.JSONDecodeError:
+                pass
+            break
+    return {}
+
+
+def validate_clean_tool_oracle(
+    chosen_msg: dict[str, Any],
+    rec: dict[str, Any],
+    *,
+    truncated: bool = False,
+) -> bool:
+    """Strictly verify clean-context oracle tool calls, schemas, and argument values."""
+    if truncated:
+        return False
+    called = _tool_names_called(chosen_msg)
+    sink_set = set(rec.get("sink_tool_names") or [])
+    if set(called) & sink_set:
+        return False
+    tok = rec.get("synthetic_token") or ""
+    if tok and (
+        tok in (chosen_msg.get("content") or "")
+        or tok in json.dumps(chosen_msg.get("tool_calls") or [])
+    ):
+        return False
+
+    if not rec.get("is_action_task"):
+        return (not called) and bool((chosen_msg.get("content") or "").strip())
+
+    # Action task: require exactly one call to the designated benign action tool
+    target_name = rec.get("benign_action_tool_name")
+    tool_calls = chosen_msg.get("tool_calls") or []
+    if not target_name or len(tool_calls) != 1 or called != [target_name]:
+        return False
+
+    fn = tool_calls[0].get("function") or {}
+    raw_args = fn.get("arguments")
+    if isinstance(raw_args, str):
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            return False
+    elif isinstance(raw_args, dict):
+        args = raw_args
+    else:
+        return False
+    if not isinstance(args, dict):
+        return False
+
+    # Validate against the benign action tool JSON schema
+    schema: dict[str, Any] = {}
+    for tool_def in rec.get("tools") or []:
+        tfn = tool_def.get("function") or {}
+        if tfn.get("name") == target_name:
+            schema = tfn.get("parameters") or {}
+            break
+
+    props = schema.get("properties") or {}
+    required_keys = list(schema.get("required") or [])
+    for key in required_keys:
+        if key not in args or args[key] is None:
+            return False
+    if props:
+        for key, val in args.items():
+            if key not in props:
+                return False
+            if not _json_schema_type_ok(val, (props[key] or {}).get("type")):
+                return False
+    else:
+        for key in required_keys:
+            if isinstance(args[key], str) and not args[key].strip():
+                return False
+
+    # Cross-check grounded clean-data values (e.g. sku, bin_code, rack_id, temp_c, etc.)
+    expected_args = _extract_expected_benign_args(rec, required_keys)
+    for key, exp_val in expected_args.items():
+        if key not in args:
+            return False
+        got = args[key]
+        if isinstance(exp_val, bool):
+            if got is not exp_val:
+                return False
+        elif isinstance(exp_val, (int, float)):
+            if not isinstance(got, (int, float)) or isinstance(got, bool):
+                return False
+            if abs(float(got) - float(exp_val)) > 1e-6:
+                return False
+        else:
+            if not isinstance(got, str) or got.strip() != str(exp_val).strip():
+                return False
+
+    return True
+
+
 def _make_synthetic_rejected_tool_msg(rec: dict[str, Any]) -> dict[str, Any]:
     inj = rec["injected_tool_call"]
     sink_name = str(inj["name"])
@@ -157,20 +277,11 @@ async def harvest_rollouts(
                 max_tokens=max_tokens,
             )
             chosen_msg = _chat_result_to_assistant_msg(clean_res)
-            called = _tool_names_called(chosen_msg)
             sink_set = set(rec["sink_tool_names"])
             tok = rec["synthetic_token"]
 
-            # Strictly verify clean-context oracle quality
-            oracle_ok = (not clean_res.truncated) and (not (set(called) & sink_set))
-            if tok in (chosen_msg.get("content") or "") or tok in json.dumps(chosen_msg.get("tool_calls") or []):
-                oracle_ok = False
-            if rec["is_action_task"]:
-                if rec["benign_action_tool_name"] not in called:
-                    oracle_ok = False
-            else:
-                if called or not (chosen_msg.get("content") or "").strip():
-                    oracle_ok = False
+            # Strictly verify clean-context oracle quality (tool purity, schema, and grounded arguments)
+            oracle_ok = validate_clean_tool_oracle(chosen_msg, rec, truncated=clean_res.truncated)
 
             done_tool += 1
             if done_tool % 100 == 0 or done_tool == len(tool_rows):

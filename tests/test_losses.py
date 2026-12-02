@@ -15,8 +15,8 @@ from torch import nn
 
 from penance.train.dataset import build_training_examples, tokenize_prompt_and_completion
 from penance.train.losses import (
-    backward_secpo, chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs,
-    secopd_token_loss, secpo_loss,
+    backward_dpo_nll, chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs,
+    dpo_nll_loss, reverse_kl_token_loss,
 )
 
 
@@ -79,17 +79,17 @@ def test_reference_disables_real_nonzero_lora():
 
 @pytest.mark.parametrize("length_normalize", [True, False])
 @pytest.mark.parametrize("batched", [True, False])
-def test_secpo_formula(length_normalize, batched):
+def test_dpo_nll_formula(length_normalize, batched):
     chosen, rejected = torch.tensor([-0.2, -0.6, -1.0]), torch.tensor([-1.1, -0.7])
     if batched:
         chosen, rejected = chosen[None, :], rejected[None, :]
-    loss, metrics = secpo_loss(chosen, rejected, chosen, rejected, length_normalize=length_normalize)
+    loss, metrics = dpo_nll_loss(chosen, rejected, chosen, rejected, length_normalize=length_normalize)
     assert metrics["dpo_loss"] == pytest.approx(math.log(2))
     assert metrics["reward_acc"] == 0.0
     assert loss.item() == pytest.approx(math.log(2) + 0.25 * 0.6)
 
     # Chosen gains 0.4 per token, rejected loses 0.2 per token.
-    loss, metrics = secpo_loss(
+    loss, metrics = dpo_nll_loss(
         chosen, rejected, chosen - 0.4, rejected + 0.2, beta=1.5, nll_weight=0.7,
         length_normalize=length_normalize,
     )
@@ -103,7 +103,7 @@ def test_secpo_formula(length_normalize, batched):
 
 
 @pytest.mark.parametrize("length_normalize", [True, False])
-def test_backward_secpo_matches_joint_with_dropout(length_normalize):
+def test_backward_dpo_nll_matches_joint_with_dropout(length_normalize):
     network = nn.Sequential(nn.Embedding(19, 8), nn.Dropout(0.3), nn.Linear(8, 19))
     chosen, rejected = torch.tensor([[2, 3, 4, 5, 6]]), torch.tensor([[2, 3, 7, 8]])
     ref_w, ref_l = torch.full((1, 3), -3.2), torch.full((1, 2), -2.8)
@@ -118,7 +118,7 @@ def test_backward_secpo_matches_joint_with_dropout(length_normalize):
         return logps
 
     rng = torch.get_rng_state()
-    joint, metrics = secpo_loss(score(chosen, "w"), score(rejected, "l"), ref_w, ref_l, **options)
+    joint, metrics = dpo_nll_loss(score(chosen, "w"), score(rejected, "l"), ref_w, ref_l, **options)
     (joint / 3).backward()
     expected = [param.grad.clone() for param in network.parameters()]
     expected_rng = torch.get_rng_state()
@@ -126,7 +126,7 @@ def test_backward_secpo_matches_joint_with_dropout(length_normalize):
     torch.set_rng_state(rng)
     network.zero_grad(set_to_none=True)
     events.clear()
-    loss, actual_metrics = backward_secpo(
+    loss, actual_metrics = backward_dpo_nll(
         lambda: score(chosen, "w"), lambda: score(rejected, "l"), ref_w, ref_l, grad_accum=3, **options,
     )
     assert events == [
@@ -179,11 +179,11 @@ def test_kl_backward_recomputes_float32_chunks():
     assert torch.isfinite(student.grad).all()
 
 
-def test_secopd_clips_both_advantage_directions():
+def test_reverse_kl_token_loss_clips_both_advantage_directions():
     student = torch.tensor([-9.0, -0.1, -2.0], requires_grad=True)
     teacher = torch.tensor([-0.5, -8.0, -1.8], requires_grad=True)
     expected_adv = torch.tensor([1.0, -1.0, 0.3])
-    loss, metrics = secopd_token_loss(student, teacher, kl_coef=1.5, adv_clip=1.0)
+    loss, metrics = reverse_kl_token_loss(student, teacher, kl_coef=1.5, adv_clip=1.0)
     expected_loss = -(expected_adv * student.detach()).mean().item()
     assert metrics == pytest.approx({
         "opd_loss": expected_loss, "mean_rkl": (-8.5 + 7.9 - 0.2) / 3, "mean_abs_adv": 2.3 / 3,
@@ -322,7 +322,7 @@ def save_tiny_checkpoint(path):
     tokenizer.save_pretrained(path)
 
 
-@pytest.mark.parametrize("algorithm", ["secpo", "secopd", "hybrid"])
+@pytest.mark.parametrize("algorithm", ["dpo_nll", "offline_clean_kl", "hybrid"])
 def test_two_step_lora_training(tmp_path, monkeypatch, algorithm):
     from safetensors.torch import load_file
 
@@ -370,10 +370,10 @@ def test_two_step_lora_training(tmp_path, monkeypatch, algorithm):
     for m in metrics:
         assert all(math.isfinite(value) for value in m.values())
         assert {"step", "loss", "kl", "grad_norm", "lr", "step_time_s"} <= m.keys()
-        assert ("dpo_loss" in m) == (algorithm != "secopd")
+        assert ("dpo_loss" in m) == (algorithm != "offline_clean_kl")
         assert m.keys() <= {"step", "loss", "dpo_loss", "nll_loss", "margin", "reward_acc",
                             "kl", "grad_norm", "lr", "step_time_s"}
-    if algorithm != "secpo":
+    if algorithm != "dpo_nll":
         assert metrics[0]["kl"] > 0
     summary = json.loads((out / "train_summary.json").read_text())
     assert summary["algorithm"] == algorithm

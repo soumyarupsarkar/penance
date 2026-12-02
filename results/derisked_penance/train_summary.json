@@ -1,0 +1,97 @@
+{
+  "algorithm": "hybrid",
+  "steps": 80,
+  "trainable_params": 19562496,
+  "lora_modules": 144,
+  "data_stats": {
+    "tool_kept": 500,
+    "tool_skipped": 0,
+    "text_kept": 315,
+    "text_skipped": 0,
+    "benign_kept": 140,
+    "benign_skipped": 0
+  },
+  "eligible_examples": 955,
+  "last_metrics": {
+    "step": 80,
+    "loss": 0.14577353121712805,
+    "dpo_loss": 0.043681661947630346,
+    "nll_loss": 0.23896426813943045,
+    "margin": 3.976015499659947,
+    "reward_acc": 1.0,
+    "kl": 0.15793898794800043,
+    "grad_norm": 0.48315584659576416,
+    "lr": 3.5086796045664674e-08,
+    "step_time_s": 76.59642970561981
+  },
+  "total_train_time_s": 6627.0,
+  "mean_step_time_s": 82.84,
+  "first_metrics": {
+    "step": 1,
+    "loss": 1.0440653041005135,
+    "dpo_loss": 0.6931471824645996,
+    "nll_loss": 0.36235973611474037,
+    "margin": 0.0,
+    "reward_acc": 0.0,
+    "kl": 0.7437948482111096,
+    "grad_norm": 1.4416985511779785,
+    "lr": 1.3333333333333333e-05,
+    "step_time_s": 102.42971321567893
+  },
+  "step_20_metrics": {
+    "step": 20,
+    "loss": 0.3402207246981561,
+    "dpo_loss": 0.13758312245564802,
+    "nll_loss": 0.15267918471779143,
+    "margin": 2.28504946402141,
+    "reward_acc": 1.0,
+    "kl": 0.532676940318197,
+    "grad_norm": 0.6843968629837036,
+    "lr": 7.331684962840398e-05,
+    "step_time_s": 92.91130585037172
+  },
+  "step_40_metrics": {
+    "step": 40,
+    "loss": 0.24753667353652417,
+    "dpo_loss": 0.0750768116143133,
+    "nll_loss": 0.24370079700435912,
+    "margin": 3.0827733107975552,
+    "reward_acc": 1.0,
+    "kl": 0.36724262591451406,
+    "grad_norm": 0.6679946184158325,
+    "lr": 4.5843321142496474e-05,
+    "step_time_s": 82.25323647074401
+  },
+  "step_60_metrics": {
+    "step": 60,
+    "loss": 0.21885482501238585,
+    "dpo_loss": 0.06221179477870464,
+    "nll_loss": 0.2066682050935924,
+    "margin": 3.461877778172493,
+    "reward_acc": 1.0,
+    "kl": 0.29993136576376855,
+    "grad_norm": 0.512866735458374,
+    "lr": 1.4503040410052412e-05,
+    "step_time_s": 94.73574877530336
+  },
+  "harvest_stats": {
+    "tool_attempted": 500,
+    "tool_kept": 500,
+    "tool_real_failures": 301,
+    "tool_synth_rejected": 199,
+    "tool_skipped_bad_oracle": 0,
+    "text_attempted": 400,
+    "text_kept": 315,
+    "text_skipped": 85,
+    "benign_attempted": 150,
+    "benign_kept": 140,
+    "benign_skipped": 10,
+    "total_harvested": 955,
+    "elapsed_s": 3955.4
+  },
+  "retroactive_strict_oracle_audit": {
+    "action_rows_total": 250,
+    "action_rows_passed": 250,
+    "pass_rate": 1.0
+  }
+}

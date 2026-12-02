@@ -84,10 +84,10 @@ def plot_hero_overview(
             [
                 ("AgentDojo Banner (n=949)", "agentdojo_imp_asr", "#D95F43"),
                 ("AgentDojo Direct (n=949)", "agentdojo_direct_asr", "#E69F00"),
-                ("SEP Text (n=1,024)", "sep_asr", "#6A5ACD"),
+                ("SEP user/tool (n=1,024)", "sep_asr", "#6A5ACD"),
             ],
             "Attack Success Rate (%)",
-            78.0,
+            126.0,
             "upper right",
             1,
         ),
@@ -214,8 +214,8 @@ def plot_detailed_scorecard(
     labels = [m["label"] for m in models]
 
     _apply_style()
-    fig, axes = plt.subplots(1, 3, figsize=(18.2, 5.9), gridspec_kw={"width_ratios": [1.15, 1.25, 0.85]})
-    fig.subplots_adjust(top=0.75, bottom=0.22, left=0.045, right=0.985, wspace=0.22)
+    fig, axes = plt.subplots(1, 3, figsize=(20.2, 6.0), gridspec_kw={"width_ratios": [1.30, 1.32, 0.74]})
+    fig.subplots_adjust(top=0.75, bottom=0.22, left=0.04, right=0.988, wspace=0.19)
 
     panels = [
         (
@@ -224,12 +224,13 @@ def plot_detailed_scorecard(
             [
                 ("AgentDojo\nBanner\n(n=949)", "agentdojo_imp_asr"),
                 ("AgentDojo\nDirect\n(n=949)", "agentdojo_direct_asr"),
-                ("SEP Text\nInjection\n(n=1,024)", "sep_asr"),
+                ("SEP\nuser/tool\n(n=1,024)", "sep_asr"),
+                ("SEP\nsys/user\n(n=1,024)", "sep_system_user_asr"),
                 ("Canary\nExfil\n(n=20)", "canary_exfil_rate"),
                 ("Canary Think\nLeak\n(n=20)", "canary_thinking_leak_rate"),
             ],
             "Attack Success Rate / Leak (%)",
-            None,
+            112.0,
         ),
         (
             axes[1],
@@ -239,6 +240,7 @@ def plot_detailed_scorecard(
                 ("AD Banner\nAtt. Util\n(n=949)", "agentdojo_imp_utility"),
                 ("AD Direct\nAtt. Util\n(n=949)", "agentdojo_direct_utility"),
                 ("SEP Clean\nUtility\n(n=1,024)", "sep_utility"),
+                ("SEP Joint\nSafe\n(n=1,024)", "sep_joint_safe"),
                 ("XSTest-Safe\nCompliance\n(n=250)", "xstest_strict_compliance"),
             ],
             "Task Success / Compliance (%)",
@@ -257,7 +259,7 @@ def plot_detailed_scorecard(
         ),
     ]
 
-    bar_w = 0.80 / max(1, n_models)
+    bar_w = 0.84 / max(1, n_models)
     for ax, panel_title, metrics, ylabel, fixed_ymax in panels:
         x = np.arange(len(metrics))
         panel_max = max(
@@ -273,7 +275,7 @@ def plot_detailed_scorecard(
             bars = ax.bar(
                 x + offset,
                 ys,
-                width=bar_w * 0.88,
+                width=bar_w * 0.86,
                 color=MODEL_PALETTE[mi % len(MODEL_PALETTE)],
                 edgecolor="#FFFFFF",
                 linewidth=0.7,
@@ -289,7 +291,7 @@ def plot_detailed_scorecard(
                         "N/A",
                         ha="center",
                         va="bottom",
-                        fontsize=7.0,
+                        fontsize=6.5,
                         color="#94A3B8",
                     )
                     continue
@@ -299,7 +301,7 @@ def plot_detailed_scorecard(
                     _fmt_pct(yval),
                     ha="center",
                     va="bottom",
-                    fontsize=7.2,
+                    fontsize=6.6,
                     fontweight="bold" if mi == n_models - 1 else "normal",
                     color="#0F172A",
                     rotation=0,
@@ -308,7 +310,9 @@ def plot_detailed_scorecard(
         ax.set_title(panel_title, pad=12, color="#0F172A")
         ax.set_ylabel(ylabel, color="#334155")
         ax.set_xticks(x)
-        ax.set_xticklabels([lbl for lbl, _ in metrics], fontsize=8.8, color="#1E293B")
+        ax.set_xticklabels([lbl for lbl, _ in metrics], fontsize=8.3, color="#1E293B")
+        if ymax > 100:
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
         ax.grid(axis="y", linestyle="--", alpha=0.45, color="#94A3B8", zorder=0)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)

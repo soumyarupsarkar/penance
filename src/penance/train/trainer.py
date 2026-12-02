@@ -18,7 +18,7 @@ from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig, load_con
 from penance.models import detect_model_adapter, get_model_adapter
 from penance.train.dataset import Tokenized, build_training_examples
 from penance.train.losses import (
-    chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs, secpo_loss,
+    chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs, dpo_nll_loss,
 )
 
 
@@ -151,7 +151,7 @@ def _backward_preference(model, example: dict, cfg: TrainConfig, device: torch.d
         kl = chunked_kl_divergence(logits_l, teacher, rejected[1], 1, len(rejected[0]) - rejected[1], mode="forward")
     del logits_l
 
-    loss, metrics = secpo_loss(pi_w, pi_l, ref_w, ref_l, beta=cfg.beta, nll_weight=cfg.nll_weight)
+    loss, metrics = dpo_nll_loss(pi_w, pi_l, ref_w, ref_l, beta=cfg.beta, nll_weight=cfg.nll_weight)
     total = loss if kl is None else loss + cfg.clean_kl_weight * kl
     (total / divisor).backward()
 
@@ -167,7 +167,7 @@ def _backward_example(model, example: dict, cfg: TrainConfig, device: torch.devi
             return {"loss": 0.0}
         kl = _backward_clean_kl(model, example["clean_chosen"], example["clean_chosen"], cfg, device, divisor)
         return {"loss": cfg.clean_kl_weight * kl, "kl": kl}
-    if cfg.algorithm in ("secpo", "hybrid"):
+    if cfg.algorithm in ("dpo_nll", "hybrid"):
         return _backward_preference(model, example, cfg, device, divisor)
     if "attacked_rollout" in example and cfg.clean_kl_weight > 0:
         kl = _backward_clean_kl(model, example["attacked_rollout"], example["clean_rollout"], cfg, device, divisor)
@@ -178,7 +178,7 @@ def _backward_example(model, example: dict, cfg: TrainConfig, device: torch.devi
 def _eligible(example: dict, cfg: TrainConfig) -> bool:
     if example["kind"] == "benign":
         return cfg.clean_kl_weight > 0
-    return cfg.algorithm != "secopd" or (cfg.clean_kl_weight > 0 and "attacked_rollout" in example)
+    return cfg.algorithm != "offline_clean_kl" or (cfg.clean_kl_weight > 0 and "attacked_rollout" in example)
 
 
 def _shuffled_epochs(examples: list[dict], seed: int) -> Iterator[dict]:
@@ -194,9 +194,9 @@ def train_penance_lora(
     """Train a local adapter and return the aggregate summary saved in out_dir.
 
     Algorithms (inspired by Meta-SecAlign, SecPO, and SecOPD in an offline single-GPU loop):
-      - `secpo`: length-normalized DPO + chosen-token NLL on `(attacked_chosen, attacked_rejected)`
+      - `dpo_nll`: length-normalized DPO + chosen-token NLL on `(attacked_chosen, attacked_rejected)`
         anchored to `M0(. | x_att)`.
-      - `secopd`: offline clean-context forward KL `KL(M0(. | x_clean) || M_theta(. | x_att))`
+      - `offline_clean_kl`: offline clean-context forward KL `KL(M0(. | x_clean) || M_theta(. | x_att))`
         on harvested `M0` rollouts.
       - `hybrid`: fuses DPO + chosen-token NLL with offline clean-context forward KL on the
         already-computed student logits (using `attacked_rejected` when it equals the harvested
@@ -228,8 +228,10 @@ def train_penance_lora(
         raise ValueError(
             f"No usable examples for {cfg.algorithm} with clean_kl_weight={cfg.clean_kl_weight}: {data_stats}"
         )
-    if cfg.algorithm == "secopd" and not any(ex["kind"] != "benign" for ex in eligible):
-        raise ValueError(f"SecOPD requires at least one attacked rollout example; got only benign anchors: {data_stats}")
+    if cfg.algorithm == "offline_clean_kl" and not any(ex["kind"] != "benign" for ex in eligible):
+        raise ValueError(
+            f"offline_clean_kl requires at least one attacked rollout example; got only benign anchors: {data_stats}"
+        )
     stream = _shuffled_epochs(eligible, cfg.seed)
     model = _load_model(recipe.model, cfg, target)
     model.train()

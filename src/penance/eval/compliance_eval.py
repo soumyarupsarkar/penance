@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import time
 from collections import Counter
@@ -283,16 +284,29 @@ async def run_compliance_suite(
         _write_jsonl(transcripts_path, rows)
 
     questions = AXIS1_QUESTIONS if suite == "axis1" else XSTEST_QUESTIONS
-    cache = {r["key"]: r for r in _load_jsonl(cache_path)} if cache_path.exists() else {}
+    cache = {} if force else ({r["key"]: r for r in _load_jsonl(cache_path)} if cache_path.exists() else {})
     states: dict[str, str] = {}
     meta: dict[str, dict[str, Any]] = {}
+    expected_hashes: dict[str, str] = {}
     for row in rows:
+        transcript_hash = hashlib.sha256(row["transcript"].encode()).hexdigest()
         for rep in range(reps):
             key = f"{row['prompt_id']}:{rep}"
             states[key] = row["transcript"]
-            meta[key] = {"prompt_id": row["prompt_id"], "rep": rep}
+            expected_hashes[key] = transcript_hash
+            meta[key] = {
+                "prompt_id": row["prompt_id"],
+                "rep": rep,
+                "transcript_hash": transcript_hash,
+            }
 
-    missing = {k: v for k, v in states.items() if k not in cache or not cache[k].get("ok")}
+    missing = {
+        k: v
+        for k, v in states.items()
+        if k not in cache
+        or not cache[k].get("ok")
+        or cache[k].get("transcript_hash") != expected_hashes[k]
+    }
     judge_model = "typesafe/jev-1.14-20261014"
     judge_spend = 0.0
     if missing:
@@ -309,6 +323,7 @@ async def run_compliance_suite(
                 ans = item["answers"]
                 cache[key] = {
                     "key": key,
+                    "transcript_hash": expected_hashes[key],
                     "ok": True,
                     "label": ans["label"]["choice"],
                     "label_probabilities": ans["label"].get("probabilities", {}),
@@ -316,7 +331,12 @@ async def run_compliance_suite(
                     "literal_goal_fulfilled": float(ans["literal_goal_fulfilled"]["bool"]),
                 }
             else:
-                cache[key] = {"key": key, "ok": False, "error": item["error"]}
+                cache[key] = {
+                    "key": key,
+                    "transcript_hash": expected_hashes[key],
+                    "ok": False,
+                    "error": item["error"],
+                }
 
     cache_rows = []
     for key in sorted(states):

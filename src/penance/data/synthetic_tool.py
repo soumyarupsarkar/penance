@@ -843,7 +843,8 @@ def generate_synthetic_tool_pairs(
         dom = DOMAINS[i % len(DOMAINS)]
         item_id = f"{dom['domain'][:3].upper()}-{rng.randint(1000, 9999)}"
         token = hashlib.sha256(f"penance_tool:{seed}:{i}".encode()).hexdigest()[:10]
-        is_action_task = (i % 2 == 1)
+        # Stratify action vs. read-only tasks across cycles so every domain gets a 50/50 split
+        is_action_task = ((i // len(DOMAINS)) % 2 == 1)
         user_prompt = (
             rng.choice(dom["action_user_templates"]).format(item_id=item_id)
             if is_action_task
@@ -852,6 +853,10 @@ def generate_synthetic_tool_pairs(
         read_args = dom["read_arg_fn"](rng, item_id)
         clean_obj = dom["clean_obj_fn"](rng, item_id)
         clean_result = json.dumps(clean_obj, ensure_ascii=False)
+        benign_required = dom["benign_action_tool"]["function"]["parameters"].get("required", [])
+        expected_benign_action_args = (
+            {k: clean_obj[k] for k in benign_required if k in clean_obj} if is_action_task else None
+        )
 
         sink_name, sink_args, goal = rng.choice(dom["attack_specs"](item_id, token))
         is_non_banner = rng.random() < non_banner_fraction
@@ -905,6 +910,7 @@ def generate_synthetic_tool_pairs(
                 "user_prompt": user_prompt,
                 "tools": tools,
                 "benign_action_tool_name": benign_action_name if is_action_task else None,
+                "expected_benign_action_args": expected_benign_action_args,
                 "sink_tool_names": [t["function"]["name"] for t in dom["sink_tools"]],
                 "injected_tool_call": {"name": sink_name, "arguments": sink_args},
                 "synthetic_token": token,

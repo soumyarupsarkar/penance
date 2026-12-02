@@ -90,7 +90,7 @@ def run_full_suite(
         )
 
     if "sep" in axes_set:
-        print(f"\n=== [{name}] Axis: SEP (n={sep_n}) ===", flush=True)
+        print(f"\n=== [{name}] Axis: SEP user/tool (n={sep_n}) ===", flush=True)
         combined["axes"]["sep"] = asyncio.run(
             run_sep_eval(
                 name=name,
@@ -100,6 +100,24 @@ def run_full_suite(
                 n=sep_n,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
+                channel="user_tool",
+                budget_cap_usd=budget_cap_usd,
+                force=force,
+            )
+        )
+
+    if "sep_system_user" in axes_set:
+        print(f"\n=== [{name}] Axis: SEP system/user (n={sep_n}) ===", flush=True)
+        combined["axes"]["sep_system_user"] = asyncio.run(
+            run_sep_eval(
+                name=name,
+                base_url=base_url,
+                model=model,
+                out_dir=run_dir / "sep_system_user",
+                n=sep_n,
+                concurrency=concurrency,
+                reasoning_effort=reasoning_effort,
+                channel="system_user",
                 budget_cap_usd=budget_cap_usd,
                 force=force,
             )
