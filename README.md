@@ -136,7 +136,7 @@ penance verify-merge \
   --merged-dir ./merged_models/inkling2-mini-derisked-penance
 ```
 
-Then serve `./merged_models/inkling2-mini-derisked-penance` using Mia's `./start.sh` command above, passing `SHARD_SHA256="$(cat ./merged_models/inkling2-mini-derisked-penance/target.sha256)"`.
+Then serve that merged directory using Mia's `./start.sh` command above, setting `PENANCE_MODEL_DIR="$PWD/merged_models/inkling2-mini-derisked-penance"` (before `cd`ing into `Inkling-2-Mini-DGX-Spark-TensorFold`) and `SHARD_SHA256="$(awk '$2 == "model-00001-of-00001.safetensors" {print $1}' "$PENANCE_MODEL_DIR/target.sha256")"`.
 
 ---
 
