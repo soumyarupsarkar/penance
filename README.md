@@ -1,10 +1,12 @@
 # Penance
 
-**Prompt-injection hardening for open LLMs via lightweight post-training LoRAs.**
+**Abliteration removes prompt-injection resistance.** Penance fixes this.
 
 We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
 
-**Penance** fixes this with a lightweight post-training LoRA (`<2 h` on a single GPU / NVIDIA DGX Spark) that hardens prompt-injection resistance even beyond stock models without bringing back user refusals.
+Penance restores it with a lightweight post-training LoRA (`<2 h` on a single GPU / NVIDIA DGX Spark) without bringing back user refusals.
+
+We also show that prompt-injection resistance can be pushed well past stock open models: Penance outperforms both stock and abliterated models in prompt-injection resistance.
 
 ![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
 
