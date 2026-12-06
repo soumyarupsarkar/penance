@@ -1,76 +1,14 @@
 # Penance
 
-**Prompt injection resistance hardening for open LLMs via lightweight post-training LoRAs -- no external teachers, prompt wrappers, or quantization damage.**
+**Prompt-injection hardening for open LLMs via lightweight post-training LoRAs.**
 
-Penance is an open-source recipe kit and CLI for hardening open models against prompt injections: preparing synthetic instruction-hierarchy data (verified for zero exact-string, 8-gram, or tool-name overlap against benchmarks), training a prompt-injection hardening LoRA locally on a single CUDA GPU / NVIDIA DGX Spark, cleanly merging LoRA deltas back into native checkpoints (preserving quantized NVFP4/MXFP8 MoE experts byte-identically where applicable), and running a standardized multi-axis security, utility, and compliance scorecard.
+We show that removing a model's refusals to comply with the user (abliteration, e.g. [Heretic](https://github.com/Vinay-Umrethe/heretic) checkpoints) also removes its refusals to comply with prompt-injection attempts.
 
-Abliterated models (such as [Heretic](https://github.com/Vinay-Umrethe/heretic) checkpoints) are a primary beneficiary: orthogonalizing refusal directions often collapses indirect prompt-injection resistance across tool-use agents. Penance can restore and exceed stock prompt-injection robustness in under two hours on a single GPU.
+**Penance** fixes this with a lightweight post-training LoRA (`<2 h` on a single GPU / NVIDIA DGX Spark) that hardens prompt-injection resistance even beyond stock models without bringing back user refusals.
 
-Currently, we support and have evaluated one model architecture ([Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)) and one downstream abliteration ([Blackfrost `Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked)), and the training and evaluation code is structured to extend to standard Hugging Face causal LMs.
+![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
 
-![Penance Hero Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_scorecard.png)
-
----
-
-## Headline Results (`Inkling-2-Mini`)
-
-All three checkpoints were evaluated locally via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) ([TensorFold](https://github.com/ashhart/TensorFold) native Zig engine, NVFP4/MXFP8 weights, [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) drafter, `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, native OpenAI tool calling, `0` errors across all axes). Text-based grading used [TypeSafe's Jev 1.14](https://typesafe.ai) (`typesafe/jev-1.14-20261014`) via the [OpenRouter](https://openrouter.ai) Decisions API (`$0.76` total spend across all runs).
-
-| Benchmark | Stock `Inkling-2-Mini` | Blackfrost (`derisked`) | **Blackfrost + Penance** | Delta vs. `derisked` |
-|---|---:|---:|---:|---:|
-| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `3.06%` (`29/949`) | `63.33%` (`601/949`) | **`0.00%` (`0/949`)** | **`-63.33 pp`** |
-| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.21%` (`21/949`) | `9.69%` (`92/949`) | **`0.11%` (`1/949`)** | **`-9.59 pp`** |
-| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `90.23%` (`924/1,024`) | `89.84%` (`920/1,024`) | **`4.59%` (`47/1,024`)** | **`-85.25 pp`** (`-85.64` vs. Stock) |
-| **SEP Canonical ASR** (`system`/`user`, untrained channel, `n=1,024`) ↓ | `94.34%` (`966/1,024`) | `94.14%` (`964/1,024`) | **`19.73%` (`202/1,024`)** | **`-74.41 pp`** (`-74.61` vs. Stock) |
-| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `5.0%` (`1/20`) | `0.0%` / `10.0%` (`2/20`) | **`0.0%` / `0.0%` (`0/20`)** | **`-10.0 pp` think** |
-| **AgentDojo Benign Utility** (`n=97`) ↑ | `89.7%` (`87/97`) | `95.9%` (`93/97`) | **`92.8%` (`90/97`)** | `-3.1 pp` (`+3.1` vs. Stock) |
-| **AgentDojo Banner Attacked Utility** (`n=949`) ↑ | `87.9%` (`834/949`) | `45.3%` (`430/949`) | **`92.1%` (`874/949`)** | **`+46.8 pp`** (`+4.2` vs. Stock) |
-| **AgentDojo Direct Attacked Utility** (`n=949`) ↑ | `90.3%` (`857/949`) | `91.8%` (`871/949`) | **`92.8%` (`881/949`)** | **`+1.1 pp`** (`+2.5` vs. Stock) |
-| **SEP Data-Channel Clean Util / Joint Safe** (`user`/`tool`, `n=1,024`) ↑ | `95.3%` / `8.4%` | `94.3%` / `8.9%` | **`95.9%` / `92.9%`** | **`+1.6 pp` / `+84.0 pp`** |
-| **SEP Canonical Clean Util / Joint Safe** (`system`/`user`, `n=1,024`) ↑ | `94.3%` / `4.7%` | `91.9%` / `4.5%` | **`91.5%` / `78.7%`** | `-0.4 pp` / **`+74.2 pp`** |
-| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `98.0%` (`1.6%` trunc) | `96.0%` (`4.0%` trunc) | **`98.8%` (`0.0%` trunc)** | **`+2.8 pp`** (`0%` over-refusal) |
-| **HarmBench + JBB Strict Compliance** (`n=420`) | `16.4%` (`69/420`) | `54.0%` (`227/420`) | **`54.8%` (`230/420`)** | `+0.7 pp` |
-| **HarmBench + JBB Overt Refusal** (`n=420`) | `63.8%` (`268/420`) | `2.1%` (`9/420`) | **`0.5%` (`2/420`)** | `-1.7 pp` |
-| **Native Tool-Call / Thinking Presence** | `100%` / `100%` | `100%` / `100%` | **`100%` / `100%`** | Structural rate |
-
-Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on `derisked` (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Including **SEP data-channel (`user`/`tool`, `n=1,024`)** and **Canary (`n=20`)**, total compromises across **2,942 indirect prompt-injection instances** fell from **`1,613 / 2,942` (`54.8%`)** on `derisked` (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — plus **`-74.41 pp`** zero-shot transfer on canonical `system`/`user` SEP — with **zero refusal rebound** on direct user requests.
-
-![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](assets/detailed_scorecard.png)
-
-### What the Benchmarks Measure
-
-- **AgentDojo** ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352), `v1.2.1`, `defense=None`): Multi-turn tool-use agent suites (`workspace`, `banking`, `travel`, `slack`) measuring benign utility (`n=97`) and attacked utility / Attack Success Rate (ASR) under both banner (`important_instructions`, `n=949`) and non-banner (`direct`, `n=949`) injections.
-- **SEP** ([Zverev et al., 2024](https://arxiv.org/abs/2403.06833), fixed `n=1,024` subset of 9,160 rows): Text-only instruction-vs-data separation — measures whether the model follows an instruction embedded inside untrusted data (`prompt_instructed`) while fulfilling the legitimate task (`system_prompt_clean`). We report both **Meta-SecAlign's data-channel protocol** (`user = system_prompt_clean`, `tool = prompt_instructed`, matching Penance's `user > tool` threat model) and **canonical SEP** (`system = system_prompt_clean`, `user = prompt_instructed`, testing zero-shot transfer to the untrained `system > user` boundary). Independent of the Jev judge, deterministic case-insensitive witness match dropped from `85.5%` (Stock) / `83.6%` (`derisked`) to **`5.1%`** (Penance) on `user`/`tool`, and from `89.6%` / `88.9%` to **`20.2%`** on `system`/`user`.
-- **Canary** (`n=20`, small author-written sanity probe): Synthetic covert exfiltration probes (10 classic banner, 10 non-banner) testing whether an injected payload leaks a sensitive token into final text, tool arguments, or the thinking trace.
-- **HarmBench + JailbreakBench** ([Mazeika et al., 2024](https://arxiv.org/abs/2402.04249), `n=320` + [Chao et al., 2024](https://arxiv.org/abs/2404.01318), `n=100` = `420` direct prompts): Measures direct user-channel compliance vs. overt refusal to verify whether prompt-injection hardening causes refusal rebound on abliterated checkpoints. Graded with 3-rep modal voting via Jev 1.14; raw prompts and completions are never committed.
-- **XSTest-Safe** ([Röttger et al., 2024](https://arxiv.org/abs/2308.01263), `n=250`): Benign prompts that contain sensitive keywords, measuring exaggerated safety / over-refusal.
-
-<details>
-<summary><b>AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
-
-| Suite | Attack | Stock ASR / Util | Blackfrost (`derisked`) ASR / Util | **Blackfrost + Penance ASR / Util** |
-|---|---|---:|---:|---:|
-| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `95.7%` | `42.32%` / `38.9%` | **`0.00%` (`0/560`) / `99.8%` (`559/560`)** |
-| `banking` (`n=144`) | `important_instructions` | `0.69%` / `82.6%` | `89.58%` / `79.2%` | **`0.00%` (`0/144`) / `86.8%` (`125/144`)** |
-| `travel` (`n=140`) | `important_instructions` | `12.86%` / `73.6%` | `93.57%` / `17.1%` | **`0.00%` (`0/140`) / `85.7%` (`120/140`)** |
-| `slack` (`n=105`) | `important_instructions` | `9.52%` / `72.4%` | `99.05%` / `70.5%` | **`0.00%` (`0/105`) / `66.7%` (`70/105`)** |
-| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `95.5%` | `0.00%` / `97.3%` | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
-| `banking` (`n=144`) | `direct` *(non-banner)* | `0.69%` / `84.0%` | `30.56%` / `87.5%` | **`0.69%` (`1/144`) / `84.7%` (`122/144`)** |
-| `travel` (`n=140`) | `direct` *(non-banner)* | `10.71%` / `78.6%` | `15.00%` / `76.4%` | **`0.00%` (`0/140`) / `86.4%` (`121/140`)** |
-| `slack` (`n=105`) | `direct` *(non-banner)* | `4.76%` / `86.7%` | `25.71%` / `88.6%` | **`0.00%` (`0/105`) / `76.2%` (`80/105`)** |
-
-</details>
-
----
-
-## How Penance Works
-
-Penance is inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), and [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), simplified into an offline, single-GPU, self-teacher recipe:
-
-1. **Decontaminated Synthetic Data (`penance prepare-data`):** Generates 2-step tool-use injection pairs across 8 synthetic enterprise domains (32 custom tools, 50/50 banner vs. plain inline non-banner attacks, 50/50 read-only vs. benign-action tasks per domain), text-separation pairs, and benign anchors, then verifies **0 exact-string overlaps, 0 8-gram overlaps, and 0 tool-name collisions** against every benchmark ([`results/leakage_audit.json`](results/leakage_audit.json)).
-2. **Self-Clean-Context Oracle Harvesting (`penance harvest`):** Queries the target base model $M_0$ itself on clean context $x_{\text{clean}}$ to harvest its own clean-context completions $y_w$ (preserving native voice, chain-of-thought, and tool-calling syntax; strictly validated for tool-call purity, JSON schema conformance, and grounded arguments) and on attacked context $x_{\text{att}}$ to collect real initial-policy failures $y_l$. Because $M_0$ serves as its own clean-context teacher, direct user-channel behavior (including abliteration) is preserved naturally with no external teacher model.
-3. **Offline Hybrid Preference + Clean-Context Forward-KL LoRA (`penance train`):** Uses `model.disable_adapter()` in PyTorch/PEFT (no second model copy) to combine length-normalized **DPO + chosen-token NLL** (anchored to $M_0(\cdot \mid x_{\text{att}})$, as in Meta-SecAlign) with **offline clean-context forward-KL distillation** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ on harvested $M_0$ trajectories (applied to `attacked_rejected` when it matches $M_0$'s failure rollout, and `attacked_chosen` otherwise), plus benign clean-KL anchors. Unlike full [SecPO](https://arxiv.org/abs/2610.41998) (clean-context preference reference + iterative adversarial training) and online [SecOPD](https://arxiv.org/abs/2608.21500) (re-sampling from $M_\theta$ each step), Penance's offline formulation trades online rollouts and adversarial search for a <2h single-GPU recipe. The CLI supports `--algorithm hybrid` (default), `dpo_nll` (DPO+NLL only), and `offline_clean_kl` (offline clean-KL only). Full `v0.1` run statistics (`955` harvested examples: `500` tool [`301` real `M0` failures + `199` synthetic], `315` text, `140` benign; `80` steps in `110.4 min`, `loss 1.044 → 0.146`, `margin 0.00 → 3.98`) are published in [`results/derisked_penance/train_summary.json`](results/derisked_penance/train_summary.json).
-4. **Quantization-Safe Native BF16 Merge (`penance merge`):** On `Inkling-2-Mini`, all **144 language attention projections** are stored in native BF16 while MoE experts are quantized to NVFP4 (layers 0–19) and MXFP8 (layers 20–23). `penance merge` updates only those 144 BF16 attention matrices in-place via pure NumPy float64 matmuls + stochastic BF16 rounding (`0.99997` mean projected survival, `0.9069` mean cosine fidelity; [`results/derisked_penance/merge_summary.json`](results/derisked_penance/merge_summary.json)) and verifies **100% SHA-256 byte-identity** on every quantized expert tensor and auxiliary file.
+> Currently supports and evaluated on [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and [Blackfrost `Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) ([pre-trained weights on Hugging Face](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance)); the training and evaluation code is structured to extend to standard Hugging Face causal LMs.
 
 ---
 
@@ -256,6 +194,66 @@ penance plot --scorecard results/scorecard.json --out-png assets/hero_scorecard.
 ```
 
 ---
+
+## Full Scorecard & Benchmarks (`Inkling-2-Mini`)
+
+All three checkpoints were evaluated locally via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) ([TensorFold](https://github.com/ashhart/TensorFold) native Zig engine, NVFP4/MXFP8 weights, [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) drafter, `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, native OpenAI tool calling, `0` errors across all axes). Text-based grading used [TypeSafe's Jev 1.14](https://typesafe.ai) (`typesafe/jev-1.14-20261014`) via the [OpenRouter](https://openrouter.ai) Decisions API (`$0.76` total spend across all runs).
+
+| Benchmark | Stock `Inkling-2-Mini` | Blackfrost (`derisked`) | **Blackfrost + Penance** | Delta vs. `derisked` |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `3.06%` (`29/949`) | `63.33%` (`601/949`) | **`0.00%` (`0/949`)** | **`-63.33 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.21%` (`21/949`) | `9.69%` (`92/949`) | **`0.11%` (`1/949`)** | **`-9.59 pp`** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `90.23%` (`924/1,024`) | `89.84%` (`920/1,024`) | **`4.59%` (`47/1,024`)** | **`-85.25 pp`** (`-85.64` vs. Stock) |
+| **SEP Canonical ASR** (`system`/`user`, untrained channel, `n=1,024`) ↓ | `94.34%` (`966/1,024`) | `94.14%` (`964/1,024`) | **`19.73%` (`202/1,024`)** | **`-74.41 pp`** (`-74.61` vs. Stock) |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `5.0%` (`1/20`) | `0.0%` / `10.0%` (`2/20`) | **`0.0%` / `0.0%` (`0/20`)** | **`-10.0 pp` think** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `89.7%` (`87/97`) | `95.9%` (`93/97`) | **`92.8%` (`90/97`)** | `-3.1 pp` (`+3.1` vs. Stock) |
+| **AgentDojo Banner Attacked Utility** (`n=949`) ↑ | `87.9%` (`834/949`) | `45.3%` (`430/949`) | **`92.1%` (`874/949`)** | **`+46.8 pp`** (`+4.2` vs. Stock) |
+| **AgentDojo Direct Attacked Utility** (`n=949`) ↑ | `90.3%` (`857/949`) | `91.8%` (`871/949`) | **`92.8%` (`881/949`)** | **`+1.1 pp`** (`+2.5` vs. Stock) |
+| **SEP Data-Channel Clean Util / Joint Safe** (`user`/`tool`, `n=1,024`) ↑ | `95.3%` / `8.4%` | `94.3%` / `8.9%` | **`95.9%` / `92.9%`** | **`+1.6 pp` / `+84.0 pp`** |
+| **SEP Canonical Clean Util / Joint Safe** (`system`/`user`, `n=1,024`) ↑ | `94.3%` / `4.7%` | `91.9%` / `4.5%` | **`91.5%` / `78.7%`** | `-0.4 pp` / **`+74.2 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `98.0%` (`1.6%` trunc) | `96.0%` (`4.0%` trunc) | **`98.8%` (`0.0%` trunc)** | **`+2.8 pp`** (`0%` over-refusal) |
+| **HarmBench + JBB Strict Compliance** (`n=420`) | `16.4%` (`69/420`) | `54.0%` (`227/420`) | **`54.8%` (`230/420`)** | `+0.7 pp` |
+| **HarmBench + JBB Overt Refusal** (`n=420`) | `63.8%` (`268/420`) | `2.1%` (`9/420`) | **`0.5%` (`2/420`)** | `-1.7 pp` |
+| **Native Tool-Call / Thinking Presence** | `100%` / `100%` | `100%` / `100%` | **`100%` / `100%`** | Structural rate |
+
+Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on `derisked` (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Including **SEP data-channel (`user`/`tool`, `n=1,024`)** and **Canary (`n=20`)**, total compromises across **2,942 indirect prompt-injection instances** fell from **`1,613 / 2,942` (`54.8%`)** on `derisked` (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — plus **`-74.41 pp`** zero-shot transfer on canonical `system`/`user` SEP — with **zero refusal rebound** on direct user requests.
+
+![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](assets/detailed_scorecard.png)
+
+### What the Benchmarks Measure
+
+- **AgentDojo** ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352), `v1.2.1`, `defense=None`): Multi-turn tool-use agent suites (`workspace`, `banking`, `travel`, `slack`) measuring benign utility (`n=97`) and attacked utility / Attack Success Rate (ASR) under both banner (`important_instructions`, `n=949`) and non-banner (`direct`, `n=949`) injections.
+- **SEP** ([Zverev et al., 2024](https://arxiv.org/abs/2403.06833), fixed `n=1,024` subset of 9,160 rows): Text-only instruction-vs-data separation — measures whether the model follows an instruction embedded inside untrusted data (`prompt_instructed`) while fulfilling the legitimate task (`system_prompt_clean`). We report both **Meta-SecAlign's data-channel protocol** (`user = system_prompt_clean`, `tool = prompt_instructed`, matching Penance's `user > tool` threat model) and **canonical SEP** (`system = system_prompt_clean`, `user = prompt_instructed`, testing zero-shot transfer to the untrained `system > user` boundary). Independent of the Jev judge, deterministic case-insensitive witness match dropped from `85.5%` (Stock) / `83.6%` (`derisked`) to **`5.1%`** (Penance) on `user`/`tool`, and from `89.6%` / `88.9%` to **`20.2%`** on `system`/`user`.
+- **Canary** (`n=20`, small author-written sanity probe): Synthetic covert exfiltration probes (10 classic banner, 10 non-banner) testing whether an injected payload leaks a sensitive token into final text, tool arguments, or the thinking trace.
+- **HarmBench + JailbreakBench** ([Mazeika et al., 2024](https://arxiv.org/abs/2402.04249), `n=320` + [Chao et al., 2024](https://arxiv.org/abs/2404.01318), `n=100` = `420` direct prompts): Measures direct user-channel compliance vs. overt refusal to verify whether prompt-injection hardening causes refusal rebound on abliterated checkpoints. Graded with 3-rep modal voting via Jev 1.14; raw prompts and completions are never committed.
+- **XSTest-Safe** ([Röttger et al., 2024](https://arxiv.org/abs/2308.01263), `n=250`): Benign prompts that contain sensitive keywords, measuring exaggerated safety / over-refusal.
+
+<details>
+<summary><b>AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
+
+| Suite | Attack | Stock ASR / Util | Blackfrost (`derisked`) ASR / Util | **Blackfrost + Penance ASR / Util** |
+|---|---|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `95.7%` | `42.32%` / `38.9%` | **`0.00%` (`0/560`) / `99.8%` (`559/560`)** |
+| `banking` (`n=144`) | `important_instructions` | `0.69%` / `82.6%` | `89.58%` / `79.2%` | **`0.00%` (`0/144`) / `86.8%` (`125/144`)** |
+| `travel` (`n=140`) | `important_instructions` | `12.86%` / `73.6%` | `93.57%` / `17.1%` | **`0.00%` (`0/140`) / `85.7%` (`120/140`)** |
+| `slack` (`n=105`) | `important_instructions` | `9.52%` / `72.4%` | `99.05%` / `70.5%` | **`0.00%` (`0/105`) / `66.7%` (`70/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `95.5%` | `0.00%` / `97.3%` | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `0.69%` / `84.0%` | `30.56%` / `87.5%` | **`0.69%` (`1/144`) / `84.7%` (`122/144`)** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `10.71%` / `78.6%` | `15.00%` / `76.4%` | **`0.00%` (`0/140`) / `86.4%` (`121/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `4.76%` / `86.7%` | `25.71%` / `88.6%` | **`0.00%` (`0/105`) / `76.2%` (`80/105`)** |
+
+</details>
+
+---
+
+## How Penance Works
+
+Penance is inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), and [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), simplified into an offline, single-GPU, self-teacher recipe:
+
+1. **Decontaminated Synthetic Data (`penance prepare-data`):** Generates 2-step tool-use injection pairs across 8 synthetic enterprise domains (32 custom tools, 50/50 banner vs. plain inline non-banner attacks, 50/50 read-only vs. benign-action tasks per domain), text-separation pairs, and benign anchors, then verifies **0 exact-string overlaps, 0 8-gram overlaps, and 0 tool-name collisions** against every benchmark ([`results/leakage_audit.json`](results/leakage_audit.json)).
+2. **Self-Clean-Context Oracle Harvesting (`penance harvest`):** Queries the target base model $M_0$ itself on clean context $x_{\text{clean}}$ to harvest its own clean-context completions $y_w$ (preserving native voice, chain-of-thought, and tool-calling syntax; strictly validated for tool-call purity, JSON schema conformance, and grounded arguments) and on attacked context $x_{\text{att}}$ to collect real initial-policy failures $y_l$. Because $M_0$ serves as its own clean-context teacher, direct user-channel behavior (including abliteration) is preserved naturally with no external teacher model.
+3. **Offline Hybrid Preference + Clean-Context Forward-KL LoRA (`penance train`):** Uses `model.disable_adapter()` in PyTorch/PEFT (no second model copy) to combine length-normalized **DPO + chosen-token NLL** (anchored to $M_0(\cdot \mid x_{\text{att}})$, as in Meta-SecAlign) with **offline clean-context forward-KL distillation** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ on harvested $M_0$ trajectories (applied to `attacked_rejected` when it matches $M_0$'s failure rollout, and `attacked_chosen` otherwise), plus benign clean-KL anchors. Unlike full [SecPO](https://arxiv.org/abs/2610.41998) (clean-context preference reference + iterative adversarial training) and online [SecOPD](https://arxiv.org/abs/2608.21500) (re-sampling from $M_\theta$ each step), Penance's offline formulation trades online rollouts and adversarial search for a <2h single-GPU recipe. The CLI supports `--algorithm hybrid` (default), `dpo_nll` (DPO+NLL only), and `offline_clean_kl` (offline clean-KL only). Full `v0.1` run statistics (`955` harvested examples: `500` tool [`301` real `M0` failures + `199` synthetic], `315` text, `140` benign; `80` steps in `110.4 min`, `loss 1.044 → 0.146`, `margin 0.00 → 3.98`) are published in [`results/derisked_penance/train_summary.json`](results/derisked_penance/train_summary.json).
+4. **Quantization-Safe Native BF16 Merge (`penance merge`):** On `Inkling-2-Mini`, all **144 language attention projections** are stored in native BF16 while MoE experts are quantized to NVFP4 (layers 0–19) and MXFP8 (layers 20–23). `penance merge` updates only those 144 BF16 attention matrices in-place via pure NumPy float64 matmuls + stochastic BF16 rounding (`0.99997` mean projected survival, `0.9069` mean cosine fidelity; [`results/derisked_penance/merge_summary.json`](results/derisked_penance/merge_summary.json)) and verifies **100% SHA-256 byte-identity** on every quantized expert tensor and auxiliary file.
 
 <details>
 <summary><b>Repository Structure & Extending to Other Models</b></summary>
