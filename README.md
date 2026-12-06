@@ -17,7 +17,7 @@ We show that removing a model's refusals to comply with the user (abliteration, 
 | Artifact | Hugging Face |
 |---|---|
 | **Stock model** | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) |
-| **Upstream abliterated model** | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
+| **Abliterated model** *(upstream Blackfrost)* | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
 | **Penance-hardened checkpoint** | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
 | **Penance-hardened LoRA** *(optional)* | [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
 
