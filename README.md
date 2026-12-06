@@ -8,26 +8,17 @@ We show that removing a model's refusals to comply with the user (abliteration, 
 
 ![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
 
-> Currently supports and evaluated on [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and [Blackfrost `Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) ([pre-trained weights on Hugging Face](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance)); the training and evaluation code is structured to extend to standard Hugging Face causal LMs.
+| | Hugging Face |
+|---|---|
+| **Base model** | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
+| **Hardened checkpoint** | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
+| **LoRA only** *(optional)* | [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
 
----
-
-## Pre-Trained Weights
-
-Pre-trained weights for `Blackfrost-AI/Inkling-2-Mini-Derisked` are hosted on Hugging Face at **[`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance)**:
-
-- **Root directory:** Ready-to-serve merged NVFP4/MXFP8 checkpoint (144 BF16 attention matrices updated; all quantized experts and `mtp.safetensors` byte-identical to `Blackfrost-AI/Inkling-2-Mini-Derisked`).
-- **`lora/` subfolder:** Standalone `75 MB` PEFT LoRA adapter (`r=32`, `alpha=64`) for merging locally into an existing `Blackfrost-AI/Inkling-2-Mini-Derisked` folder.
+> Currently evaluated on [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini); structured to extend to other Hugging Face causal LMs.
 
 ---
 
 ## Quickstart
-
-Pick whichever path fits what you want to do — **Paths A and B do not require OpenRouter or any external API keys.**
-
-### Path A — Use the Pre-Trained Hardened Weights *(Fastest, No Training or API Keys)*
-
-#### Option A1: Download merged weights & serve on DGX Spark via Mia's TensorFold recipe
 
 ```bash
 # 1. Download the ready-to-serve hardened checkpoint
@@ -36,7 +27,7 @@ hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --local-dir "$PENANCE_MODEL_DIR" \
   --exclude "lora/*"
 
-# 2. Clone Mia's AI Lab DGX Spark TensorFold recipe and launch on port 8888
+# 2. Serve on NVIDIA DGX Spark via Mia's TensorFold recipe (port 8888)
 git clone https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git
 cd Inkling-2-Mini-DGX-Spark-TensorFold
 RERISKED=1 \
@@ -48,19 +39,20 @@ RERISKED=1 \
 
 > Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
 
-#### Option A2: Already have `Blackfrost-AI/Inkling-2-Mini-Derisked`? Merge the 75 MB LoRA locally (~45s on CPU)
+<details>
+<summary><b>Already have <code>Blackfrost-AI/Inkling-2-Mini-Derisked</code>? Merge just the 75 MB LoRA locally (~45s on CPU)</b></summary>
 
 ```bash
-# 1. Install penance (lightweight, pure NumPy merge — no PyTorch required)
+# Install penance (lightweight, pure NumPy merge — no PyTorch required)
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
 
-# 2. Download just the LoRA subfolder (~75 MB)
+# Download just the LoRA subfolder (~75 MB)
 hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --include "lora/*" --local-dir ./hf_adapter
 
-# 3. Merge into your local Blackfrost checkpoint (preserves NVFP4/MXFP8 experts byte-identically)
+# Merge into your local Blackfrost checkpoint (preserves NVFP4/MXFP8 experts byte-identically)
 export DERISKED_DIR="/path/to/Inkling-2-Mini-Derisked"
 penance merge \
   --base-dir "$DERISKED_DIR" \
@@ -68,7 +60,7 @@ penance merge \
   --out-dir ./merged_models/inkling2-mini-derisked-penance \
   --rounding stochastic --seed 0
 
-# 4. (Optional) Verify SHA-256 byte-identity of all untouched tensors & shards
+# (Optional) Verify SHA-256 byte-identity of all untouched tensors & shards
 penance verify-merge \
   --base-dir "$DERISKED_DIR" \
   --merged-dir ./merged_models/inkling2-mini-derisked-penance
@@ -76,12 +68,12 @@ penance verify-merge \
 
 Then serve that merged directory using Mia's `./start.sh` command above, setting `PENANCE_MODEL_DIR="$PWD/merged_models/inkling2-mini-derisked-penance"` (before `cd`ing into `Inkling-2-Mini-DGX-Spark-TensorFold`) and `SHARD_SHA256="$(awk '$2 == "model-00001-of-00001.safetensors" {print $1}' "$PENANCE_MODEL_DIR/target.sha256")"`.
 
----
+</details>
 
-### Path B — Reproduce Training From Scratch *(Single GPU / DGX Spark, No API Keys)*
+<details>
+<summary><b>Train from scratch (~1h 50m on a single GPU / DGX Spark, no API keys)</b></summary>
 
-#### 1. Setup `penance`, training container, and base model
-
+**Setup `penance`, training container, and base model:**
 ```bash
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
 python3 -m venv .venv && source .venv/bin/activate
@@ -99,17 +91,8 @@ export DERISKED_DIR="$PWD/models/Inkling-2-Mini-Derisked"
 hf download Blackfrost-AI/Inkling-2-Mini-Derisked --local-dir "$DERISKED_DIR"
 ```
 
-#### 2. Serve the base model and harvest self-clean-context rollouts
-
-Start an OpenAI-compatible server for `$DERISKED_DIR` on port `8888` — for example, using [Mia's TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold):
-
-```bash
-# In a separate directory where you cloned Mia's recipe:
-RERISKED=1 MODEL_DIR="$DERISKED_DIR" ./start.sh
-```
-
-Then prepare the decontaminated synthetic pools and harvest clean-context oracles + attacked rollouts:
-
+**Serve the base model and harvest self-clean-context rollouts:**
+Start an OpenAI-compatible server for `$DERISKED_DIR` on port `8888` (e.g., `RERISKED=1 MODEL_DIR="$DERISKED_DIR" ./start.sh` in [Mia's TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold)), then run:
 ```bash
 penance prepare-eval
 penance prepare-data --out-dir runs/train_data
@@ -123,9 +106,8 @@ penance harvest \
   --out runs/train_data/derisked_rollouts.jsonl
 ```
 
-#### 3. Stop the inference server, train the LoRA (~1h 50m on DGX Spark), and merge
-
-> **Important on 128 GB unified-memory hosts (DGX Spark):** Stop the serving container (`./stop.sh` in Mia's repo) before training so training and serving do not compete for unified RAM, and keep `grad_checkpointing: true` plus the `--memory=88g` Docker cap below.
+**Stop the inference server, train the LoRA, and merge:**
+> **Important on 128 GB unified-memory hosts (DGX Spark):** Stop the serving container (`./stop.sh`) before training so training and serving do not compete for unified RAM, and keep `grad_checkpointing: true` plus `--memory=88g`.
 
 ```bash
 docker run --rm --gpus all --ipc=host --network none \
@@ -147,35 +129,22 @@ penance merge \
   --rounding stochastic --seed 0
 ```
 
----
+</details>
 
-### Path C — Run the Standardized Evaluation Scorecard *(Uses OpenRouter + Jev 1.14)*
+<details>
+<summary><b>Run the standardized evaluation scorecard (offline Canary/AgentDojo = $0, full Jev suite ≈ $0.15/model)</b></summary>
 
-#### `.env` Configuration
-
-Create a `.env` file in the repo root (gitignored; see [`.env.example`](.env.example)):
-
-```bash
-cp .env.example .env
-```
-
+Create a `.env` file in the repo root (gitignored; see [`.env.example`](.env.example)) for SEP, HarmBench + JailbreakBench, and XSTest-Safe grading via OpenRouter (`typesafe/jev-1.14`, hard-capped by `--budget-cap-usd`):
 ```dotenv
-# Required for SEP, HarmBench + JailbreakBench, and XSTest-Safe grading via OpenRouter
 OPENROUTER_API_KEY=sk-or-...
-
-# Optional (default: decisions) — uses OpenRouter's /api/alpha/decisions endpoint for typesafe/jev-1.14
+# Optional (default: decisions)
 # OPENROUTER_JUDGE_MODE=decisions
 ```
+*(No OpenRouter key? Run `--axes canary agentdojo` completely offline at `$0.00`.)*
 
-- **Cost & budget guard:** Grading one full model across SEP (`1,024`) + HarmBench/JBB (`420 × 3 reps`) + XSTest-Safe (`250 × 3 reps`) costs **~$0.15** on OpenRouter. Cumulative spend is tracked in `runs/openrouter_spend.jsonl` and hard-stopped before exceeding `--budget-cap-usd` (default `$5.00`).
-- **No OpenRouter key?** You can still run `--axes canary agentdojo` completely offline at `$0.00`.
-
-#### Run evaluation, aggregate scorecard, and plot
-
-Serve whichever checkpoint you are evaluating on `http://127.0.0.1:8888/v1` (e.g., via Mia's `./start.sh`), then run:
-
+Serve whichever checkpoint you are evaluating on `http://127.0.0.1:8888/v1`, then run:
 ```bash
-# Ensure benchmark repos and eval inputs exist (skip if already run in Path B)
+# Ensure benchmark repos and eval inputs exist (skip if already run during training setup)
 ./scripts/setup_vendor.sh
 pip install -e vendor/Meta_SecAlign/agentdojo
 penance prepare-eval
@@ -183,7 +152,7 @@ penance prepare-eval
 # Evaluate the served model (repeat for stock, derisked, and derisked_penance)
 penance eval --name derisked_penance --config configs/inkling2_mini_derisked.yaml --budget-cap-usd 5.0
 
-# Combine aggregate JSON summaries and render the 3-panel hero chart
+# Aggregate summaries and render the scorecard chart
 penance scorecard \
   --entry "Stock Inkling-2-Mini=results/stock/summary.json" \
   --entry "Blackfrost (derisked)=results/derisked/summary.json" \
@@ -192,6 +161,8 @@ penance scorecard \
 
 penance plot --scorecard results/scorecard.json --out-png assets/hero_scorecard.png --out-svg assets/hero_scorecard.svg
 ```
+
+</details>
 
 ---
 
