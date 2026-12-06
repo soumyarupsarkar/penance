@@ -8,15 +8,18 @@ We show that removing a model's refusals to comply with the user (abliteration, 
 
 ![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
 
-| | Hugging Face |
-|---|---|
-| **Base model** | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
-| **Hardened checkpoint** | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
-| **LoRA only** *(optional)* | [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
-
 > Currently evaluated on [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini); structured to extend to other Hugging Face causal LMs.
 
 ---
+
+## Weights
+
+| Artifact | Hugging Face |
+|---|---|
+| **Stock model** | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) |
+| **Upstream abliterated model** | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
+| **Penance-hardened checkpoint** | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
+| **Penance-hardened LoRA** *(optional)* | [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
 
 ## Quickstart
 
