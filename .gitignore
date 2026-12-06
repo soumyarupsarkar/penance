@@ -13,7 +13,7 @@ runs/
 vendor/
 checkpoints/
 merged_models/
-models/
+/models/
 hf_adapter/
 *.safetensors.tmp
 *.lock

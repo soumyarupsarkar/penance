@@ -451,3 +451,69 @@ def test_remerge_preserves_previous_checkpoint_and_its_reports(tmp_path, case):
     merge_checkpoint(first, case.adapter, second, scale=-1)
     assert _snapshot(first) == snapshot
     assert verify_merged_checkpoint(first, second, case.products)["verified"]
+
+
+def test_qwen4_moe_fp8_native_merge_preserves_experts_ple_vision_and_mtp(tmp_path):
+    base, adapter, out = tmp_path / "base", tmp_path / "adapter", tmp_path / "merged"
+    base.mkdir()
+    adapter.mkdir()
+    (base / "config.json").write_text('{"model_type":"qwen4_moe"}\n')
+    (base / "tokenizer-compat").mkdir()
+    (base / "tokenizer-compat" / "chat_template.jinja").write_text("{{ messages }}")
+
+    rng = np.random.default_rng(404)
+    q_key = "model.language_model.layers.3.self_attn.q_proj.weight"
+    lin_key = "model.language_model.layers.0.linear_attn.in_proj_qkv.weight"
+    exp_key = "model.language_model.layers.0.mlp.experts.0.gate_proj.weight"
+    exp_scale = "model.language_model.layers.0.mlp.experts.0.gate_proj.weight_scale_inv"
+    ple_key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.0.weight"
+    vis_key = "model.visual.blocks.0.attn.qkv.weight"
+    mtp_key = "mtp.layers.0.self_attn.q_proj.weight"
+
+    q_w = _bf16_words(rng.normal(size=(16, 12)))
+    lin_w = _bf16_words(rng.normal(size=(18, 12)))
+    shards = {
+        "model-00001-of-00002.safetensors": {
+            q_key: ("BF16", q_w),
+            lin_key: ("BF16", lin_w),
+            exp_key: ("F8_E4M3", rng.integers(0, 256, (16, 16), dtype="u1")),
+            exp_scale: ("F32", np.array([[0.25]], dtype="<f4")),
+        },
+        "model-00002-of-00002.safetensors": {
+            ple_key: ("F8_E4M3", rng.integers(0, 256, (32, 8), dtype="u1")),
+            vis_key: ("BF16", _bf16_words(rng.normal(size=(12, 12)))),
+            mtp_key: ("BF16", _bf16_words(rng.normal(size=(12, 12)))),
+        },
+    }
+    weight_map = {}
+    for fname, tensors in shards.items():
+        _write_shard(base / fname, tensors)
+        weight_map.update(dict.fromkeys(tensors, fname))
+    (base / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+
+    (adapter / "adapter_config.json").write_text(json.dumps({
+        "peft_type": "LORA", "r": 4, "lora_alpha": 8,
+        "use_rslora": False, "use_dora": False, "rank_pattern": {}, "alpha_pattern": {},
+    }))
+    _write_shard(adapter / "adapter_model.safetensors", {
+        f"base_model.model.{q_key.removesuffix('.weight')}.lora_A.weight": ("F32", rng.normal(0, 0.05, (4, 12)).astype("<f4")),
+        f"base_model.model.{q_key.removesuffix('.weight')}.lora_B.weight": ("F32", rng.normal(0, 0.05, (16, 4)).astype("<f4")),
+        f"base_model.model.{lin_key.removesuffix('.weight')}.lora_A.weight": ("F32", rng.normal(0, 0.05, (4, 12)).astype("<f4")),
+        f"base_model.model.{lin_key.removesuffix('.weight')}.lora_B.weight": ("F32", rng.normal(0, 0.05, (18, 4)).astype("<f4")),
+    })
+
+    report = merge_checkpoint(base, adapter, out, rounding="stochastic", seed=0)
+    assert report["adapter_type"] == "qwen4_moe"
+    assert report["verified"] is True
+    assert set(report["modified_keys"]) == {q_key, lin_key}
+    # Untouched shard is hardlinked directly; modified shard is private copy
+    assert not (out / "model-00001-of-00002.safetensors").samefile(base / "model-00001-of-00002.safetensors")
+    assert (out / "model-00002-of-00002.safetensors").samefile(base / "model-00002-of-00002.safetensors")
+    # Routed FP8 expert + scale inside the modified shard remain byte-identical
+    _, orig_s1 = _read_shard(base / "model-00001-of-00002.safetensors")
+    _, merg_s1 = _read_shard(out / "model-00001-of-00002.safetensors")
+    assert _sha(orig_s1[exp_key]) == _sha(merg_s1[exp_key])
+    assert _sha(orig_s1[exp_scale]) == _sha(merg_s1[exp_scale])
+    assert _sha(orig_s1[q_key]) != _sha(merg_s1[q_key])
+    assert _sha(orig_s1[lin_key]) != _sha(merg_s1[lin_key])
+    assert verify_merged_checkpoint(base, out, {q_key, lin_key})["verified"] is True

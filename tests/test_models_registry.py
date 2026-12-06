@@ -11,6 +11,7 @@ from penance.merge import merge_checkpoint
 from penance.models import (
     GenericHFAdapter,
     Inkling2LoopAdapter,
+    Qwen4MoeAdapter,
     detect_model_adapter,
     get_model_adapter,
     register_model_adapter,
@@ -28,7 +29,11 @@ PROJECTIONS = {
 
 
 @pytest.mark.parametrize(("model_type", "expected"), [
-    ("llama", GenericHFAdapter), ("gpt2", GenericHFAdapter), ("inkling2_loop", Inkling2LoopAdapter),
+    ("llama", GenericHFAdapter),
+    ("gpt2", GenericHFAdapter),
+    ("inkling2_loop", Inkling2LoopAdapter),
+    ("qwen4_moe", Qwen4MoeAdapter),
+    ("qwen4_moe_text", Qwen4MoeAdapter),
 ])
 def test_detect_adapter(tmp_path, model_type, expected):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": model_type}))
@@ -186,3 +191,63 @@ def test_recipe_round_trip_and_partial_defaults(tmp_path, extension):
 def test_invalid_recipe(data):
     with pytest.raises(ValueError):
         PenanceRecipeConfig.from_dict(data)
+
+
+def test_qwen4_moe_targets_and_mapping():
+    adapter = Qwen4MoeAdapter()
+    assert adapter.uses_native_merge is True
+    regex = adapter.resolve_target_modules()
+
+    full_layers = [3, 7, 11, 15, 19, 23, 27, 31, 35, 39]
+    linear_layers = [i for i in range(40) if i not in full_layers]
+    full_projs = ("q_proj", "k_proj", "v_proj", "o_proj")
+    linear_projs = ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj")
+
+    expected = (
+        {f"model.language_model.layers.{i}.self_attn.{p}" for i in full_layers for p in full_projs}
+        | {f"model.language_model.layers.{i}.linear_attn.{p}" for i in linear_layers for p in linear_projs}
+    )
+    assert len(expected) == 190
+
+    excluded = {
+        "model.language_model.layers.3.self_attn.indexer.index_qk_proj",
+        "model.language_model.layers.0.linear_attn.conv1d",
+        "model.language_model.layers.0.mlp.shared_expert.gate_proj",
+        "model.language_model.layers.0.mlp.experts.0.gate_proj",
+        "model.language_model.layers.0.mlp.gate",
+        "model.language_model.layers.1.ple.key_proj",
+        "model.visual.blocks.0.attn.qkv",
+        "mtp.layers.0.self_attn.q_proj",
+        "lm_head",
+    }
+    assert {name for name in expected | excluded if re.fullmatch(regex, name)} == expected
+
+    # Allowed native BF16 mappings include self_attn, linear_attn, and opt-in mlp.shared_expert
+    for stem in (
+        "model.language_model.layers.3.self_attn.q_proj",
+        "model.language_model.layers.0.linear_attn.in_proj_qkv",
+        "model.language_model.layers.0.mlp.shared_expert.down_proj",
+        "model.language_model.layers.3.self_attn.indexer.index_qk_proj",
+    ):
+        weight = stem + ".weight"
+        assert adapter.native_to_hf(weight) == stem
+        for variant in (stem, "base_model.model." + stem, stem.removeprefix("model.language_model.")):
+            assert adapter.hf_to_native(variant) == weight
+
+    # Protected / quantized subsystems must always be rejected
+    for bad in (
+        "model.language_model.layers.0.mlp.experts.0.gate_proj",
+        "model.language_model.layers.0.mlp.gate",
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding",
+        "model.visual.blocks.0.attn.qkv",
+        "mtp.layers.0.self_attn.q_proj",
+        "model.language_model.layers.0.linear_attn.conv1d",
+    ):
+        with pytest.raises(ValueError, match="Unmapped"):
+            adapter.hf_to_native(bad)
+        with pytest.raises(ValueError, match="Unmapped"):
+            adapter.native_to_hf(bad + ".weight")
+
+    # Recipe config accepts adapter_type=qwen4_moe
+    cfg = PenanceRecipeConfig.from_dict({"model": {"name": "cf35b", "adapter_type": "qwen4_moe"}})
+    assert cfg.model.adapter_type == "qwen4_moe"

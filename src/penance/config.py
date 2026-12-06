@@ -13,7 +13,7 @@ import yaml
 @dataclass
 class ModelSpec:
     name: str = ""
-    adapter_type: Literal["auto", "generic_hf", "inkling2_loop"] = "auto"
+    adapter_type: Literal["auto", "generic_hf", "inkling2_loop", "qwen4_moe"] = "auto"
     base_model_path: str = ""
     target_modules: list[str] | Literal["auto"] = "auto"
     target_modules_regex: str | None = None
@@ -22,7 +22,7 @@ class ModelSpec:
     lora_dropout: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.adapter_type not in ("auto", "generic_hf", "inkling2_loop"):
+        if self.adapter_type not in ("auto", "generic_hf", "inkling2_loop", "qwen4_moe"):
             raise ValueError(f"Unknown adapter_type {self.adapter_type!r}")
         if self.target_modules != "auto" and not (
             isinstance(self.target_modules, list)
