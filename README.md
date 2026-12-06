@@ -2,7 +2,7 @@
 
 **Prompt-injection hardening for open LLMs via lightweight post-training LoRAs.**
 
-We show that removing a model's refusals to comply with the user (abliteration, e.g. [Heretic](https://github.com/Vinay-Umrethe/heretic) checkpoints) also removes its refusals to comply with prompt-injection attempts.
+We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
 
 **Penance** fixes this with a lightweight post-training LoRA (`<2 h` on a single GPU / NVIDIA DGX Spark) that hardens prompt-injection resistance even beyond stock models without bringing back user refusals.
 
