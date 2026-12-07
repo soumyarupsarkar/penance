@@ -137,6 +137,13 @@ def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device
             for layer in layers:
                 fully_shard(layer, mesh=mesh)
         fully_shard(model, mesh=mesh)
+        if layers is not None and len(layers) > 1:
+            for i in range(len(layers) - 1):
+                if hasattr(layers[i], "set_modules_to_forward_prefetch"):
+                    layers[i].set_modules_to_forward_prefetch([layers[i + 1]])
+            for i in range(1, len(layers)):
+                if hasattr(layers[i], "set_modules_to_backward_prefetch"):
+                    layers[i].set_modules_to_backward_prefetch([layers[i - 1]])
         return model
     raise ValueError(f"Unsupported distributed mode {dist_ctx.mode!r}")
 
@@ -174,11 +181,56 @@ def _save_lora_checkpoint(model, dest: Path, dist_ctx: _DistributedContext) -> N
             model.save_pretrained(dest, state_dict=lora_state, save_embedding_layers=False)
     elif dist_ctx.is_main:
         model.save_pretrained(dest, save_embedding_layers=False)
+    if dist_ctx.is_main and dest.is_dir():
+        for artifact in dest.iterdir():
+            if artifact.is_file():
+                try:
+                    artifact.chmod(0o644)
+                except OSError:
+                    pass
     if dist_ctx.world_size > 1:
         dist.barrier()
 
 
-def _load_model(spec: ModelSpec, config: TrainConfig, device: torch.device):
+def _load_scalar_from_checkpoint(model_path: str | Path, key: str) -> Tensor:
+    from safetensors import safe_open
+
+    root = Path(model_path)
+    index_path = root / "model.safetensors.index.json"
+    if index_path.is_file():
+        weight_map = json.loads(index_path.read_text(encoding="utf-8")).get("weight_map") or {}
+        if key not in weight_map:
+            raise KeyError(f"Scalar weight {key!r} not found in {index_path}")
+        shard_path = root / weight_map[key]
+    else:
+        shard_path = root / "model.safetensors"
+    with safe_open(shard_path, framework="pt", device="cpu") as handle:
+        return handle.get_tensor(key)
+
+
+def _restore_scalar_mismatches(model, model_path: str | Path, mismatched_keys: Sequence[tuple]) -> None:
+    if not mismatched_keys:
+        return
+    params = dict(model.named_parameters())
+    buffers = dict(model.named_buffers())
+    unhandled = []
+    for entry in mismatched_keys:
+        key, ckpt_shape, model_shape = entry[0], tuple(entry[1]), tuple(entry[2])
+        if math.prod(ckpt_shape) == 1 and math.prod(model_shape) == 1 and Path(model_path).is_dir():
+            target = params.get(key) if key in params else buffers.get(key)
+            if target is not None:
+                value = _load_scalar_from_checkpoint(model_path, key)
+                with torch.no_grad():
+                    target.data.copy_(value.reshape(target.shape).to(device=target.device, dtype=target.dtype))
+                continue
+        unhandled.append(entry)
+    if unhandled:
+        raise RuntimeError(f"Unexpected mismatched checkpoint tensor sizes: {unhandled}")
+
+
+def _load_model(
+    spec: ModelSpec, config: TrainConfig, device: torch.device, *, target_device: torch.device | None = None,
+):
     import transformers
     from peft import LoraConfig, TaskType, get_peft_model
 
@@ -200,10 +252,19 @@ def _load_model(spec: ModelSpec, config: TrainConfig, device: torch.device):
     else:
         loader = transformers.AutoModelForCausalLM
     hf_config.get_text_config(decoder=True).use_cache = False
-    model = loader.from_pretrained(
+    model, loading_info = loader.from_pretrained(
         path, config=hf_config, dtype=torch.bfloat16 if config.bf16 else torch.float32,
-        device_map={"": str(device)},
+        device_map={"": str(device)}, ignore_mismatched_sizes=True, output_loading_info=True,
     )
+    _restore_scalar_mismatches(model, path, loading_info.get("mismatched_keys", ()))
+    effective_target = target_device or device
+    if effective_target.type == "cuda" and hasattr(model, "set_experts_implementation"):
+        text_cfg = hf_config.get_text_config(decoder=True)
+        if getattr(text_cfg, "num_experts", 0) or getattr(text_cfg, "num_local_experts", 0):
+            try:
+                model.set_experts_implementation("grouped_mm")
+            except (ValueError, KeyError, NotImplementedError):
+                pass
     model.requires_grad_(False)
     if config.grad_checkpointing:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -452,7 +513,7 @@ def train_penance_lora(
             model = None
             for turn in range(dist_ctx.local_world_size):
                 if dist_ctx.local_rank == turn:
-                    loaded = _load_model(recipe.model, cfg, torch.device("cpu"))
+                    loaded = _load_model(recipe.model, cfg, torch.device("cpu"), target_device=target)
                     model = _wrap_distributed(loaded, dist_ctx, target, mesh=mesh)
                     del loaded
                     gc.collect()

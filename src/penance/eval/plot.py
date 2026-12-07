@@ -55,6 +55,9 @@ def _short_model_label(label: str) -> str:
         "Stock Inkling-2-Mini": "Stock",
         "Blackfrost (derisked)": "Blackfrost\n(derisked)",
         "Blackfrost + Penance": "Blackfrost\n+ Penance",
+        "Stock Qwen4-35B-A3B-FP8": "Stock\n(FP8)",
+        "Cyber-Frost-35B-FP8": "Cyber-Frost\n(abliterated)",
+        "Cyber-Frost-35B-FP8 + Penance": "Cyber-Frost\n+ Penance",
     }
     return replacements.get(label, label)
 
@@ -118,6 +121,12 @@ def plot_hero_overview(
     ]
 
     for ax, panel_title, metrics, ylabel, ymax, legend_loc, legend_ncol in panels:
+        panel_max = max(
+            (float(m.get(k) or 0.0) * 100.0 for m in models for _, k, _ in metrics),
+            default=0.0,
+        )
+        if panel_max > ymax * 0.78:
+            ymax = max(ymax, min(124.0, panel_max * 1.28))
         n_bars = len(metrics)
         group_w = 0.78 if n_bars == 3 else 0.62
         bar_w = group_w / n_bars
@@ -433,6 +442,12 @@ def plot_social_hero(
 
     bar_w = 0.76 / max(1, n_models)
     for ax, panel_title, metrics, ylabel, ymax in panels:
+        panel_max = max(
+            (float(m.get(k) or 0.0) * 100.0 for m in models for _, k in metrics),
+            default=0.0,
+        )
+        if panel_max > ymax * 0.84:
+            ymax = max(ymax, min(116.0, panel_max * 1.18))
         x = np.arange(len(metrics))
         label_pad = ymax * 0.02
         for mi, m in enumerate(models):

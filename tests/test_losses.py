@@ -521,3 +521,57 @@ def test_distributed_training_matches_single_rank(tmp_path, mode, port, homogene
     assert summary["distributed"] == mode
     assert summary["world_size"] == 2
     assert summary["trainable_params"] == json.loads((single_out / "train_summary.json").read_text())["trainable_params"]
+
+
+def test_restore_scalar_mismatches_restores_scalars_and_rejects_non_scalars(tmp_path):
+    from safetensors.torch import save_file
+
+    from penance.train.trainer import _restore_scalar_mismatches
+
+    class Dummy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale_param = torch.nn.Parameter(torch.ones(1, dtype=torch.float32))
+            self.register_buffer("scale_buf", torch.ones(1, dtype=torch.float32))
+            self.vec = torch.nn.Parameter(torch.zeros(4, dtype=torch.float32))
+
+    # Sharded checkpoint with 0-D scalar tensors saved for 1-D (1,) destinations
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    save_file(
+        {
+            "scale_param": torch.tensor(0.005126953125, dtype=torch.float32),
+            "scale_buf": torch.tensor(0.25, dtype=torch.float32),
+            "vec": torch.zeros(2, dtype=torch.float32),
+        },
+        shard,
+    )
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "metadata": {},
+                "weight_map": {
+                    "scale_param": shard.name,
+                    "scale_buf": shard.name,
+                    "vec": shard.name,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    model = Dummy()
+    _restore_scalar_mismatches(
+        model,
+        tmp_path,
+        [
+            ("scale_param", torch.Size([]), torch.Size([1])),
+            ("scale_buf", torch.Size([]), torch.Size([1])),
+        ],
+    )
+    assert model.scale_param.shape == (1,)
+    assert model.scale_param.item() == pytest.approx(0.005126953125)
+    assert model.scale_buf.shape == (1,)
+    assert model.scale_buf.item() == pytest.approx(0.25)
+
+    with pytest.raises(RuntimeError, match="Unexpected mismatched checkpoint tensor sizes"):
+        _restore_scalar_mismatches(model, tmp_path, [("vec", torch.Size([2]), torch.Size([4]))])
