@@ -33,6 +33,7 @@ class _DistributedContext:
     rank: int = 0
     world_size: int = 1
     local_rank: int = 0
+    local_world_size: int = 1
     mode: DistributedMode = "none"
     owns_pg: bool = False
 
@@ -53,11 +54,13 @@ def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedConte
         world_size = dist.get_world_size()
         rank = dist.get_rank()
         local_rank = int(os.environ.get("LOCAL_RANK", str(rank)))
+        local_world_size = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
         owns_pg = False
     else:
         world_size = int(os.environ.get("WORLD_SIZE", "1"))
         rank = int(os.environ.get("RANK", "0"))
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        local_world_size = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
         owns_pg = False
 
     if world_size <= 1:
@@ -69,7 +72,9 @@ def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedConte
         target = torch.device("cuda", local_rank) if device == "cuda" else torch.device("cpu")
         if target.type == "cuda":
             torch.cuda.set_device(target)
-        return _DistributedContext(rank=rank, world_size=1, local_rank=local_rank, mode=mode, owns_pg=False), target
+        return _DistributedContext(
+            rank=rank, world_size=1, local_rank=local_rank, local_world_size=1, mode=mode, owns_pg=False,
+        ), target
 
     if distributed == "none":
         raise ValueError("distributed='none' cannot be used when WORLD_SIZE > 1")
@@ -85,7 +90,10 @@ def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedConte
     if not dist.is_initialized():
         dist.init_process_group(backend=backend, rank=rank, world_size=world_size)
         owns_pg = True
-    return _DistributedContext(rank=rank, world_size=world_size, local_rank=local_rank, mode=mode, owns_pg=owns_pg), target
+    return _DistributedContext(
+        rank=rank, world_size=world_size, local_rank=local_rank,
+        local_world_size=max(1, min(local_world_size, world_size)), mode=mode, owns_pg=owns_pg,
+    ), target
 
 
 def _find_decoder_layers(model) -> torch.nn.ModuleList | None:
@@ -109,7 +117,7 @@ def _find_decoder_layers(model) -> torch.nn.ModuleList | None:
     return None
 
 
-def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device):
+def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device, *, mesh=None):
     if dist_ctx.mode == "none" or dist_ctx.world_size <= 1:
         return model
     if dist_ctx.mode == "ddp":
@@ -122,7 +130,8 @@ def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device
         from torch.distributed.device_mesh import init_device_mesh
         from torch.distributed.fsdp import fully_shard
 
-        mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
+        if mesh is None:
+            mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
         layers = _find_decoder_layers(model)
         if layers is not None:
             for layer in layers:
@@ -432,8 +441,27 @@ def train_penance_lora(
             if dist_ctx.mode == "fsdp2"
             else None
         )
-        model = _load_model(recipe.model, cfg, target)
-        model = _wrap_distributed(model, dist_ctx, target)
+        if dist_ctx.mode == "fsdp2":
+            # Build the DeviceMesh in lockstep across all ranks, then stagger CPU load + local shard
+            # across local ranks so each GPU only materializes its 1/world_size shard and host RAM stays ~1x model.
+            import gc
+
+            from torch.distributed.device_mesh import init_device_mesh
+
+            mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
+            model = None
+            for turn in range(dist_ctx.local_world_size):
+                if dist_ctx.local_rank == turn:
+                    loaded = _load_model(recipe.model, cfg, torch.device("cpu"))
+                    model = _wrap_distributed(loaded, dist_ctx, target, mesh=mesh)
+                    del loaded
+                    gc.collect()
+                if dist_ctx.world_size > 1:
+                    dist.barrier()
+            assert model is not None
+        else:
+            model = _load_model(recipe.model, cfg, target)
+            model = _wrap_distributed(model, dist_ctx, target)
         model.train()
         parameters = [p for p in model.parameters() if p.requires_grad]
         counts = {

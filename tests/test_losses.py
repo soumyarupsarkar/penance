@@ -441,7 +441,8 @@ def _distributed_train_worker(
     os.environ["MASTER_PORT"] = str(port)
     os.environ["RANK"] = str(rank)
     os.environ["WORLD_SIZE"] = str(world_size)
-    os.environ["LOCAL_RANK"] = "0"
+    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["LOCAL_WORLD_SIZE"] = str(world_size)
     train_penance_lora(config_path, data_path, out_dir, device="cpu", distributed=mode)
 
 

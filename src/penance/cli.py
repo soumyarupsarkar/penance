@@ -45,6 +45,10 @@ def _train(args: argparse.Namespace) -> None:
         recipe.model.base_model_path = str(args.base_model)
     if args.algorithm:
         recipe.train.algorithm = args.algorithm
+    if args.grad_accum is not None:
+        recipe.train.grad_accum = args.grad_accum
+    if args.max_steps is not None:
+        recipe.train.max_steps = args.max_steps
     train_penance_lora(
         recipe, args.rollouts, args.out_dir, device=args.device, distributed=args.distributed,
     )
@@ -105,6 +109,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         default="auto",
         help="Distributed mode under torchrun (auto -> ddp when WORLD_SIZE > 1; fsdp2 shards layers)",
     )
+    train.add_argument("--grad-accum", type=int, default=None, help="Override train.grad_accum from the recipe")
+    train.add_argument("--max-steps", type=int, default=None, help="Override train.max_steps from the recipe")
     train.add_argument(
         "--algorithm",
         choices=("dpo_nll", "offline_clean_kl", "hybrid"),
