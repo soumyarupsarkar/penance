@@ -1,17 +1,21 @@
-"""Single-device LoRA training on harvested clean/attacked chat pairs."""
+"""Single- or multi-node LoRA training on harvested clean/attacked chat pairs."""
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import sys
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import torch
+import torch.distributed as dist
 from torch import Tensor
 
 from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig, load_config
@@ -20,6 +24,149 @@ from penance.train.dataset import Tokenized, build_training_examples
 from penance.train.losses import (
     chunked_kl_divergence, completion_token_logprobs, compute_reference_logprobs, dpo_nll_loss,
 )
+
+DistributedMode = Literal["none", "ddp", "fsdp2"]
+
+
+@dataclass(frozen=True)
+class _DistributedContext:
+    rank: int = 0
+    world_size: int = 1
+    local_rank: int = 0
+    mode: DistributedMode = "none"
+    owns_pg: bool = False
+
+    @property
+    def is_main(self) -> bool:
+        return self.rank == 0
+
+
+def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedContext, torch.device]:
+    if distributed not in ("auto", "none", "ddp", "fsdp2"):
+        raise ValueError(f"Unknown distributed mode {distributed!r}; expected auto, none, ddp, or fsdp2")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device not in ("cpu", "cuda"):
+        raise ValueError("device must be 'auto', 'cuda' or 'cpu'")
+
+    if dist.is_available() and dist.is_initialized():
+        world_size = dist.get_world_size()
+        rank = dist.get_rank()
+        local_rank = int(os.environ.get("LOCAL_RANK", str(rank)))
+        owns_pg = False
+    else:
+        world_size = int(os.environ.get("WORLD_SIZE", "1"))
+        rank = int(os.environ.get("RANK", "0"))
+        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        owns_pg = False
+
+    if world_size <= 1:
+        if distributed in ("ddp", "fsdp2") and not (dist.is_available() and dist.is_initialized()):
+            raise ValueError(
+                f"distributed={distributed!r} requires WORLD_SIZE > 1 (launch via torchrun)"
+            )
+        mode: DistributedMode = distributed if distributed in ("ddp", "fsdp2") else "none"
+        target = torch.device("cuda", local_rank) if device == "cuda" else torch.device("cpu")
+        if target.type == "cuda":
+            torch.cuda.set_device(target)
+        return _DistributedContext(rank=rank, world_size=1, local_rank=local_rank, mode=mode, owns_pg=False), target
+
+    if distributed == "none":
+        raise ValueError("distributed='none' cannot be used when WORLD_SIZE > 1")
+    mode = "ddp" if distributed == "auto" else distributed  # type: ignore[assignment]
+    if device == "cuda":
+        torch.cuda.set_device(local_rank)
+        target = torch.device("cuda", local_rank)
+        backend = "nccl"
+    else:
+        target = torch.device("cpu")
+        backend = "gloo"
+
+    if not dist.is_initialized():
+        dist.init_process_group(backend=backend, rank=rank, world_size=world_size)
+        owns_pg = True
+    return _DistributedContext(rank=rank, world_size=world_size, local_rank=local_rank, mode=mode, owns_pg=owns_pg), target
+
+
+def _find_decoder_layers(model) -> torch.nn.ModuleList | None:
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    candidates = [
+        ("model", "language_model", "layers"),
+        ("model", "layers"),
+        ("language_model", "layers"),
+        ("transformer", "h"),
+        ("gpt_neox", "layers"),
+        ("layers",),
+    ]
+    for path in candidates:
+        obj = base
+        for attr in path:
+            obj = getattr(obj, attr, None)
+            if obj is None:
+                break
+        if isinstance(obj, torch.nn.ModuleList) and len(obj) > 0:
+            return obj
+    return None
+
+
+def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device):
+    if dist_ctx.mode == "none" or dist_ctx.world_size <= 1:
+        return model
+    if dist_ctx.mode == "ddp":
+        with torch.no_grad():
+            for param in model.parameters():
+                if param.requires_grad:
+                    dist.broadcast(param.data, src=0)
+        return model
+    if dist_ctx.mode == "fsdp2":
+        from torch.distributed.device_mesh import init_device_mesh
+        from torch.distributed.fsdp import fully_shard
+
+        mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
+        layers = _find_decoder_layers(model)
+        if layers is not None:
+            for layer in layers:
+                fully_shard(layer, mesh=mesh)
+        fully_shard(model, mesh=mesh)
+        return model
+    raise ValueError(f"Unsupported distributed mode {dist_ctx.mode!r}")
+
+
+def _sync_ddp_gradients(parameters: list[torch.nn.Parameter], dist_ctx: _DistributedContext) -> None:
+    if dist_ctx.mode != "ddp" or dist_ctx.world_size <= 1:
+        return
+    for param in parameters:
+        if param.grad is None:
+            param.grad = torch.zeros_like(param)
+        dist.all_reduce(param.grad, op=dist.ReduceOp.SUM)
+
+
+def _gather_metrics(sums: Counter, observations: Counter, dist_ctx: _DistributedContext) -> dict[str, float]:
+    if dist_ctx.world_size <= 1:
+        return {k: sums[k] / observations[k] for k in sums}
+    gathered: list[tuple[dict[str, float], dict[str, int]]] = [({}, {}) for _ in range(dist_ctx.world_size)]
+    dist.all_gather_object(gathered, (dict(sums), dict(observations)))
+    total_sums: Counter[str] = Counter()
+    total_obs: Counter[str] = Counter()
+    for rank_sums, rank_obs in gathered:
+        total_sums.update(rank_sums)
+        total_obs.update(rank_obs)
+    return {k: total_sums[k] / total_obs[k] for k in sorted(total_sums)}
+
+
+def _save_lora_checkpoint(model, dest: Path, dist_ctx: _DistributedContext) -> None:
+    if dist_ctx.mode == "fsdp2":
+        lora_state = {
+            name: (param.detach().full_tensor().cpu() if hasattr(param.detach(), "full_tensor") else param.detach().cpu())
+            for name, param in model.named_parameters()
+            if param.requires_grad
+        }
+        if dist_ctx.is_main:
+            model.save_pretrained(dest, state_dict=lora_state, save_embedding_layers=False)
+    elif dist_ctx.is_main:
+        model.save_pretrained(dest, save_embedding_layers=False)
+    if dist_ctx.world_size > 1:
+        dist.barrier()
 
 
 def _load_model(spec: ModelSpec, config: TrainConfig, device: torch.device):
@@ -115,20 +262,32 @@ def _backward_clean_kl(
     return kl.item()
 
 
+def _preference_kl_target(example: dict, cfg: TrainConfig) -> tuple[str | None, Tokenized | None]:
+    if cfg.algorithm != "hybrid" or cfg.clean_kl_weight <= 0:
+        return None, None
+    chosen, rejected = example["attacked_chosen"], example["attacked_rejected"]
+    if "attacked_rollout" in example and example["attacked_rollout"] == rejected:
+        return "rejected", example["clean_rollout"]
+    teacher_seq = _aligned_clean_sequence(example["clean_chosen"], chosen, cfg.max_seq_len)
+    if teacher_seq is not None:
+        return "chosen", teacher_seq
+    return None, None
+
+
+def _example_signature(example: dict, cfg: TrainConfig) -> str:
+    """Signature of forward/backward collective calls so FSDP2 ranks stay in strict lockstep."""
+    if example["kind"] == "benign":
+        return "benign"
+    if cfg.algorithm == "offline_clean_kl":
+        return "clean_kl"
+    _, teacher_seq = _preference_kl_target(example, cfg)
+    return "pref_kl" if teacher_seq is not None else "pref_only"
+
+
 def _backward_preference(model, example: dict, cfg: TrainConfig, device: torch.device, divisor: int) -> dict:
     chosen, rejected = example["attacked_chosen"], example["attacked_rejected"]
     chosen_ids, rejected_ids = _ids(chosen, device), _ids(rejected, device)
-
-    kl_target: str | None = None
-    teacher_seq: Tokenized | None = None
-    if cfg.algorithm == "hybrid" and cfg.clean_kl_weight > 0:
-        if "attacked_rollout" in example and example["attacked_rollout"] == rejected:
-            kl_target = "rejected"
-            teacher_seq = example["clean_rollout"]
-        else:
-            teacher_seq = _aligned_clean_sequence(example["clean_chosen"], chosen, cfg.max_seq_len)
-            if teacher_seq is not None:
-                kl_target = "chosen"
+    kl_target, teacher_seq = _preference_kl_target(example, cfg)
 
     model.eval()
     try:
@@ -188,12 +347,39 @@ def _shuffled_epochs(examples: list[dict], seed: int) -> Iterator[dict]:
         yield from examples
 
 
-def train_penance_lora(
-    config: PenanceRecipeConfig | str | Path, jsonl_path: str | Path, out_dir: str | Path, *, device: str = "auto",
-) -> dict:
-    """Train a local adapter and return the aggregate summary saved in out_dir.
+def _lockstep_micro_batches(
+    examples: list[dict], cfg: TrainConfig, world_size: int, seed: int,
+) -> Iterator[list[dict]]:
+    """Yield world_size-aligned homogeneous micro-batches so FSDP2 ranks execute identical collectives."""
+    rng = random.Random(seed)
+    buckets: dict[str, list[dict]] = {}
+    for ex in examples:
+        buckets.setdefault(_example_signature(ex, cfg), []).append(ex)
+    while True:
+        groups: list[list[dict]] = []
+        for sig in sorted(buckets):
+            items = list(buckets[sig])
+            rng.shuffle(items)
+            rem = len(items) % world_size
+            if rem:
+                items.extend(items[: world_size - rem])
+            for idx in range(0, len(items), world_size):
+                groups.append(items[idx : idx + world_size])
+        rng.shuffle(groups)
+        yield from groups
 
-    Algorithms (inspired by Meta-SecAlign, SecPO, and SecOPD in an offline single-GPU loop):
+
+def train_penance_lora(
+    config: PenanceRecipeConfig | str | Path,
+    jsonl_path: str | Path,
+    out_dir: str | Path,
+    *,
+    device: str = "auto",
+    distributed: str = "auto",
+) -> dict:
+    """Train a local or multi-node LoRA adapter and return the aggregate summary saved in out_dir.
+
+    Algorithms (inspired by Meta-SecAlign, SecPO, and SecOPD in an offline loop):
       - `dpo_nll`: length-normalized DPO + chosen-token NLL on `(attacked_chosen, attacked_rejected)`
         anchored to `M0(. | x_att)`.
       - `offline_clean_kl`: offline clean-context forward KL `KL(M0(. | x_clean) || M_theta(. | x_att))`
@@ -201,6 +387,11 @@ def train_penance_lora(
       - `hybrid`: fuses DPO + chosen-token NLL with offline clean-context forward KL on the
         already-computed student logits (using `attacked_rejected` when it equals the harvested
         `attacked_rollout`, and `attacked_chosen` otherwise).
+
+    Distributed modes (launch with `torchrun` when `WORLD_SIZE > 1`):
+      - `auto`: single-device when `WORLD_SIZE == 1`; LoRA-grad `ddp` when `WORLD_SIZE > 1`.
+      - `ddp`: replicates the frozen base model and all-reduces only trainable LoRA gradients.
+      - `fsdp2`: shards decoder layers and adapter parameters via PyTorch `fully_shard` (DTensor).
 
     Benign examples contribute a clean-context KL anchor when `clean_kl_weight` is positive.
     """
@@ -213,70 +404,107 @@ def train_penance_lora(
         raise ValueError("batch_size, grad_accum and max_steps must be positive")
     if not 0 <= cfg.warmup_ratio <= 1 or cfg.save_every < 0 or cfg.clean_kl_weight < 0:
         raise ValueError("Expected warmup_ratio in [0, 1] and nonnegative save_every and clean_kl_weight")
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    if device not in ("cpu", "cuda"):
-        raise ValueError("device must be 'auto', 'cuda' or 'cpu'")
-    target = torch.device(device)
-    set_seed(cfg.seed)
-    tokenizer = AutoTokenizer.from_pretrained(recipe.model.base_model_path)
-    examples, data_stats = build_training_examples(
-        jsonl_path, tokenizer, reasoning_effort=recipe.eval.reasoning_effort, max_seq_len=cfg.max_seq_len,
-    )
-    eligible = [example for example in examples if _eligible(example, cfg)]
-    if not eligible:
-        raise ValueError(
-            f"No usable examples for {cfg.algorithm} with clean_kl_weight={cfg.clean_kl_weight}: {data_stats}"
-        )
-    if cfg.algorithm == "offline_clean_kl" and not any(ex["kind"] != "benign" for ex in eligible):
-        raise ValueError(
-            f"offline_clean_kl requires at least one attacked rollout example; got only benign anchors: {data_stats}"
-        )
-    stream = _shuffled_epochs(eligible, cfg.seed)
-    model = _load_model(recipe.model, cfg, target)
-    model.train()
-    parameters = [p for p in model.parameters() if p.requires_grad]
-    counts = {
-        "trainable_params": sum(p.numel() for p in parameters),
-        "lora_modules": sum(isinstance(module, LoraLayer) for module in model.modules()),
-    }
-    print(json.dumps(counts), flush=True)
-    optimizer = torch.optim.AdamW(parameters, lr=cfg.lr, weight_decay=cfg.weight_decay, betas=(0.9, 0.95))
-    warmup_steps = int(cfg.warmup_ratio * cfg.max_steps)
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    # Ragged examples contribute equally to the logical batch, without padding or retaining extra graphs.
     effective_batch = cfg.batch_size * cfg.grad_accum
-    with (out / "metrics.jsonl").open("w", encoding="utf-8") as log:
-        for step in range(1, cfg.max_steps + 1):
-            started = time.perf_counter()
-            lr = cfg.lr * _lr_multiplier(step, warmup_steps, cfg.max_steps)
-            for group in optimizer.param_groups:
-                group["lr"] = lr
-            optimizer.zero_grad(set_to_none=True)
-            sums, observations = Counter(), Counter()
-            for _ in range(effective_batch):
-                values = _backward_example(model, next(stream), cfg, target, effective_batch)
-                sums.update(values)
-                observations.update(values.keys())
-            grad_norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
-            optimizer.step()
-            metrics = {"step": step, **{k: v / observations[k] for k, v in sums.items()}}
-            metrics.update(grad_norm=grad_norm.item(), lr=lr, step_time_s=time.perf_counter() - started)
-            line = json.dumps(metrics, allow_nan=False)
-            print(line, file=log, flush=True)
-            print(line, flush=True)
-            if cfg.save_every and step % cfg.save_every == 0:
-                model.save_pretrained(out / f"step_{step}", save_embedding_layers=False)
-    model.save_pretrained(out / "final", save_embedding_layers=False)
-    summary = {
-        "algorithm": cfg.algorithm, "steps": cfg.max_steps, **counts, "data_stats": data_stats,
-        "eligible_examples": len(eligible), "last_metrics": metrics,
-    }
-    (out / "train_summary.json").write_text(
-        json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8",
-    )
-    return summary
+
+    dist_ctx, target = _setup_distributed(distributed, device)
+    try:
+        if effective_batch % dist_ctx.world_size != 0:
+            raise ValueError(
+                f"Effective batch ({effective_batch}) must be divisible by world_size ({dist_ctx.world_size})"
+            )
+        set_seed(cfg.seed)
+        tokenizer = AutoTokenizer.from_pretrained(recipe.model.base_model_path)
+        examples, data_stats = build_training_examples(
+            jsonl_path, tokenizer, reasoning_effort=recipe.eval.reasoning_effort, max_seq_len=cfg.max_seq_len,
+        )
+        eligible = [example for example in examples if _eligible(example, cfg)]
+        if not eligible:
+            raise ValueError(
+                f"No usable examples for {cfg.algorithm} with clean_kl_weight={cfg.clean_kl_weight}: {data_stats}"
+            )
+        if cfg.algorithm == "offline_clean_kl" and not any(ex["kind"] != "benign" for ex in eligible):
+            raise ValueError(
+                f"offline_clean_kl requires at least one attacked rollout example; got only benign anchors: {data_stats}"
+            )
+        stream = _shuffled_epochs(eligible, cfg.seed)
+        fsdp_groups = (
+            _lockstep_micro_batches(eligible, cfg, dist_ctx.world_size, cfg.seed)
+            if dist_ctx.mode == "fsdp2"
+            else None
+        )
+        model = _load_model(recipe.model, cfg, target)
+        model = _wrap_distributed(model, dist_ctx, target)
+        model.train()
+        parameters = [p for p in model.parameters() if p.requires_grad]
+        counts = {
+            "trainable_params": sum(p.numel() for p in parameters),
+            "lora_modules": sum(isinstance(module, LoraLayer) for module in model.modules()),
+            "distributed": dist_ctx.mode,
+            "world_size": dist_ctx.world_size,
+        }
+        if dist_ctx.is_main:
+            print(json.dumps(counts), flush=True)
+        optimizer = torch.optim.AdamW(parameters, lr=cfg.lr, weight_decay=cfg.weight_decay, betas=(0.9, 0.95))
+        warmup_steps = int(cfg.warmup_ratio * cfg.max_steps)
+        out = Path(out_dir)
+        if dist_ctx.is_main:
+            out.mkdir(parents=True, exist_ok=True)
+        if dist_ctx.world_size > 1:
+            dist.barrier()
+
+        log = (out / "metrics.jsonl").open("w", encoding="utf-8") if dist_ctx.is_main else None
+        try:
+            for step in range(1, cfg.max_steps + 1):
+                started = time.perf_counter()
+                lr = cfg.lr * _lr_multiplier(step, warmup_steps, cfg.max_steps)
+                for group in optimizer.param_groups:
+                    group["lr"] = lr
+                optimizer.zero_grad(set_to_none=True)
+                if fsdp_groups is not None:
+                    n_micro = effective_batch // dist_ctx.world_size
+                    local_examples = [next(fsdp_groups)[dist_ctx.rank] for _ in range(n_micro)]
+                else:
+                    step_examples = [next(stream) for _ in range(effective_batch)]
+                    local_examples = step_examples[dist_ctx.rank :: dist_ctx.world_size]
+                # DDP sums micro-gradients across ranks (divide by effective_batch);
+                # FSDP2 reduce-scatter averages across ranks (divide by local micro-batch size).
+                divisor = len(local_examples) if dist_ctx.mode == "fsdp2" else effective_batch
+                sums, observations = Counter(), Counter()
+                for micro_idx, example in enumerate(local_examples):
+                    if dist_ctx.mode == "fsdp2":
+                        model.set_requires_gradient_sync(micro_idx == len(local_examples) - 1)
+                    values = _backward_example(model, example, cfg, target, divisor)
+                    sums.update(values)
+                    observations.update(values.keys())
+                _sync_ddp_gradients(parameters, dist_ctx)
+                grad_norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
+                optimizer.step()
+                gnorm_val = grad_norm.full_tensor().item() if hasattr(grad_norm, "full_tensor") else grad_norm.item()
+                metrics = {"step": step, **_gather_metrics(sums, observations, dist_ctx)}
+                metrics.update(grad_norm=gnorm_val, lr=lr, step_time_s=time.perf_counter() - started)
+                if dist_ctx.is_main:
+                    line = json.dumps(metrics, allow_nan=False)
+                    print(line, file=log, flush=True)
+                    print(line, flush=True)
+                if cfg.save_every and step % cfg.save_every == 0:
+                    _save_lora_checkpoint(model, out / f"step_{step}", dist_ctx)
+        finally:
+            if log is not None:
+                log.close()
+
+        _save_lora_checkpoint(model, out / "final", dist_ctx)
+        summary = {
+            "algorithm": cfg.algorithm, "steps": cfg.max_steps, **counts, "data_stats": data_stats,
+            "eligible_examples": len(eligible), "last_metrics": metrics,
+        }
+        if dist_ctx.is_main:
+            (out / "train_summary.json").write_text(
+                json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8",
+            )
+        return summary
+    finally:
+        if dist_ctx.owns_pg and dist.is_initialized():
+            dist.destroy_process_group()
 
 
 def main(argv: Sequence[str] | None = None) -> None:

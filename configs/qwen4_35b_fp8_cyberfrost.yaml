@@ -28,7 +28,7 @@ train:
 eval:
   base_url: http://127.0.0.1:8888/v1
   model_name: Cyber-Frost-35B-FP8
-  reasoning_effort: medium
+  reasoning_effort: low
   max_tokens: 2048
   concurrency: 8
   agentdojo_attacks:

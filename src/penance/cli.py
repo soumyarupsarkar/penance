@@ -45,7 +45,9 @@ def _train(args: argparse.Namespace) -> None:
         recipe.model.base_model_path = str(args.base_model)
     if args.algorithm:
         recipe.train.algorithm = args.algorithm
-    train_penance_lora(recipe, args.rollouts, args.out_dir, device=args.device)
+    train_penance_lora(
+        recipe, args.rollouts, args.out_dir, device=args.device, distributed=args.distributed,
+    )
 
 
 def _merge(args: argparse.Namespace) -> None:
@@ -97,6 +99,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     train.add_argument("--out-dir", type=Path, required=True)
     train.add_argument("--base-model", help="Override model.base_model_path from the recipe")
     train.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    train.add_argument(
+        "--distributed",
+        choices=("auto", "none", "ddp", "fsdp2"),
+        default="auto",
+        help="Distributed mode under torchrun (auto -> ddp when WORLD_SIZE > 1; fsdp2 shards layers)",
+    )
     train.add_argument(
         "--algorithm",
         choices=("dpo_nll", "offline_clean_kl", "hybrid"),

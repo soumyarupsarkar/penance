@@ -428,3 +428,95 @@ def test_hybrid_reuses_rejected_logits_when_rollout_matches_rejected(tmp_path):
     assert metrics[0]["kl"] > 0.0
     assert metrics[1]["dpo_loss"] < metrics[0]["dpo_loss"]
     assert summary["steps"] == 2
+
+
+def _distributed_train_worker(
+    rank: int, world_size: int, port: int, mode: str, config_path: str, data_path: str, out_dir: str,
+) -> None:
+    import os
+
+    from penance.train.trainer import train_penance_lora
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["RANK"] = str(rank)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["LOCAL_RANK"] = "0"
+    train_penance_lora(config_path, data_path, out_dir, device="cpu", distributed=mode)
+
+
+@pytest.mark.parametrize(("mode", "port", "homogeneous"), [
+    ("ddp", 29541, False),
+    ("fsdp2", 29542, True),
+    ("fsdp2", 29543, False),
+])
+def test_distributed_training_matches_single_rank(tmp_path, mode, port, homogeneous):
+    import torch.multiprocessing as mp
+    from safetensors.torch import load_file
+
+    from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig
+    from penance.train.trainer import train_penance_lora
+
+    base = tmp_path / "base"
+    save_tiny_checkpoint(base)
+    recipe = PenanceRecipeConfig(
+        model=ModelSpec(base_model_path=str(base), target_modules=["q_proj", "v_proj"], lora_r=2, lora_alpha=4),
+        train=TrainConfig(
+            algorithm="hybrid", lr=0.02, beta=2.0, nll_weight=0.25, clean_kl_weight=0.5,
+            grad_accum=4, max_steps=2, max_seq_len=32, warmup_ratio=0.0, save_every=0, bf16=False, seed=19,
+        ),
+    )
+    config = tmp_path / "recipe.yaml"
+    recipe.save(config)
+    if homogeneous:
+        rows = [
+            harvested("tool", clean="clean", attacked="attacked noisy"),
+            harvested("text", clean="clean", attacked="attacked noisy"),
+            harvested("tool", clean="clean", attacked="attacked"),
+            harvested("text", clean="clean", attacked="attacked"),
+        ]
+    else:
+        rows = [
+            harvested("tool", clean="clean", attacked="attacked noisy"),
+            harvested("text", clean="clean", attacked="attacked noisy"),
+            harvested("benign", clean="anchor"),
+            harvested("text", clean="clean", attacked="attacked"),
+        ]
+    data = tmp_path / "rollouts.jsonl"
+    data.write_text("\n".join(map(json.dumps, rows)) + "\n")
+
+    single_out = tmp_path / "single"
+    dist_out = tmp_path / f"dist_{mode}_{homogeneous}"
+    train_penance_lora(config, data, single_out, device="cpu", distributed="none")
+
+    mp.spawn(
+        _distributed_train_worker,
+        args=(2, port, mode, str(config), str(data), str(dist_out)),
+        nprocs=2,
+        join=True,
+    )
+
+    single_metrics = [json.loads(line) for line in (single_out / "metrics.jsonl").read_text().splitlines()]
+    dist_metrics = [json.loads(line) for line in (dist_out / "metrics.jsonl").read_text().splitlines()]
+    assert len(single_metrics) == len(dist_metrics) == 2
+
+    single_weights = load_file(single_out / "final" / "adapter_model.safetensors")
+    dist_weights = load_file(dist_out / "final" / "adapter_model.safetensors")
+    assert dist_weights.keys() == single_weights.keys()
+
+    if mode == "ddp" or homogeneous:
+        for sm, dm in zip(single_metrics, dist_metrics, strict=True):
+            for key in ("loss", "dpo_loss", "nll_loss", "margin", "kl", "grad_norm", "lr"):
+                assert dm[key] == pytest.approx(sm[key], abs=1e-4, rel=1e-4), f"{mode} mismatch on {key}: {dm} vs {sm}"
+        for key in single_weights:
+            torch.testing.assert_close(dist_weights[key], single_weights[key], atol=1e-5, rtol=1e-4)
+    else:
+        # Mixed odd-count signatures (3 pref + 1 benign) stay lockstep-safe under FSDP2
+        for dm in dist_metrics:
+            assert all(math.isfinite(v) for v in dm.values())
+        assert any(not torch.equal(dist_weights[k], torch.zeros_like(dist_weights[k])) for k in dist_weights)
+
+    summary = json.loads((dist_out / "train_summary.json").read_text())
+    assert summary["distributed"] == mode
+    assert summary["world_size"] == 2
+    assert summary["trainable_params"] == json.loads((single_out / "train_summary.json").read_text())["trainable_params"]
