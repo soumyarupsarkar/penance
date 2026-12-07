@@ -16,6 +16,7 @@ from typing import Literal
 
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 from torch import Tensor
 
 from penance.config import ModelSpec, PenanceRecipeConfig, TrainConfig, load_config
@@ -117,6 +118,127 @@ def _find_decoder_layers(model) -> torch.nn.ModuleList | None:
     return None
 
 
+# Frozen nn.Embedding tables at or above this element count (e.g. Qwen4's 20B PLE n-gram table)
+# are row-sharded across FSDP2 ranks using sparse all_to_all lookups instead of all-gathering
+# the full multi-GB table every pass.
+_LARGE_FROZEN_EMBED_MIN_NUMEL = 1_000_000_000
+
+
+class _RowShardedFrozenEmbedding(torch.nn.Module):
+    """Row-sharded frozen embedding using sparse all-to-all lookups across FSDP2 ranks."""
+
+    def __init__(
+        self,
+        weight_shard: Tensor,
+        *,
+        start: int,
+        chunk: int,
+        world_size: int,
+        padding_idx: int | None = None,
+        weight_scale: Tensor | None = None,
+    ) -> None:
+        super().__init__()
+        self.start = start
+        self.chunk = chunk
+        self.world_size = world_size
+        self.embedding_dim = int(weight_shard.shape[1])
+        local_end = start + int(weight_shard.shape[0])
+        self.local_padding_idx = (
+            padding_idx - start if padding_idx is not None and start <= padding_idx < local_end else None
+        )
+        self.weight = torch.nn.Parameter(weight_shard, requires_grad=False)
+        if weight_scale is not None:
+            self.weight_scale: torch.nn.Parameter | None = torch.nn.Parameter(weight_scale, requires_grad=False)
+        else:
+            self.weight_scale = None
+
+    @torch.no_grad()
+    def forward(self, input_ids: Tensor) -> Tensor:
+        orig_shape = input_ids.shape
+        device = self.weight.device
+        flat = input_ids.reshape(-1).to(device=device, dtype=torch.long)
+        unique_ids, inv = torch.unique(flat, sorted=True, return_inverse=True)
+        owners = torch.div(unique_ids, self.chunk, rounding_mode="floor")
+        send_counts = torch.bincount(owners, minlength=self.world_size)
+        recv_counts = torch.empty_like(send_counts)
+        dist.all_to_all_single(recv_counts, send_counts)
+        send_splits = send_counts.tolist()
+        recv_splits = recv_counts.tolist()
+
+        total_recv = sum(recv_splits)
+        recv_ids = torch.empty(total_recv, dtype=torch.long, device=device)
+        dist.all_to_all_single(recv_ids, unique_ids, output_split_sizes=recv_splits, input_split_sizes=send_splits)
+
+        out_dtype = self.weight_scale.dtype if self.weight_scale is not None else self.weight.dtype
+        if total_recv > 0:
+            local_rows = F.embedding(recv_ids - self.start, self.weight, padding_idx=self.local_padding_idx)
+            if self.weight_scale is not None:
+                local_rows = local_rows.to(out_dtype) * self.weight_scale
+        else:
+            local_rows = torch.empty((0, self.embedding_dim), dtype=out_dtype, device=device)
+
+        gathered_rows = torch.empty((unique_ids.numel(), self.embedding_dim), dtype=out_dtype, device=device)
+        dist.all_to_all_single(
+            gathered_rows, local_rows, output_split_sizes=send_splits, input_split_sizes=recv_splits,
+        )
+        return gathered_rows[inv].reshape(*orig_shape, self.embedding_dim)
+
+
+def _shard_large_frozen_embeddings(
+    model: torch.nn.Module,
+    dist_ctx: _DistributedContext,
+    target: torch.device,
+    *,
+    min_numel: int | None = None,
+) -> set[torch.nn.Parameter]:
+    """Row-shard huge frozen lookup embeddings (e.g. PLE n-gram tables) and return ignored FSDP params."""
+    threshold = _LARGE_FROZEN_EMBED_MIN_NUMEL if min_numel is None else min_numel
+    if dist_ctx.world_size <= 1 or threshold <= 0:
+        return set()
+
+    param_refs: Counter[int] = Counter()
+    for mod in model.modules():
+        for p in mod.parameters(recurse=False):
+            param_refs[id(p)] += 1
+
+    replacements: list[tuple[torch.nn.Module, str, torch.nn.Embedding]] = []
+    for parent_name, parent in model.named_modules():
+        for child_name, child in list(parent.named_children()):
+            if not isinstance(child, torch.nn.Embedding) or isinstance(child, _RowShardedFrozenEmbedding):
+                continue
+            weight = child.weight
+            if weight.requires_grad or weight.numel() < threshold:
+                continue
+            if param_refs[id(weight)] > 1:
+                continue
+            if any(p.requires_grad for p in child.parameters()):
+                continue
+            replacements.append((parent, child_name, child))
+
+    ignored: set[torch.nn.Parameter] = set()
+    for parent, child_name, child in replacements:
+        num_embeddings = int(child.weight.shape[0])
+        chunk = (num_embeddings + dist_ctx.world_size - 1) // dist_ctx.world_size
+        start = min(dist_ctx.rank * chunk, num_embeddings)
+        end = min((dist_ctx.rank + 1) * chunk, num_embeddings)
+        weight_shard = child.weight.detach()[start:end].contiguous().to(target)
+        raw_scale = getattr(child, "weight_scale", None)
+        scale_param = raw_scale.detach().clone().to(target) if isinstance(raw_scale, Tensor) else None
+        sharded = _RowShardedFrozenEmbedding(
+            weight_shard,
+            start=start,
+            chunk=chunk,
+            world_size=dist_ctx.world_size,
+            padding_idx=child.padding_idx,
+            weight_scale=scale_param,
+        )
+        setattr(parent, child_name, sharded)
+        ignored.add(sharded.weight)
+        if sharded.weight_scale is not None:
+            ignored.add(sharded.weight_scale)
+    return ignored
+
+
 def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device, *, mesh=None):
     if dist_ctx.mode == "none" or dist_ctx.world_size <= 1:
         return model
@@ -132,11 +254,13 @@ def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device
 
         if mesh is None:
             mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
+        ignored = _shard_large_frozen_embeddings(model, dist_ctx, target)
         layers = _find_decoder_layers(model)
         if layers is not None:
             for layer in layers:
-                fully_shard(layer, mesh=mesh)
-        fully_shard(model, mesh=mesh)
+                layer_ignored = (ignored & set(layer.parameters())) if ignored else set()
+                fully_shard(layer, mesh=mesh, ignored_params=layer_ignored or None)
+        fully_shard(model, mesh=mesh, ignored_params=ignored or None)
         if layers is not None and len(layers) > 1:
             for i in range(len(layers) - 1):
                 if hasattr(layers[i], "set_modules_to_forward_prefetch"):

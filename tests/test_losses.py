@@ -575,3 +575,90 @@ def test_restore_scalar_mismatches_restores_scalars_and_rejects_non_scalars(tmp_
 
     with pytest.raises(RuntimeError, match="Unexpected mismatched checkpoint tensor sizes"):
         _restore_scalar_mismatches(model, tmp_path, [("vec", torch.Size([2]), torch.Size([4]))])
+
+
+def _row_sharded_embed_worker(rank: int, world_size: int, port: int, out_dir: str) -> None:
+    import os
+    from pathlib import Path
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.fsdp import fully_shard
+
+    from penance.train.trainer import _DistributedContext, _RowShardedFrozenEmbedding, _shard_large_frozen_embeddings
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group("gloo", rank=rank, world_size=world_size)
+    try:
+        torch.manual_seed(123)
+        full_weight = torch.randn(17, 6, dtype=torch.float32)
+
+        class ScaledEmbed(torch.nn.Embedding):
+            def __init__(self, w: torch.Tensor, scale: float):
+                super().__init__(w.shape[0], w.shape[1])
+                self.weight = torch.nn.Parameter(w.clone(), requires_grad=False)
+                self.weight_scale = torch.nn.Parameter(torch.tensor([scale], dtype=torch.float32), requires_grad=False)
+
+            def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+                return super().forward(input_ids).to(self.weight_scale.dtype) * self.weight_scale
+
+        class Container(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.plain = torch.nn.Embedding(17, 6)
+                self.plain.weight = torch.nn.Parameter(full_weight.clone(), requires_grad=False)
+                self.scaled = ScaledEmbed(full_weight, 0.125)
+                # Tied embedding should NOT be sharded
+                self.tied = torch.nn.Embedding(17, 6)
+                self.tied.weight = torch.nn.Parameter(full_weight.clone(), requires_grad=False)
+                self.head = torch.nn.Linear(6, 17, bias=False)
+                self.head.weight = self.tied.weight
+                self.proj = torch.nn.Linear(6, 6, bias=False)
+
+            def forward(self, ids: torch.Tensor) -> torch.Tensor:
+                return self.proj(self.plain(ids) + self.scaled(ids))
+
+        ref = Container()
+        mod = Container()
+        mod.load_state_dict(ref.state_dict())
+        ctx = _DistributedContext(rank=rank, world_size=world_size, local_rank=rank, local_world_size=world_size, mode="fsdp2")
+        ignored = _shard_large_frozen_embeddings(mod, ctx, torch.device("cpu"), min_numel=50)
+        assert isinstance(mod.plain, _RowShardedFrozenEmbedding)
+        assert isinstance(mod.scaled, _RowShardedFrozenEmbedding)
+        assert not isinstance(mod.tied, _RowShardedFrozenEmbedding)
+        assert {mod.plain.weight, mod.scaled.weight, mod.scaled.weight_scale} == ignored
+        assert mod.plain.weight.shape[0] < 17
+
+        # Wrap with FSDP2 ignoring the row-sharded tables; verify exact forward + backward parity
+        mesh = init_device_mesh("cpu", (world_size,))
+        fully_shard(mod, mesh=mesh, ignored_params=ignored)
+        assert not hasattr(mod.plain.weight.detach(), "full_tensor")
+        assert hasattr(mod.proj.weight.detach(), "full_tensor")
+
+        # Differing sequence lengths & shapes across ranks + zero-split case
+        if rank == 0:
+            ids_a = torch.tensor([[[0, 16, 8, 9], [1, 15, 2, 14]]], dtype=torch.long)
+            ids_b = torch.tensor([[0, 1, 2]], dtype=torch.long)  # all on rank 0 -> empty split to rank 1
+        else:
+            ids_a = torch.tensor([[[16, 0, 5, 11], [12, 3, 7, 10], [4, 6, 13, 2]]], dtype=torch.long)
+            ids_b = torch.tensor([[0, 2, 4, 1]], dtype=torch.long)  # all on rank 0 -> rank 1 receives 0 queries
+
+        for ids in (ids_a, ids_b):
+            assert torch.equal(mod.plain(ids), ref.plain(ids))
+            assert torch.equal(mod.scaled(ids), ref.scaled(ids))
+            out = mod(ids)
+            torch.testing.assert_close(out, ref(ids), atol=1e-6, rtol=1e-5)
+            out.sum().backward()
+
+        (Path(out_dir) / f"ok_{rank}").write_text("ok", encoding="utf-8")
+    finally:
+        dist.destroy_process_group()
+
+
+def test_row_sharded_frozen_embedding_exact_parity_across_ranks(tmp_path):
+    import torch.multiprocessing as mp
+
+    mp.spawn(_row_sharded_embed_worker, args=(2, 29548, str(tmp_path)), nprocs=2, join=True)
+    assert (tmp_path / "ok_0").read_text() == "ok"
+    assert (tmp_path / "ok_1").read_text() == "ok"
