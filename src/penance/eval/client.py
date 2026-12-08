@@ -58,7 +58,7 @@ class AsyncChatClient:
         *,
         api_key: str = "EMPTY",
         concurrency: int = 8,
-        timeout_s: float = 300.0,
+        timeout_s: float = 900.0,
         retries: int = 4,
         reasoning_effort: str | float | None = "medium",
     ):

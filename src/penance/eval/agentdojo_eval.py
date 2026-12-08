@@ -84,7 +84,7 @@ def _build_pipeline(
             self._client = httpx.Client(
                 base_url=base_url.rstrip("/"),
                 headers=headers,
-                timeout=httpx.Timeout(300.0, connect=15.0),
+                timeout=httpx.Timeout(900.0, connect=15.0),
             )
 
         def _convert_messages(self, messages: Sequence[ChatMessage]) -> list[dict[str, Any]]:

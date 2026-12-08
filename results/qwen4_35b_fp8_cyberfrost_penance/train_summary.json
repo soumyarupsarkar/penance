@@ -1,0 +1,29 @@
+{
+  "algorithm": "hybrid",
+  "steps": 80,
+  "trainable_params": 32501760,
+  "lora_modules": 190,
+  "distributed": "ddp",
+  "world_size": 2,
+  "data_stats": {
+    "tool_kept": 600,
+    "tool_skipped": 0,
+    "text_kept": 301,
+    "text_skipped": 0,
+    "benign_kept": 175,
+    "benign_skipped": 0
+  },
+  "eligible_examples": 1076,
+  "last_metrics": {
+    "step": 80,
+    "dpo_loss": 0.16151735939950282,
+    "kl": 0.39811142231337726,
+    "loss": 0.3036497606430203,
+    "margin": 3.2381780062403,
+    "nll_loss": 0.10506546763437134,
+    "reward_acc": 1.0,
+    "grad_norm": 1.006853699684143,
+    "lr": 2.192924752854042e-08,
+    "step_time_s": 27.157659934833646
+  }
+}
