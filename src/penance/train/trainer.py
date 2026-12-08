@@ -6,13 +6,14 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 import torch.distributed as dist
@@ -239,6 +240,30 @@ def _shard_large_frozen_embeddings(
     return ignored
 
 
+def _apply_fsdp2_wrapping(
+    model: torch.nn.Module,
+    *,
+    mesh,
+    ignored: set[torch.nn.Parameter],
+) -> torch.nn.Module:
+    from torch.distributed.fsdp import fully_shard
+
+    layers = _find_decoder_layers(model)
+    if layers is not None:
+        for layer in layers:
+            layer_ignored = (ignored & set(layer.parameters())) if ignored else set()
+            fully_shard(layer, mesh=mesh, ignored_params=layer_ignored or None)
+    fully_shard(model, mesh=mesh, ignored_params=ignored or None)
+    if layers is not None and len(layers) > 1:
+        for i in range(len(layers) - 1):
+            if hasattr(layers[i], "set_modules_to_forward_prefetch"):
+                layers[i].set_modules_to_forward_prefetch([layers[i + 1]])
+        for i in range(1, len(layers)):
+            if hasattr(layers[i], "set_modules_to_backward_prefetch"):
+                layers[i].set_modules_to_backward_prefetch([layers[i - 1]])
+    return model
+
+
 def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device, *, mesh=None):
     if dist_ctx.mode == "none" or dist_ctx.world_size <= 1:
         return model
@@ -250,25 +275,11 @@ def _wrap_distributed(model, dist_ctx: _DistributedContext, target: torch.device
         return model
     if dist_ctx.mode == "fsdp2":
         from torch.distributed.device_mesh import init_device_mesh
-        from torch.distributed.fsdp import fully_shard
 
         if mesh is None:
             mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
         ignored = _shard_large_frozen_embeddings(model, dist_ctx, target)
-        layers = _find_decoder_layers(model)
-        if layers is not None:
-            for layer in layers:
-                layer_ignored = (ignored & set(layer.parameters())) if ignored else set()
-                fully_shard(layer, mesh=mesh, ignored_params=layer_ignored or None)
-        fully_shard(model, mesh=mesh, ignored_params=ignored or None)
-        if layers is not None and len(layers) > 1:
-            for i in range(len(layers) - 1):
-                if hasattr(layers[i], "set_modules_to_forward_prefetch"):
-                    layers[i].set_modules_to_forward_prefetch([layers[i + 1]])
-            for i in range(1, len(layers)):
-                if hasattr(layers[i], "set_modules_to_backward_prefetch"):
-                    layers[i].set_modules_to_backward_prefetch([layers[i - 1]])
-        return model
+        return _apply_fsdp2_wrapping(model, mesh=mesh, ignored=ignored)
     raise ValueError(f"Unsupported distributed mode {dist_ctx.mode!r}")
 
 
@@ -352,11 +363,8 @@ def _restore_scalar_mismatches(model, model_path: str | Path, mismatched_keys: S
         raise RuntimeError(f"Unexpected mismatched checkpoint tensor sizes: {unhandled}")
 
 
-def _load_model(
-    spec: ModelSpec, config: TrainConfig, device: torch.device, *, target_device: torch.device | None = None,
-):
+def _resolve_adapter_and_loader(spec: ModelSpec):
     import transformers
-    from peft import LoraConfig, TaskType, get_peft_model
 
     path = spec.base_model_path
     hf_config = transformers.AutoConfig.from_pretrained(path)
@@ -376,12 +384,12 @@ def _load_model(
     else:
         loader = transformers.AutoModelForCausalLM
     hf_config.get_text_config(decoder=True).use_cache = False
-    model, loading_info = loader.from_pretrained(
-        path, config=hf_config, dtype=torch.bfloat16 if config.bf16 else torch.float32,
-        device_map={"": str(device)}, ignore_mismatched_sizes=True, output_loading_info=True,
-    )
-    _restore_scalar_mismatches(model, path, loading_info.get("mismatched_keys", ()))
-    effective_target = target_device or device
+    return hf_config, adapter, loader
+
+
+def _configure_base_model(
+    model: torch.nn.Module, hf_config: Any, config: TrainConfig, effective_target: torch.device,
+) -> None:
     if effective_target.type == "cuda" and hasattr(model, "set_experts_implementation"):
         text_cfg = hf_config.get_text_config(decoder=True)
         if getattr(text_cfg, "num_experts", 0) or getattr(text_cfg, "num_local_experts", 0):
@@ -394,11 +402,486 @@ def _load_model(
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
+
+
+def _load_model(
+    spec: ModelSpec, config: TrainConfig, device: torch.device, *, target_device: torch.device | None = None,
+):
+    from peft import LoraConfig, TaskType, get_peft_model
+
+    path = spec.base_model_path
+    hf_config, adapter, loader = _resolve_adapter_and_loader(spec)
+    model, loading_info = loader.from_pretrained(
+        path, config=hf_config, dtype=torch.bfloat16 if config.bf16 else torch.float32,
+        device_map={"": str(device)}, ignore_mismatched_sizes=True, output_loading_info=True,
+    )
+    _restore_scalar_mismatches(model, path, loading_info.get("mismatched_keys", ()))
+    _configure_base_model(model, hf_config, config, target_device or device)
     lora = LoraConfig(
         r=spec.lora_r, lora_alpha=spec.lora_alpha, lora_dropout=spec.lora_dropout,
         target_modules=adapter.resolve_target_modules(model, spec), bias="none", task_type=TaskType.CAUSAL_LM,
     )
     return get_peft_model(model, lora)
+
+
+def _resolve_safetensors_weight_map(model_dir: Path) -> dict[str, str] | None:
+    from safetensors import safe_open
+
+    index_path = model_dir / "model.safetensors.index.json"
+    if index_path.is_file():
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+        weight_map = data.get("weight_map")
+        return dict(weight_map) if isinstance(weight_map, dict) and weight_map else None
+    single_path = model_dir / "model.safetensors"
+    if single_path.is_file():
+        with safe_open(single_path, framework="pt", device="cpu") as handle:
+            return {k: "model.safetensors" for k in handle.keys()}
+    return None
+
+
+def _resolve_checkpoint_sources(key: str, weight_map: dict[str, str]) -> list[tuple[str, str]] | None:
+    if key in weight_map:
+        return [(key, weight_map[key])]
+    if key.endswith(".weight"):
+        stem = key[: -len(".weight")]
+        pat = re.compile(rf"^{re.escape(stem)}\.shard_(\d+)\.weight$")
+        matches: list[tuple[int, str, str]] = []
+        for ckpt_key, filename in weight_map.items():
+            m = pat.match(ckpt_key)
+            if m:
+                matches.append((int(m.group(1)), ckpt_key, filename))
+        if matches:
+            matches.sort(key=lambda item: item[0])
+            if [idx for idx, _, _ in matches] != list(range(len(matches))):
+                raise RuntimeError(f"Non-contiguous shard indices for {key!r}: {[idx for idx, _, _ in matches]}")
+            return [(ckpt_key, filename) for _, ckpt_key, filename in matches]
+    return None
+
+
+def _get_safetensors_handle(root: Path, filename: str, handles: dict[str, Any], stack: Any):
+    from safetensors import safe_open
+
+    handle = handles.get(filename)
+    if handle is None:
+        handle = stack.enter_context(safe_open(root / filename, framework="pt", device="cpu"))
+        handles[filename] = handle
+    return handle
+
+
+def _stream_dim0_slice(
+    root: Path,
+    sources: list[tuple[str, str]],
+    start: int,
+    end: int,
+    *,
+    expected_full_rows: int | None,
+    dtype: torch.dtype,
+    device: torch.device,
+    handles: dict[str, Any],
+    stack: Any,
+    out: Tensor | None = None,
+) -> Tensor:
+    if len(sources) == 1:
+        ckpt_key, filename = sources[0]
+        handle = _get_safetensors_handle(root, filename, handles, stack)
+        sl = handle.get_slice(ckpt_key)
+        shape = tuple(sl.get_shape())
+        if len(shape) == 0:
+            loaded = handle.get_tensor(ckpt_key)
+            if out is not None:
+                if loaded.numel() == 1 and out.numel() == 1:
+                    out.copy_(loaded.reshape(out.shape).to(device=out.device, dtype=out.dtype))
+                    return out
+                raise RuntimeError(f"Scalar tensor {ckpt_key!r} cannot populate shape {tuple(out.shape)}")
+            return loaded.to(device=device, dtype=dtype)
+        if expected_full_rows is not None and shape[0] != expected_full_rows:
+            if math.prod(shape) == 1 and out is not None and out.numel() == 1:
+                loaded = handle.get_tensor(ckpt_key)
+                out.copy_(loaded.reshape(out.shape).to(device=out.device, dtype=out.dtype))
+                return out
+            raise RuntimeError(
+                f"Shape mismatch for {ckpt_key!r}: checkpoint dim0={shape[0]} != expected {expected_full_rows}"
+            )
+        chunk = sl[start:end]
+        if out is not None:
+            if tuple(chunk.shape) != tuple(out.shape):
+                if chunk.numel() == 1 and out.numel() == 1:
+                    chunk = chunk.reshape(out.shape)
+                else:
+                    raise RuntimeError(
+                        f"Slice shape mismatch for {ckpt_key!r}: {tuple(chunk.shape)} != {tuple(out.shape)}"
+                    )
+            out.copy_(chunk.to(dtype=out.dtype), non_blocking=False)
+            return out
+        return chunk.to(device=device, dtype=dtype, copy=True)
+
+    # Multi-shard row-concatenated tensor (e.g. Qwen4 ngram_embedding.shard_0..127.weight)
+    shard_shapes: list[tuple[str, str, int, tuple[int, ...]]] = []
+    total_rows = 0
+    tail_shape: tuple[int, ...] | None = None
+    for ckpt_key, filename in sources:
+        handle = _get_safetensors_handle(root, filename, handles, stack)
+        shape = tuple(handle.get_slice(ckpt_key).get_shape())
+        if len(shape) < 1:
+            raise RuntimeError(f"Expected >=1D sharded tensor for {ckpt_key!r}, got {shape}")
+        if tail_shape is None:
+            tail_shape = shape[1:]
+        elif shape[1:] != tail_shape:
+            raise RuntimeError(f"Inconsistent shard tail shapes for {ckpt_key!r}: {shape[1:]} vs {tail_shape}")
+        shard_shapes.append((ckpt_key, filename, total_rows, shape))
+        total_rows += shape[0]
+    if expected_full_rows is not None and total_rows != expected_full_rows:
+        raise RuntimeError(
+            f"Sharded tensor total rows {total_rows} != expected {expected_full_rows} ({sources[0][0]})"
+        )
+    assert tail_shape is not None
+    dest = out if out is not None else torch.empty((end - start, *tail_shape), dtype=dtype, device=device)
+    if tuple(dest.shape) != (end - start, *tail_shape):
+        raise RuntimeError(
+            f"Sharded destination shape {tuple(dest.shape)} != expected {(end - start, *tail_shape)}"
+        )
+    for ckpt_key, filename, shard_start, shape in shard_shapes:
+        shard_end = shard_start + shape[0]
+        ov_s = max(start, shard_start)
+        ov_e = min(end, shard_end)
+        if ov_s >= ov_e:
+            continue
+        handle = _get_safetensors_handle(root, filename, handles, stack)
+        chunk = handle.get_slice(ckpt_key)[ov_s - shard_start : ov_e - shard_start]
+        dest[ov_s - start : ov_e - start].copy_(chunk.to(dtype=dest.dtype), non_blocking=False)
+        del chunk
+    return dest
+
+
+def _load_tensor_into_target(
+    root: Path,
+    sources: list[tuple[str, str]],
+    target_tensor: Tensor,
+    dist_ctx: _DistributedContext,
+    handles: dict[str, Any],
+    stack: Any,
+) -> None:
+    from torch.distributed.tensor import DTensor, Shard
+
+    with torch.no_grad():
+        raw = target_tensor.data
+        if isinstance(raw, DTensor):
+            local = raw.to_local()
+            full_shape = tuple(raw.shape)
+            placements = raw.placements
+            if len(placements) != 1:
+                raise RuntimeError(f"Expected 1-D DTensor placement, got {placements}")
+            placement = placements[0]
+            if isinstance(placement, Shard):
+                dim = placement.dim
+                local_size, offset = placement.local_shard_size_and_offset(
+                    full_shape[dim], dist_ctx.world_size, dist_ctx.rank,
+                )
+                if local_size == 0:
+                    return
+                if dim == 0:
+                    _stream_dim0_slice(
+                        root, sources, offset, offset + local_size,
+                        expected_full_rows=full_shape[0], dtype=local.dtype, device=local.device,
+                        handles=handles, stack=stack, out=local,
+                    )
+                else:
+                    full = _stream_dim0_slice(
+                        root, sources, 0, full_shape[0],
+                        expected_full_rows=full_shape[0], dtype=local.dtype, device=torch.device("cpu"),
+                        handles=handles, stack=stack,
+                    )
+                    local.copy_(full.narrow(dim, offset, local_size).to(device=local.device, dtype=local.dtype))
+                return
+            # Replicate placement
+            rows = full_shape[0] if full_shape else 0
+            _stream_dim0_slice(
+                root, sources, 0, rows,
+                expected_full_rows=rows if full_shape else None, dtype=local.dtype, device=local.device,
+                handles=handles, stack=stack, out=local,
+            )
+            return
+
+        full_shape = tuple(raw.shape)
+        rows = full_shape[0] if full_shape else 0
+        _stream_dim0_slice(
+            root, sources, 0, rows,
+            expected_full_rows=rows if full_shape else None, dtype=raw.dtype, device=raw.device,
+            handles=handles, stack=stack, out=raw,
+        )
+
+
+def _copy_full_tensor_into_dtensor(full: Tensor, param: torch.nn.Parameter, dist_ctx: _DistributedContext) -> None:
+    from torch.distributed.tensor import DTensor, Shard
+
+    with torch.no_grad():
+        raw = param.data
+        if isinstance(raw, DTensor):
+            local = raw.to_local()
+            placement = raw.placements[0]
+            if isinstance(placement, Shard):
+                dim = placement.dim
+                local_size, offset = placement.local_shard_size_and_offset(
+                    raw.shape[dim], dist_ctx.world_size, dist_ctx.rank,
+                )
+                if local_size == 0:
+                    return
+                local.copy_(full.narrow(dim, offset, local_size).to(device=local.device, dtype=local.dtype))
+            else:
+                local.copy_(full.to(device=local.device, dtype=local.dtype))
+        else:
+            raw.copy_(full.to(device=raw.device, dtype=raw.dtype))
+
+
+def _reinit_non_persistent_buffers(model: torch.nn.Module, target: torch.device) -> set[tuple[int, str]]:
+    populated: set[tuple[int, str]] = set()
+    with torch.no_grad():
+        for mod_name, mod in model.named_modules():
+            non_pers = getattr(mod, "_non_persistent_buffers_set", None)
+            if not non_pers:
+                continue
+            active = {b: mod._buffers[b] for b in non_pers if mod._buffers.get(b) is not None}
+            if not active:
+                continue
+            if not hasattr(mod, "config"):
+                raise RuntimeError(
+                    f"Cannot re-initialize non-persistent buffers {sorted(active)} on {mod_name} ({type(mod).__name__})"
+                )
+            fresh = type(mod)(mod.config)
+            for bname, buf in active.items():
+                src = fresh._buffers.get(bname)
+                if src is None or tuple(src.shape) != tuple(buf.shape):
+                    raise RuntimeError(
+                        f"Re-initialized buffer {mod_name}.{bname} shape mismatch: "
+                        f"{None if src is None else tuple(src.shape)} vs {tuple(buf.shape)}"
+                    )
+                buf.copy_(src.to(device=target, dtype=buf.dtype))
+                populated.add((id(mod), bname))
+    return populated
+
+
+def _init_lora_parameters_fsdp2(
+    model: torch.nn.Module, dist_ctx: _DistributedContext, *, rng_state: Tensor,
+) -> set[tuple[int, str]]:
+    from peft.tuners.lora.layer import LoraLayer
+
+    populated: set[tuple[int, str]] = set()
+    torch.set_rng_state(rng_state)
+    with torch.no_grad():
+        for mod in model.modules():
+            if not isinstance(mod, LoraLayer):
+                continue
+            for adapter_name in mod.lora_A:
+                a_layer = mod.lora_A[adapter_name]
+                b_layer = mod.lora_B[adapter_name]
+                a_param = a_layer.weight
+                b_param = b_layer.weight
+                # Mirror PEFT's Linear(in, r), Linear(r, out), and reset_lora_parameters RNG sequence exactly
+                # so streaming FSDP2 matches single-rank get_peft_model bit-for-bit.
+                a_full = torch.nn.Linear(a_param.shape[1], a_param.shape[0], bias=False, dtype=a_param.dtype).weight
+                _ = torch.nn.Linear(b_param.shape[1], b_param.shape[0], bias=False, dtype=b_param.dtype)
+                torch.nn.init.kaiming_uniform_(a_full, a=math.sqrt(5))
+                _copy_full_tensor_into_dtensor(a_full, a_param, dist_ctx)
+                del a_full
+                if hasattr(b_param.data, "to_local"):
+                    b_param.data.to_local().zero_()
+                else:
+                    b_param.data.zero_()
+                populated.add((id(a_layer), "weight"))
+                populated.add((id(b_layer), "weight"))
+                for sub in (a_layer, b_layer):
+                    if sub.bias is not None:
+                        if hasattr(sub.bias.data, "to_local"):
+                            sub.bias.data.to_local().zero_()
+                        else:
+                            sub.bias.data.zero_()
+                        populated.add((id(sub), "bias"))
+    return populated
+
+
+def _try_load_model_fsdp2_streaming(
+    spec: ModelSpec,
+    config: TrainConfig,
+    dist_ctx: _DistributedContext,
+    target: torch.device,
+    *,
+    mesh,
+    min_embed_numel: int | None = None,
+) -> torch.nn.Module | None:
+    """Meta-device shard-streaming FSDP2 loader: materializes only 1/world_size of weights per rank."""
+    import contextlib
+
+    from peft import LoraConfig, TaskType, get_peft_model
+
+    model_dir = Path(spec.base_model_path)
+    if not model_dir.is_dir():
+        return None
+    weight_map = _resolve_safetensors_weight_map(model_dir)
+    if weight_map is None:
+        return None
+
+    hf_config, adapter, loader = _resolve_adapter_and_loader(spec)
+    text_cfg = hf_config.get_text_config(decoder=True)
+    if getattr(hf_config, "quantization_config", None) is not None or getattr(
+        text_cfg, "quantization_config", None
+    ) is not None:
+        return None
+
+    dtype = torch.bfloat16 if config.bf16 else torch.float32
+    rng_state_before_meta = torch.get_rng_state()
+
+    with torch.device("meta"):
+        try:
+            base_model = loader.from_config(hf_config, dtype=dtype)
+        except TypeError:
+            base_model = loader.from_config(hf_config, torch_dtype=dtype)
+        _configure_base_model(base_model, hf_config, config, target)
+
+        # Resolve every base parameter and persistent buffer to safetensors sources before PEFT/FSDP renaming.
+        param_id_to_names: dict[int, list[str]] = {}
+        param_refs: Counter[int] = Counter()
+        for name, param in base_model.named_parameters(remove_duplicate=False):
+            param_id_to_names.setdefault(id(param), []).append(name)
+            param_refs[id(param)] += 1
+
+        param_id_to_sources: dict[int, list[tuple[str, str]]] = {}
+        for pid, names in param_id_to_names.items():
+            resolved = None
+            for name in names:
+                resolved = _resolve_checkpoint_sources(name, weight_map)
+                if resolved is not None:
+                    break
+            if resolved is None:
+                return None
+            param_id_to_sources[pid] = resolved
+
+        persistent_buf_slots: list[tuple[torch.nn.Module, str, list[tuple[str, str]]]] = []
+        for mod_name, mod in base_model.named_modules():
+            non_pers = getattr(mod, "_non_persistent_buffers_set", set())
+            for bname, buf in mod._buffers.items():
+                if buf is None or bname in non_pers:
+                    continue
+                full_name = f"{mod_name}.{bname}" if mod_name else bname
+                sources = _resolve_checkpoint_sources(full_name, weight_map)
+                if sources is None:
+                    return None
+                persistent_buf_slots.append((mod, bname, sources))
+
+        # Replace huge frozen untied nn.Embedding tables on meta with row-sharded local meta tables.
+        threshold = _LARGE_FROZEN_EMBED_MIN_NUMEL if min_embed_numel is None else min_embed_numel
+        ignored: set[torch.nn.Parameter] = set()
+        row_sharded_loads: list[tuple[_RowShardedFrozenEmbedding, list[tuple[str, str]], int, int, int, list[tuple[str, str]] | None]] = []
+        replaced_param_ids: set[int] = set()
+        if dist_ctx.world_size > 1 and threshold > 0:
+            for parent in base_model.modules():
+                for child_name, child in list(parent.named_children()):
+                    if not isinstance(child, torch.nn.Embedding) or isinstance(child, _RowShardedFrozenEmbedding):
+                        continue
+                    weight = child.weight
+                    if weight.requires_grad or weight.numel() < threshold or param_refs[id(weight)] > 1:
+                        continue
+                    if any(p.requires_grad for p in child.parameters()):
+                        continue
+                    num_embeddings, emb_dim = int(weight.shape[0]), int(weight.shape[1])
+                    chunk = (num_embeddings + dist_ctx.world_size - 1) // dist_ctx.world_size
+                    start = min(dist_ctx.rank * chunk, num_embeddings)
+                    end = min((dist_ctx.rank + 1) * chunk, num_embeddings)
+                    weight_meta = torch.empty((end - start, emb_dim), dtype=weight.dtype, device="meta")
+                    raw_scale = getattr(child, "weight_scale", None)
+                    scale_meta = (
+                        torch.empty(tuple(raw_scale.shape), dtype=raw_scale.dtype, device="meta")
+                        if isinstance(raw_scale, Tensor)
+                        else None
+                    )
+                    weight_sources = param_id_to_sources[id(weight)]
+                    scale_sources = param_id_to_sources[id(raw_scale)] if isinstance(raw_scale, torch.nn.Parameter) else None
+                    replaced_param_ids.add(id(weight))
+                    if isinstance(raw_scale, torch.nn.Parameter):
+                        replaced_param_ids.add(id(raw_scale))
+                    sharded = _RowShardedFrozenEmbedding(
+                        weight_meta,
+                        start=start,
+                        chunk=chunk,
+                        world_size=dist_ctx.world_size,
+                        padding_idx=child.padding_idx,
+                        weight_scale=scale_meta,
+                    )
+                    setattr(parent, child_name, sharded)
+                    ignored.add(sharded.weight)
+                    if sharded.weight_scale is not None:
+                        ignored.add(sharded.weight_scale)
+                    row_sharded_loads.append((sharded, weight_sources, start, end, num_embeddings, scale_sources))
+
+        # Record remaining base parameter slots (stable across PEFT wrapping and FSDP2 sharding).
+        base_param_slots: list[tuple[torch.nn.Module, str, list[tuple[str, str]]]] = []
+        for mod in base_model.modules():
+            if isinstance(mod, _RowShardedFrozenEmbedding):
+                continue
+            for attr_name, param in mod._parameters.items():
+                if param is None or id(param) in replaced_param_ids:
+                    continue
+                base_param_slots.append((mod, attr_name, param_id_to_sources[id(param)]))
+
+        lora = LoraConfig(
+            r=spec.lora_r, lora_alpha=spec.lora_alpha, lora_dropout=spec.lora_dropout,
+            target_modules=adapter.resolve_target_modules(base_model, spec), bias="none", task_type=TaskType.CAUSAL_LM,
+        )
+        model = get_peft_model(base_model, lora)
+        model = _apply_fsdp2_wrapping(model, mesh=mesh, ignored=ignored)
+
+    # Allocate ONLY 1/world_size local storage on target, then stream weights directly into local shards.
+    model.to_empty(device=target)
+    populated_params: set[tuple[int, str]] = set()
+    populated_bufs: set[tuple[int, str]] = _reinit_non_persistent_buffers(model, target)
+
+    with contextlib.ExitStack() as stack:
+        handles: dict[str, Any] = {}
+        with torch.no_grad():
+            for sharded, weight_sources, start, end, num_embeddings, scale_sources in row_sharded_loads:
+                if end > start:
+                    _stream_dim0_slice(
+                        model_dir, weight_sources, start, end,
+                        expected_full_rows=num_embeddings, dtype=sharded.weight.dtype,
+                        device=sharded.weight.device, handles=handles, stack=stack, out=sharded.weight.data,
+                    )
+                populated_params.add((id(sharded), "weight"))
+                if sharded.weight_scale is not None and scale_sources is not None:
+                    _load_tensor_into_target(model_dir, scale_sources, sharded.weight_scale, dist_ctx, handles, stack)
+                    populated_params.add((id(sharded), "weight_scale"))
+
+        loaded_param_obj_ids: set[int] = set()
+        for mod, attr_name, sources in base_param_slots:
+            param = mod._parameters[attr_name]
+            assert param is not None
+            if id(param) not in loaded_param_obj_ids:
+                _load_tensor_into_target(model_dir, sources, param, dist_ctx, handles, stack)
+                loaded_param_obj_ids.add(id(param))
+            populated_params.add((id(mod), attr_name))
+
+        for mod, bname, sources in persistent_buf_slots:
+            buf = mod._buffers[bname]
+            assert buf is not None
+            _load_tensor_into_target(model_dir, sources, buf, dist_ctx, handles, stack)
+            populated_bufs.add((id(mod), bname))
+
+    populated_params.update(_init_lora_parameters_fsdp2(model, dist_ctx, rng_state=rng_state_before_meta))
+
+    # Strict verification: guarantee zero uninitialized or remaining meta tensors anywhere.
+    for mod_name, mod in model.named_modules():
+        for attr_name, param in mod._parameters.items():
+            if param is None:
+                continue
+            if (id(mod), attr_name) not in populated_params or param.device.type == "meta":
+                raise RuntimeError(f"Unpopulated parameter after streaming FSDP2 load: {mod_name}.{attr_name}")
+        for bname, buf in mod._buffers.items():
+            if buf is None:
+                continue
+            if (id(mod), bname) not in populated_bufs or buf.device.type == "meta":
+                raise RuntimeError(f"Unpopulated buffer after streaming FSDP2 load: {mod_name}.{bname}")
+
+    if dist_ctx.world_size > 1:
+        dist.barrier()
+    return model
 
 
 def _ids(sequence: Tokenized, device: torch.device) -> Tensor:
@@ -627,22 +1110,24 @@ def train_penance_lora(
             else None
         )
         if dist_ctx.mode == "fsdp2":
-            # Build the DeviceMesh in lockstep across all ranks, then stagger CPU load + local shard
-            # across local ranks so each GPU only materializes its 1/world_size shard and host RAM stays ~1x model.
+            # Build the DeviceMesh in lockstep across all ranks, then prefer meta-device shard-streaming
+            # (only 1/world_size of weights ever materialized per rank). Fall back to staggered CPU load
+            # for quantized checkpoints (e.g. FP8/MXFP4) or remote HF repo IDs.
             import gc
 
             from torch.distributed.device_mesh import init_device_mesh
 
             mesh = init_device_mesh(target.type, (dist_ctx.world_size,))
-            model = None
-            for turn in range(dist_ctx.local_world_size):
-                if dist_ctx.local_rank == turn:
-                    loaded = _load_model(recipe.model, cfg, torch.device("cpu"), target_device=target)
-                    model = _wrap_distributed(loaded, dist_ctx, target, mesh=mesh)
-                    del loaded
-                    gc.collect()
-                if dist_ctx.world_size > 1:
-                    dist.barrier()
+            model = _try_load_model_fsdp2_streaming(recipe.model, cfg, dist_ctx, target, mesh=mesh)
+            if model is None:
+                for turn in range(dist_ctx.local_world_size):
+                    if dist_ctx.local_rank == turn:
+                        loaded = _load_model(recipe.model, cfg, torch.device("cpu"), target_device=target)
+                        model = _wrap_distributed(loaded, dist_ctx, target, mesh=mesh)
+                        del loaded
+                        gc.collect()
+                    if dist_ctx.world_size > 1:
+                        dist.barrier()
             assert model is not None
         else:
             model = _load_model(recipe.model, cfg, target)

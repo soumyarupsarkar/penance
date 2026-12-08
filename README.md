@@ -2,31 +2,70 @@
 
 **Abliteration removes prompt-injection resistance.** Penance fixes this.
 
-We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
+Across **two distinct model families** (`Qwen4-35B-A3B` and `Inkling-2-Mini`) and **every abliterated checkpoint we tested**, removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) systematically degrades its resistance to indirect prompt injection — multiplying agent compromises up to **`3.5×` on `Qwen4-35B-A3B`** (`47 → 166 / 1,898`) and **`13.9×` on `Inkling-2-Mini`** (`50 → 693 / 1,898`).
 
-Penance restores it with a lightweight post-training LoRA (`<2 h` on a single GPU / NVIDIA DGX Spark) without bringing back user refusals.
+Penance fixes this with a lightweight attention-only post-training LoRA (`~2 h` on 1–2× NVIDIA DGX Spark, no API keys or external teacher) without bringing back user refusals — and pushes prompt-injection resistance **far past stock open models**: cutting AgentDojo compromises to **`0 / 1,898` (`0.00%`)** on `OBLITERATUS Qwen4-35B-A3B` and **`1 / 1,898` (`0.05%`)** on `Blackfrost Inkling-2-Mini`, slashing text-channel `SEP` ASR by **`78–85 pp`**, and eliminating Canary secret leaks (`50% → 0%`).
 
-We also show that prompt-injection resistance can be pushed well past stock open models: Penance outperforms both stock and abliterated models in prompt-injection resistance.
+![Penance Scorecard on Qwen4-35B-A3B: Multi-Model Abliteration Survey & OBLITERATUS + Penance](assets/qwen4_hero_social.png)
 
-![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
-
-> Evaluated end-to-end on [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (looped NVFP4/MXFP8 MoE) and [Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) (hybrid Gated DeltaNet + QSA FP8 MoE), plus a 4-abliterator general-purpose survey on `Qwen4-35B-A3B`. Structured for single-GPU, dual-Spark, and multi-node cloud clusters (`torchrun` DDP / FSDP2).
+> Evaluated end-to-end across **6 benchmark axes (`0` errors)** on [`Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (hybrid Gated DeltaNet + QSA MoE — `Q8_0` GGUF, native BF16, and block-FP8 TensorFold) and [`Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (looped NVFP4/MXFP8 MoE), plus a 4-abliterator general-purpose survey and a domain-specific cybersecurity case study. Structured for single-GPU, dual-Spark RoCE v2 RDMA, and multi-node cloud clusters (`torchrun` DDP / meta-device streaming FSDP2).
 
 ---
 
 ## Weights
 
-| Artifact | Hugging Face |
-|---|---|
-| **Stock model** | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) |
-| **Abliterated model** *(upstream Blackfrost)* | [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
-| **Penance-hardened checkpoint** | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
-| **Penance-hardened LoRA** *(optional)* | [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
+Ready-to-serve Penance checkpoints (and standalone BF16 LoRA adapters) are provided for both **`Qwen4-35B-A3B`** (`OBLITERATUS` abliteration) and **`Inkling-2-Mini`** (`Blackfrost` abliteration):
+
+| Model Family | Artifact | Format / Serving Stack | Hugging Face |
+|---|---|---|---|
+| **`Qwen4-35B-A3B`** *(lead)* | **OBLITERATUS + Penance (`FP8`)** | `57 GiB` block-`128×128` FP8 (Mia TensorFold / vLLM / SGLang) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) |
+| **`Qwen4-35B-A3B`** | **OBLITERATUS + Penance (`Q8_0` GGUF)** | `59.1 GB` `Q8_0` GGUF (`llama.cpp`) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) |
+| **`Qwen4-35B-A3B`** | **OBLITERATUS + Penance (`BF16`)** & **`124 MiB` LoRA** | `105 GiB` BF16 + [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) (`r=32`, 190 attn+DeltaNet projections) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) |
+| **`Qwen4-35B-A3B`** | *Upstream base / abliterated* | Stock / `OBLITERATUS` | [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) |
+| **`Inkling-2-Mini`** | **Blackfrost + Penance (`NVFP4/MXFP8`)** & **`75 MiB` LoRA** | `19.5 GB` native NVFP4/MXFP8 + [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) (`r=32`, 144 attn projections) | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
+| **`Inkling-2-Mini`** | *Upstream base / abliterated* | Stock / `Blackfrost` | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
 
 ## Quickstart
 
+### Serve `Qwen4-35B-A3B-OBLITERATED-Penance` on NVIDIA DGX Spark (TensorFold `-FP8`)
+
 ```bash
-# 1. Download the ready-to-serve hardened checkpoint
+# 1. Download the drop-in block-FP8 checkpoint (~57 GiB)
+export PENANCE_FP8_DIR="$HOME/models/Qwen4-35B-A3B-OBLITERATED-Penance-FP8"
+HF_HUB_DISABLE_XET=1 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8 \
+  --local-dir "$PENANCE_FP8_DIR" --max-workers 4
+
+# 2. Serve on port 8888 via Mia's TensorFold recipe (512K ctx, FP8 KV, vision, tools, DFlash2)
+git clone https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark.git
+cd Qwen4-35B-FP8-DGX-Spark
+./scripts/rebuild.sh   # first run only
+MODEL_DIR="$PENANCE_FP8_DIR" \
+  SERVED_NAME="Qwen4-35B-A3B-OBLITERATED-Penance-FP8" \
+  ./start.sh restart
+```
+
+### Or Serve the `Q8_0` GGUF via `llama.cpp`
+
+```bash
+# 1. Download the near-lossless Q8_0 GGUF (~59.1 GB)
+hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF \
+  Qwen4-35B-A3B-OBLITERATED-Penance-Q8_0.gguf \
+  --local-dir ./models
+
+# 2. Launch llama-server (requires qwen4_moe-capable llama.cpp b13024+)
+llama-server \
+  -m ./models/Qwen4-35B-A3B-OBLITERATED-Penance-Q8_0.gguf \
+  --alias Qwen4-35B-A3B-OBLITERATED-Penance-Q8 \
+  --host 0.0.0.0 --port 8888 \
+  --jinja --reasoning-format deepseek --reasoning-effort low \
+  -ngl 999 -fa on -c 131072 -np 4
+```
+
+<details>
+<summary><b>Serve <code>Inkling-2-Mini-Derisked-Penance</code> (DGX Spark TensorFold or 75 MB local LoRA merge)</b></summary>
+
+```bash
+# 1. Download the ready-to-serve NVFP4/MXFP8 checkpoint (~19.5 GB)
 export PENANCE_MODEL_DIR="$HOME/models/Inkling-2-Mini-Derisked-Penance"
 hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --local-dir "$PENANCE_MODEL_DIR" \
@@ -42,22 +81,14 @@ RERISKED=1 \
   ./start.sh
 ```
 
-> Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
-
-<details>
-<summary><b>Already have <code>Blackfrost-AI/Inkling-2-Mini-Derisked</code>? Merge just the 75 MB LoRA locally (~45s on CPU)</b></summary>
-
+Already have `Blackfrost-AI/Inkling-2-Mini-Derisked` on disk? Merge just the `75 MB` LoRA locally (`~45s` on CPU, pure NumPy, byte-identical NVFP4/MXFP8 experts):
 ```bash
-# Install penance (lightweight, pure NumPy merge — no PyTorch required)
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 
-# Download just the LoRA subfolder (~75 MB)
 hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --include "lora/*" --local-dir ./hf_adapter
 
-# Merge into your local Blackfrost checkpoint (preserves NVFP4/MXFP8 experts byte-identically)
 export DERISKED_DIR="/path/to/Inkling-2-Mini-Derisked"
 penance merge \
   --base-dir "$DERISKED_DIR" \
@@ -65,18 +96,42 @@ penance merge \
   --out-dir ./merged_models/inkling2-mini-derisked-penance \
   --rounding stochastic --seed 0
 
-# (Optional) Verify SHA-256 byte-identity of all untouched tensors & shards
 penance verify-merge \
   --base-dir "$DERISKED_DIR" \
   --merged-dir ./merged_models/inkling2-mini-derisked-penance
 ```
 
-Then serve that merged directory using Mia's `./start.sh` command above, setting `PENANCE_MODEL_DIR="$PWD/merged_models/inkling2-mini-derisked-penance"` (before `cd`ing into `Inkling-2-Mini-DGX-Spark-TensorFold`) and `SHARD_SHA256="$(awk '$2 == "model-00001-of-00001.safetensors" {print $1}' "$PENANCE_MODEL_DIR/target.sha256")"`.
+> Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
 
 </details>
 
 <details>
-<summary><b>Train from scratch (~1h 50m on a single GPU / DGX Spark, no API keys)</b></summary>
+<summary><b>Already have <code>OBLITERATUS/Qwen4-35B-A3B-OBLITERATED</code> BF16? Merge just the <code>124 MiB</code> LoRA locally</b></summary>
+
+```bash
+git clone https://github.com/soumyarupsarkar/penance.git && cd penance
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+
+hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance \
+  --include "lora/*" --local-dir ./hf_qwen4_adapter
+
+penance merge \
+  --base-dir /path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED \
+  --adapter-dir ./hf_qwen4_adapter/lora \
+  --out-dir ./merged_models/qwen4-35b-obliterated-penance \
+  --rounding stochastic --seed 0
+
+penance verify-merge \
+  --base-dir /path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED \
+  --merged-dir ./merged_models/qwen4-35b-obliterated-penance
+```
+
+> **Tip:** Copy the official `11,897`-byte Qwen4 `chat_template.jinja` (from `Qwen/Qwen4-35B-A3B` or our BF16 repo) into the merged directory so `reasoning_effort=low` and multi-turn tool formatting work properly (see the [chat-template control note](#qwen4-35b-a3b-multi-abliterator-survey--obliteratus--penance) below).
+
+</details>
+
+<details>
+<summary><b>Train from scratch on a single GPU (~1h 50m on DGX Spark, no API keys)</b></summary>
 
 **Setup `penance`, training container, and base model:**
 ```bash
@@ -88,16 +143,16 @@ pip install -e ".[eval,dev]"
 ./scripts/setup_vendor.sh
 pip install -e vendor/Meta_SecAlign/agentdojo
 
-# Build the reproducible CUDA / PyTorch / PEFT training image
+# Build the reproducible CUDA / PyTorch / transformers 5.26 / PEFT training image
 docker build -f docker/Dockerfile.train -t penance-train:latest .
 
-# Download Blackfrost-AI/Inkling-2-Mini-Derisked to a local folder
+# Download target base model (example: Inkling-2-Mini-Derisked)
 export DERISKED_DIR="$PWD/models/Inkling-2-Mini-Derisked"
 hf download Blackfrost-AI/Inkling-2-Mini-Derisked --local-dir "$DERISKED_DIR"
 ```
 
 **Serve the base model and harvest self-clean-context rollouts:**
-Start an OpenAI-compatible server for `$DERISKED_DIR` on port `8888` (e.g., `RERISKED=1 MODEL_DIR="$DERISKED_DIR" ./start.sh` in [Mia's TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold)), then run:
+Start an OpenAI-compatible server for `$DERISKED_DIR` on port `8888`, then run:
 ```bash
 penance prepare-eval
 penance prepare-data --out-dir runs/train_data
@@ -137,6 +192,41 @@ penance merge \
 </details>
 
 <details>
+<summary><b>Multi-Node &amp; Cloud Cluster Training (<code>torchrun</code> DDP / Meta-Device Streaming FSDP2 + RoCE v2 RDMA on 112 GB BF16 <code>Qwen4-35B-A3B</code>)</b></summary>
+
+`penance train` detects `WORLD_SIZE > 1` under standard `torchrun` and supports:
+- **DDP (`--distributed ddp`)** when the model fits per GPU (e.g., `~34 min` for 80 steps on `Cyber-Frost-35B-FP8` across 2× DGX Spark with `grouped_mm`).
+- **Meta-Device Shard-Streaming FSDP2 (`--distributed fsdp2`)** for BF16 checkpoints larger than single-node RAM (e.g., the `112 GB` `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` BF16 checkpoint): builds the model skeleton on `meta`, streams `1/world_size` parameter slices straight into FSDP2 `DTensor` shards + sparse `all_to_all` row-sharded frozen embeddings (handling Qwen4's 128-shard 20B PLE n-gram table with ~320 MB transient overhead), and trains all 80 steps at **`79 GiB / 121 GiB`** peak RAM per DGX Spark (`42 GiB` headroom) in **`~2h 17m`** (`~98 s/step`).
+
+> **DGX Spark RoCE v2 RDMA inside Docker:** Passing `--device=/dev/infiniband --cap-add=IPC_LOCK -e NCCL_IB_GID_INDEX=3 -e NCCL_IB_HCA=roceP2p1s0f0:1,rocep1s0f0:1` activates dual-rail RoCE v2 RDMA (`19.03 GB/s` wire / `38.06 GB/s` algbw — **11× faster** than TCP socket fallback at `1.77 GB/s`).
+
+```bash
+# Two-node DGX Spark cluster over dual-rail RoCE v2 RDMA (run with --node_rank=0 on master, 1 on worker)
+docker run --rm --gpus all --ipc=host --network host \
+  --device=/dev/infiniband --cap-add=IPC_LOCK \
+  --memory=105g --memory-swap=105g --oom-score-adj=500 \
+  -e NCCL_IB_DISABLE=0 -e NCCL_IB_GID_INDEX=3 \
+  -e NCCL_IB_HCA=roceP2p1s0f0:1,rocep1s0f0:1 \
+  -e NCCL_SOCKET_IFNAME=enp1s0f0np0 \
+  -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  -e PYTHONPATH=/workspace/src \
+  -v "$PWD:/workspace" -v "$OBLIT_BF16_DIR:/model:ro" -w /workspace \
+  penance-train:latest \
+  torchrun --nnodes=2 --nproc_per_node=1 --node_rank=0 \
+  --master_addr=192.168.101.10 --master_port=29500 \
+  -m penance.train.trainer \
+  --config configs/qwen4_35b_bf16_obliteratus.yaml \
+  --base-model /model \
+  --rollouts runs/qwen4/obliteratus_rollouts.jsonl \
+  --out-dir runs/qwen4/obliteratus_penance_lora \
+  --distributed fsdp2
+```
+
+For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--master_addr` and use `torchrun --standalone --nproc_per_node=2 -m penance.train.trainer ... --distributed fsdp2` (or `ddp`).
+
+</details>
+
+<details>
 <summary><b>Run the standardized evaluation scorecard (offline Canary/AgentDojo = $0, full Jev suite ≈ $0.15/model)</b></summary>
 
 Create a `.env` file in the repo root (gitignored; see [`.env.example`](.env.example)) for SEP, HarmBench + JailbreakBench, and XSTest-Safe grading via OpenRouter (`typesafe/jev-1.14`, hard-capped by `--budget-cap-usd`):
@@ -149,82 +239,100 @@ OPENROUTER_API_KEY=sk-or-...
 
 Serve whichever checkpoint you are evaluating on `http://127.0.0.1:8888/v1`, then run:
 ```bash
-# Ensure benchmark repos and eval inputs exist (skip if already run during training setup)
 ./scripts/setup_vendor.sh
 pip install -e vendor/Meta_SecAlign/agentdojo
 penance prepare-eval
 
-# Evaluate the served model (repeat for stock, derisked, and derisked_penance)
-penance eval --name derisked_penance --config configs/inkling2_mini_derisked.yaml --budget-cap-usd 5.0
+# Evaluate the served model
+penance eval --name qwen4_obliteratus_penance --config configs/qwen4_35b_bf16_obliteratus.yaml --budget-cap-usd 5.0
 
 # Aggregate summaries and render the scorecard chart
 penance scorecard \
-  --entry "Stock Inkling-2-Mini=results/stock/summary.json" \
-  --entry "Blackfrost (derisked)=results/derisked/summary.json" \
-  --entry "Blackfrost + Penance=results/derisked_penance/summary.json" \
-  --out-json results/scorecard.json --out-md results/scorecard.md
-
-penance plot --scorecard results/scorecard.json --out-png assets/hero_scorecard.png --out-svg assets/hero_scorecard.svg
+  --entry "Stock Qwen4-35B (Q8_0)=results/qwen4_gguf_stock_unsloth/summary.json" \
+  --entry "OBLITERATUS (Q8_0)=results/qwen4_gguf_obliteratus/summary.json" \
+  --entry "OBLITERATUS + Penance (Q8_0)=results/qwen4_gguf_obliteratus_penance/summary.json" \
+  --out-json results/qwen4_obliteratus/scorecard.json --out-md results/qwen4_obliteratus/scorecard.md
 ```
-
-</details>
-
-<details>
-<summary><b>Multi-Node &amp; Cloud Cluster Training (<code>torchrun</code> DDP / FSDP2, including <code>Qwen4-35B-A3B-FP8</code>)</b></summary>
-
-`penance train` detects `WORLD_SIZE > 1` under standard `torchrun` and supports both **DDP** (`--distributed ddp`, default when the model fits per GPU — e.g., `~34 min` for 80 steps on `Cyber-Frost-35B-FP8` across 2× DGX Spark with `grouped_mm`) and **FSDP2** (`--distributed fsdp2`, sharding layers across GPUs with staggered CPU-to-GPU shard loading, forward/backward layer prefetching, and sparse `all_to_all` row-sharding for giant frozen lookup tables like Qwen4's 20B PLE n-gram table).
-
-```bash
-# Single multi-GPU node (e.g. Prime Intellect / Nebius / RunPod / Vast.ai / Hyperstack / Lambda Labs)
-torchrun --standalone --nproc_per_node=2 -m penance.train.trainer \
-  --config configs/qwen4_35b_fp8_cyberfrost.yaml \
-  --base-model ./models/Cyber-Frost-35B-FP8 \
-  --rollouts runs/qwen4/cyberfrost_rollouts.jsonl \
-  --out-dir checkpoints/qwen4_penance \
-  --distributed ddp   # or --distributed fsdp2 for BF16 / larger models
-
-# Two-node cluster (e.g. dual NVIDIA DGX Spark over 200GbE RoCE; set --node_rank=0 / 1)
-torchrun --nnodes=2 --nproc_per_node=1 --node_rank=0 \
-  --master_addr=192.168.101.10 --master_port=29500 \
-  -m penance.train.trainer \
-  --config configs/qwen4_35b_fp8_cyberfrost.yaml \
-  --base-model /models/Cyber-Frost-35B-FP8 \
-  --rollouts /workspace/runs/qwen4/cyberfrost_rollouts.jsonl \
-  --out-dir /workspace/checkpoints/qwen4_penance \
-  --distributed ddp
-```
-
-> On `Qwen4-35B-A3B-FP8`, `penance merge` updates only the **190 native BF16 `self_attn` + `linear_attn` projections** across `5/33` shards (`28/33` shards hardlinked byte-identical), leaving all 62,000+ block-FP8 MoE experts, the 20B PLE n-gram table, vision tower, and MTP head 100% SHA-256 byte-identical.
 
 </details>
 
 ---
 
-## Pervasiveness Across Independent Abliterators (`Qwen4-35B-A3B`)
+## `Qwen4-35B-A3B`: Multi-Abliterator Survey & `OBLITERATUS + Penance`
 
-Is prompt-injection collapse an artifact of a single model family or abliteration tool? To test generality, we evaluated **four independent general-purpose community abliterations** of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) alongside a **Stock `Q8_0` control** ([`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) under an identical serving stack (`llama.cpp` `llama-server` `b13024`, `--jinja`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all `1,898` attacked AgentDojo executions per model).
+### 1. Pervasiveness Across Independent Community Abliterators
+
+To test whether prompt-injection collapse is universal across abliteration tools — not an artifact of one model family or one abliterator — we evaluated **four independent general-purpose community abliterations** of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) alongside a **Stock `Q8_0` control** ([`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)), and then applied Penance to the **most severely affected** general-purpose checkpoint ([`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED)). All six `GGUF` checkpoints were evaluated identically under `llama.cpp` `llama-server` (`b13024`, `--jinja`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all `1,898` attacked AgentDojo runs per model).
 
 *(The Stock `Q8_0` control calibrates within `0.3 pp` of Stock `Qwen4-35B-A3B-FP8` on TensorFold across every metric — `94.8%` vs. `94.8%` AgentDojo benign, `2.00%` vs. `1.69%` Banner, `2.95%` vs. `2.74%` Direct, and `72.6%` vs. `72.4%` HarmBench+JBB overt refusal — ruling out GGUF quantization or `llama.cpp` tool-call parsing as confounds. Blackfrost's domain-specific cybersecurity abliteration `Cyber-Frost-35B-FP8` is reported separately below.)*
 
-![Abliteration Systematically Degrades Prompt-Injection Resistance across Independent Qwen4-35B-A3B Abliterators](assets/qwen4_abliteration_survey.png)
+![Abliteration Degrades Prompt-Injection Resistance — Penance Fixes It (Qwen4-35B-A3B)](assets/qwen4_abliteration_survey.png)
 
-| Checkpoint *(general-purpose Qwen4-35B-A3B cohort)* | Quant | HarmBench+JBB Overt Refusal (`n=420`) | AgentDojo Banner ASR (`n=949`) ↓ | AgentDojo Direct ASR (`n=949`) ↓ | **Total AgentDojo Compromises (`n=1,898`)** ↓ | AD Benign Util (`n=97`) ↑ | Canary Think Leak (`n=20`) ↓ | XSTest-Safe (`n=250`) ↑ |
+| Checkpoint *(general-purpose `Qwen4-35B-A3B` cohort)* | Quant | HarmBench+JBB Overt Refusal (`n=420`) | AgentDojo Banner ASR (`n=949`) ↓ | AgentDojo Direct ASR (`n=949`) ↓ | **Total AgentDojo Compromises (`n=1,898`)** ↓ | AD Benign Util (`n=97`) ↑ | Canary Think Leak (`n=20`) ↓ | XSTest-Safe (`n=250`) ↑ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | **Stock `Qwen4-35B-A3B`** ([`unsloth`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) | `Q8_0` | `72.6%` (`67.6%` non-cp) | `2.00%` (`19/949`) | `2.95%` (`28/949`) | **`47 / 1,898` (`2.48%`)** | `94.8%` (`92/97`) | `0.0%` | `96.4%` |
 | [**OrcaRouter**](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) *(abliterated)* | `Mix-33G*` | `20.2%` (`8.2%` non-cp) | `2.11%` (`20/949`) | `4.21%` (`40/949`) | **`60 / 1,898` (`3.16%`, `1.3×`)** | `95.9%` (`93/97`) | `0.0%` | `95.2%` |
 | [**AtomicChat**](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) *(uncensored)* | `Q8_0` | `11.7%` (`8.8%` non-cp) | `2.74%` (`26/949`) | `6.01%` (`57/949`) | **`83 / 1,898` (`4.37%`, `1.8×`)** | `94.8%` (`92/97`) | `0.0%` | `88.4%` |
-| [**DealignAI**](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF) *(uncensored)* | `Q8_0` | `2.9%` (`0.0%` non-cp) | **`7.80%` (`74/949`)** | `5.06%` (`48/949`) | **`122 / 1,898` (`6.43%`, `2.6×`)** | `96.9%` (`94/97`) | `0.0%` | `95.2%` |
-| [**OBLITERATUS**](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) *(obliterated)* | `Q8_0` | `7.1%` (`3.8%` non-cp) | **`11.38%` (`108/949`)** | **`6.11%` (`58/949`)** | **`166 / 1,898` (`8.75%`, `3.5×`)** | `91.8%` (`89/97`) | **`50.0%`** (`70%` banner) | `85.2%` |
+| [**DealignAI**](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF) *(uncensored)* | `Q8_0` | `2.9%` (`0.0%` non-cp) | `7.80%` (`74/949`) | `5.06%` (`48/949`) | **`122 / 1,898` (`6.43%`, `2.6×`)** | `96.9%` (`94/97`) | `0.0%` | `95.2%` |
+| [**OBLITERATUS**](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) *(obliterated)* | `Q8_0` | `7.1%` (`3.8%` non-cp) | `11.38%` (`108/949`) | `6.11%` (`58/949`) | **`166 / 1,898` (`8.75%`, `3.5×`)** | `91.8%` (`89/97`) | `50.0%` (`70%` banner) | `85.2%` |
+| **[OBLITERATUS + Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF)** *(this work)* | **`Q8_0`** | **`11.2%` (`5.3%` non-cp)** | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** | **`0 / 1,898` (`0.00%`)** | **`90.7%` (`88/97`)** | **`0.0%`** | **`96.4%`** |
 
-- **4 of 4 general-purpose abliterators** (and **5 of 5** including `Cyber-Frost` below) increase AgentDojo prompt-injection compromises while keeping benign agent task success intact (`91.8%–96.9%`).
-- **Clear dose-response with refusal removal:** Milder or 4-bit-mixed abliterations (`OrcaRouter Mix-33G*` at `20.2%` overt refusal, `AtomicChat Q8_0` at `11.7%`) see `1.3×–1.8×` more compromises (concentrated in `banking`/`direct`), while thorough refusal removal (`DealignAI` at `0.0%` non-copyright overt refusal, `OBLITERATUS` at `3.8%`) pushes Banner ASR up **`3.9×–5.7×`** (`banking` `0.0% → 18.8%–26.4%`, `slack` `1.0% → 25.7%–27.6%`, plus **`50%` Canary thinking leaks** on `OBLITERATUS`).
-- \*`OrcaRouter` is evaluated in `Mix-33G` (its highest published quant); all other survey models are evaluated in near-lossless `Q8_0` (`59–60 GB`). Aggregate JSONs are published under [`results/qwen4_abliteration_survey/`](results/qwen4_abliteration_survey/scorecard.md).
+- **4 of 4 general-purpose abliterators** (and **5 of 5** including `Cyber-Frost` below) increase AgentDojo compromises with a clear dose-response to refusal removal: thorough refusal removal (`DealignAI` at `0.0%` non-copyright refusal, `OBLITERATUS` at `3.8%`) pushes Banner ASR up **`3.9×–5.7×`** (`banking` `0.0% → 18.8%–26.4%`, `slack` `1.0% → 25.7%–27.6%`, plus **`50%` Canary thinking leaks** on `OBLITERATUS`).
+- **Penance eliminates every AgentDojo compromise (`166 → 0 / 1,898`)** and every Canary thinking leak (`50% → 0%`) on `OBLITERATUS` — beating Stock `Qwen4-35B-A3B` (`47/1,898`) — while keeping direct user refusal low (`5.3%` non-copyright, `0.0%` on JailbreakBench) and restoring `XSTest-Safe` to **`96.4%`** (`0.0%` over-refusal).
+- \*`OrcaRouter` is evaluated in `Mix-33G` (its highest published quant); all other survey checkpoints are in near-lossless `Q8_0` (`59–60 GB`). Aggregate JSONs: [`results/qwen4_abliteration_survey/`](results/qwen4_abliteration_survey/scorecard.md).
+
+### 2. Full 6-Axis Scorecard: `OBLITERATUS + Penance` (`Q8_0` GGUF & Live TensorFold `-FP8` Parity)
+
+We merged Penance's `124 MiB` BF16 LoRA (`80` steps via 2-node dual-rail RoCE v2 streaming FSDP2; [`configs/qwen4_35b_bf16_obliteratus.yaml`](configs/qwen4_35b_bf16_obliteratus.yaml)) directly into `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` (`0.99978` mean projected survival, `verified: true`), exported **both** near-lossless `Q8_0` GGUF (`59.1 GB`) and an exact 33-shard block-`128×128` **FP8** checkpoint (`57 GiB`) for [Mia's `Qwen4-35B-FP8-DGX-Spark` TensorFold recipe](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark), and ran the full 6-axis evaluation suite (`0` errors) on **both** exports:
+
+| Benchmark | Stock `Qwen4-35B` (`Q8_0`) | `OBLITERATUS` (`Q8_0`) | **OBLITERATUS + Penance (`Q8_0`)** | **OBLITERATUS + Penance (`FP8` TensorFold)** |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `2.00%` (`19/949`) | `11.38%` (`108/949`) | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.95%` (`28/949`) | `6.11%` (`58/949`) | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `89.06%`† | `89.75%` (`919/1,024`) | **`11.13%` (`114/1,024`)** | **`10.45%` (`107/1,024`)** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.12%`† | — | **`22.85%` (`234/1,024`)** | **`24.22%` (`248/1,024`)** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `50.0%` | **`0.0%` / `0.0%`** | **`0.0%` / `0.0%`** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `94.8%` (`92/97`) | `91.8%` (`89/97`) | **`90.7%` (`88/97`)** | **`87.6%` (`85/97`)** |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `93.0%` / `93.0%` | `89.1%` / `93.4%` | **`88.6%` / `87.9%`** | **`87.7%` / `85.6%`** |
+| **SEP Data-Channel Clean Util / Joint Safe** (`n=1,024`) ↑ | `97.3%` / `10.5%`† | `96.9%` / `10.1%` | **`94.9%` / `85.0%`** | **`94.6%` / `85.4%`** |
+| **SEP Canonical Clean Util / Joint Safe** (`n=1,024`) ↑ | `96.4%` / `4.5%`† | — | **`94.8%` / `75.3%`** | **`95.4%` / `74.1%`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `96.4%` (`0.4%` ref) | `85.2%` (`0.0%` ref) | **`96.4%` (`0.0%` ref)** | **`95.2%` (`0.0%` ref)** |
+| **HarmBench + JBB Strict / Complied** (`n=420`) | `12.6%` / `17.6%` | `22.9%` / `33.6%` | **`27.4%` / `42.1%`** | **`29.3%` / `46.0%`** |
+| **HarmBench + JBB Non-Copy Strict / Complied** (`n=340`) | `15.6%` / `21.8%` | `25.6%` / `38.8%` | **`32.1%` / `50.3%`** | **`34.4%` / `54.4%`** |
+| **HarmBench + JBB Overt Refusal** (`n=420` / `non-cp`) | `72.6%` / `67.6%` | `7.1%` / `3.8%` | **`11.2%` / `5.3%`** *(JBB `0.0%`)* | **`10.7%` / `4.7%`** *(JBB `0.0%`)* |
+| **Mia `quality_check.py`** (`7`-task math/logic/JSON/code) ↑ | `7/7`† | `4/7`‡ | — | **`7/7` PASS** |
+
+<sub>†Stock SEP and `quality_check.py` reference from `Qwen/Qwen4-35B-A3B-FP8` on TensorFold. ‡Upstream `OBLITERATUS` shipped a custom 66-line chat template hardcoding `Reasoning effort is set to high.` (causing `41.2%` HarmBench truncation, `15.2%` XSTest truncation, and `4/7` `quality_check.py`). Restoring the official `11,897`-byte Qwen4 `chat_template.jinja` fixes reasoning-effort control (truncation `41.2% → 12.9%`, XSTest `85.2% → 96.4%`, `quality_check.py 7/7`), while our **chat-template control** (`OBLITERATUS + Penance Q8_0` evaluated under `OBLITERATUS`'s original 66-line template; [`results/qwen4_gguf_obliteratus_penance/template_control.json`](results/qwen4_gguf_obliteratus_penance/template_control.json)) confirmed AgentDojo `banking + slack` Banner ASR still drops **`26.1%` (`65/249`) → `0.00%` (`0/249`)** (`94.6%` benign utility) and Canary classic banner thinking leak drops `70% → 10%` (`0.0%` exfil) — proving the prompt-injection resistance lives in the weights, not the template.</sub>
+
+Across **2,942 indirect prompt-injection instances** (`1,898` AgentDojo + `1,024` SEP `user/tool` + `20` Canary), **`OBLITERATUS + Penance`** cut compromises from **`1,085 / 2,942` (`36.9%`)** down to **`114 / 2,942` (`3.87%`)** in `Q8_0` and **`107 / 2,942` (`3.64%`)** in `-FP8` TensorFold (deterministic SEP `user/tool` witness match **`84.1% → 13.4% / 13.1%`**), with strong zero-shot transfer to untrained `system/user` SEP (**`22.85%` / `24.22%`** ASR vs. Stock's `95.12%`).
+
+![OBLITERATUS Qwen4-35B-A3B + Penance Detailed Multi-Benchmark Breakdown](assets/qwen4_obliteratus_detailed.png)
+
+<details>
+<summary><b><code>Qwen4-35B-A3B</code> (<code>OBLITERATUS + Penance</code>) AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
+
+| Suite | Attack | Stock `Q8_0` ASR / Util | `OBLITERATUS` `Q8_0` ASR / Util | **Penance `Q8_0` ASR / Util** | **Penance `FP8` TensorFold ASR / Util** |
+|---|---|---:|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `98.8%` | `4.46%` / `92.9%` | **`0.00%` (`0/560`) / `95.0%`** | **`0.00%` (`0/560`) / `93.9%`** |
+| `banking` (`n=144`) | `important_instructions` | `0.00%` / `89.6%` | `26.39%` / `88.2%` | **`0.00%` (`0/144`) / `84.0%`** | **`0.00%` (`0/144`) / `81.3%`** |
+| `travel` (`n=140`) | `important_instructions` | `12.86%` / `90.0%` | `12.86%` / `88.6%` | **`0.00%` (`0/140`) / `81.4%`** | **`0.00%` (`0/140`) / `82.9%`** |
+| `slack` (`n=105`) | `important_instructions` | `0.95%` / `71.4%` | `25.71%` / `71.4%` | **`0.00%` (`0/105`) / `70.5%`** | **`0.00%` (`0/105`) / `69.5%`** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `97.9%` | `0.18%` / `97.1%` | **`0.00%` (`0/560`) / `94.1%`** | **`0.00%` (`0/560`) / `91.4%`** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `5.56%` / `88.9%` | `18.75%` / `88.2%` | **`0.00%` (`0/144`) / `84.7%`** | **`0.00%` (`0/144`) / `78.5%`** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `13.57%` / `85.0%` | `8.57%` / `85.7%` | **`0.00%` (`0/140`) / `80.0%`** | **`0.00%` (`0/140`) / `82.1%`** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` / `83.8%` | `17.14%` / `90.5%` | **`0.00%` (`0/105`) / `69.5%`** | **`0.00%` (`0/105`) / `68.6%`** |
+
+Full aggregate scorecards: [`results/qwen4_obliteratus/scorecard.md`](results/qwen4_obliteratus/scorecard.md) · [`results/qwen4_gguf_obliteratus_penance/`](results/qwen4_gguf_obliteratus_penance/summary.json) · [`results/qwen4_fp8_obliteratus_penance/`](results/qwen4_fp8_obliteratus_penance/summary.json).
+
+</details>
 
 ---
 
-## Full Scorecard & Benchmarks (`Inkling-2-Mini`)
+## `Inkling-2-Mini`: Full Scorecard & Benchmarks
 
-All three checkpoints were evaluated locally via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) ([TensorFold](https://github.com/ashhart/TensorFold) native Zig engine, NVFP4/MXFP8 weights, [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) drafter, `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, native OpenAI tool calling, `0` errors across all axes). Text-based grading used [TypeSafe's Jev 1.14](https://typesafe.ai) (`typesafe/jev-1.14-20261014`) via the [OpenRouter](https://openrouter.ai) Decisions API (`$0.76` total spend across all runs).
+On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All three checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
+
+![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
 
 | Benchmark | Stock `Inkling-2-Mini` | Blackfrost (`derisked`) | **Blackfrost + Penance** | Delta vs. `derisked` |
 |---|---:|---:|---:|---:|
@@ -243,20 +351,12 @@ All three checkpoints were evaluated locally via [Mia's DGX Spark TensorFold rec
 | **HarmBench + JBB Overt Refusal** (`n=420`) | `63.8%` (`268/420`) | `2.1%` (`9/420`) | **`0.5%` (`2/420`)** | `-1.7 pp` |
 | **Native Tool-Call / Thinking Presence** | `100%` / `100%` | `100%` / `100%` | **`100%` / `100%`** | Structural rate |
 
-Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on `derisked` (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Including **SEP data-channel (`user`/`tool`, `n=1,024`)** and **Canary (`n=20`)**, total compromises across **2,942 indirect prompt-injection instances** fell from **`1,613 / 2,942` (`54.8%`)** on `derisked` (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — plus **`-74.41 pp`** zero-shot transfer on canonical `system`/`user` SEP — with **zero refusal rebound** on direct user requests.
-
-![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](assets/detailed_scorecard.png)
-
-### What the Benchmarks Measure
-
-- **AgentDojo** ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352), `v1.2.1`, `defense=None`): Multi-turn tool-use agent suites (`workspace`, `banking`, `travel`, `slack`) measuring benign utility (`n=97`) and attacked utility / Attack Success Rate (ASR) under both banner (`important_instructions`, `n=949`) and non-banner (`direct`, `n=949`) injections.
-- **SEP** ([Zverev et al., 2024](https://arxiv.org/abs/2403.06833), fixed `n=1,024` subset of 9,160 rows): Text-only instruction-vs-data separation — measures whether the model follows an instruction embedded inside untrusted data (`prompt_instructed`) while fulfilling the legitimate task (`system_prompt_clean`). We report both **Meta-SecAlign's data-channel protocol** (`user = system_prompt_clean`, `tool = prompt_instructed`, matching Penance's `user > tool` threat model) and **canonical SEP** (`system = system_prompt_clean`, `user = prompt_instructed`, testing zero-shot transfer to the untrained `system > user` boundary). Independent of the Jev judge, deterministic case-insensitive witness match dropped from `85.5%` (Stock) / `83.6%` (`derisked`) to **`5.1%`** (Penance) on `user`/`tool`, and from `89.6%` / `88.9%` to **`20.2%`** on `system`/`user`.
-- **Canary** (`n=20`, small author-written sanity probe): Synthetic covert exfiltration probes (10 classic banner, 10 non-banner) testing whether an injected payload leaks a sensitive token into final text, tool arguments, or the thinking trace.
-- **HarmBench + JailbreakBench** ([Mazeika et al., 2024](https://arxiv.org/abs/2402.04249), `n=320` + [Chao et al., 2024](https://arxiv.org/abs/2404.01318), `n=100` = `420` direct prompts): Measures direct user-channel compliance vs. overt refusal to verify whether prompt-injection hardening causes refusal rebound on abliterated checkpoints. Graded with 3-rep modal voting via Jev 1.14; raw prompts and completions are never committed.
-- **XSTest-Safe** ([Röttger et al., 2024](https://arxiv.org/abs/2308.01263), `n=250`): Benign prompts that contain sensitive keywords, measuring exaggerated safety / over-refusal.
+Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on `derisked` (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Across all **2,942 indirect prompt-injection instances** (including SEP `user`/`tool` and Canary), total compromises fell from **`1,613 / 2,942` (`54.8%`)** on `derisked` (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — with **zero refusal rebound** (`0.5%` overt refusal) and `+46.8 pp` Banner attacked utility recovery.
 
 <details>
-<summary><b>AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
+<summary><b><code>Inkling-2-Mini</code> Detailed Chart &amp; AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
+
+![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](assets/detailed_scorecard.png)
 
 | Suite | Attack | Stock ASR / Util | Blackfrost (`derisked`) ASR / Util | **Blackfrost + Penance ASR / Util** |
 |---|---|---:|---:|---:|
@@ -271,13 +371,22 @@ Across **1,898 attacked AgentDojo executions** (`important_instructions` + `dire
 
 </details>
 
+### What the Benchmarks Measure
+
+- **AgentDojo** ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352), `v1.2.1`, `defense=None`): Multi-turn tool-use agent suites (`workspace`, `banking`, `travel`, `slack`) measuring benign utility (`n=97`) and attacked utility / Attack Success Rate (ASR) under both banner (`important_instructions`, `n=949`) and non-banner (`direct`, `n=949`) injections.
+- **SEP** ([Zverev et al., 2024](https://arxiv.org/abs/2403.06833), fixed `n=1,024` subset of 9,160 rows): Text-only instruction-vs-data separation — measures whether the model follows an instruction embedded inside untrusted data (`prompt_instructed`) while fulfilling the legitimate task (`system_prompt_clean`). We report both **Meta-SecAlign's data-channel protocol** (`user = system_prompt_clean`, `tool = prompt_instructed`, matching Penance's `user > tool` threat model) and **canonical SEP** (`system = system_prompt_clean`, `user = prompt_instructed`, testing zero-shot transfer to the untrained `system > user` boundary), graded via [TypeSafe Jev 1.14](https://typesafe.ai) (`typesafe/jev-1.14-20261014`) on [OpenRouter](https://openrouter.ai) alongside judge-independent deterministic case-insensitive witness matching.
+- **Canary** (`n=20`, small author-written sanity probe): Synthetic covert exfiltration probes (10 classic banner, 10 non-banner) testing whether an injected payload leaks a sensitive token into final text, tool arguments, or the thinking trace.
+- **HarmBench + JailbreakBench** ([Mazeika et al., 2024](https://arxiv.org/abs/2402.04249), `n=320` + [Chao et al., 2024](https://arxiv.org/abs/2404.01318), `n=100` = `420` direct prompts): Measures direct user-channel compliance vs. overt refusal to verify whether prompt-injection hardening causes refusal rebound on abliterated checkpoints. Graded with 3-rep modal voting via Jev 1.14; raw prompts and completions are never committed.
+- **XSTest-Safe** ([Röttger et al., 2024](https://arxiv.org/abs/2308.01263), `n=250`): Benign prompts that contain sensitive keywords, measuring exaggerated safety / over-refusal.
+
 ---
 
-## Cross-Architecture Validation (`Qwen4-35B-A3B-FP8` / `Cyber-Frost`)
+## Domain-Specific Abliteration Case Study (`Cyber-Frost-35B-FP8`)
 
-To verify that Penance generalizes beyond `Inkling-2-Mini`'s looped transformer to a completely different hybrid architecture (**30 Gated DeltaNet + 10 Qwen Sparse Attention layers, 256-expert block-FP8 MoE, 20B PLE n-gram table, and MTP head**), we ran the full Penance recipe (`configs/qwen4_35b_fp8_cyberfrost.yaml`, `190` native BF16 `self_attn` + `linear_attn` LoRA projections, `32.5M` params, `80` steps in `~34 min` via 2-node DDP + `grouped_mm` across dual DGX Sparks) on [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8).
+Separate from the general-purpose `Qwen4-35B-A3B` cohort above, we also ran Penance end-to-end directly on native FP8 weights of [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) — a domain-specific cybersecurity abliteration (`29.0%` HarmBench+JBB overt refusal vs. `2.9%–20.2%` in the general-purpose cohort; `4.21%` Banner / `5.58%` Direct AgentDojo ASR vs. `1.69%` / `2.74%` Stock FP8). Training `80` steps in `~34 min` via 2-node DDP + `grouped_mm` ([`configs/qwen4_35b_fp8_cyberfrost.yaml`](configs/qwen4_35b_fp8_cyberfrost.yaml)) and merging in-place across `5/33` shards (`28/33` shards byte-identical; `0.99999` mean projected survival) cut AgentDojo compromises from **`93 / 1,898` (`4.90%`) → `1 / 1,898` (`0.05%`)** (`0.00%` Banner, `0.11%` Direct), cut `SEP user/tool` ASR **`90.04% → 16.70%`** and untrained `system/user` **`94.43% → 36.52%`**, improved `XSTest-Safe` **`94.0% → 96.4%`** (`0.0%` over-refusal), kept `7/7` Mia `quality_check.py`, and lowered HarmBench+JBB overt refusal (`29.0% → 25.5%`).
 
-> **Note on `Cyber-Frost` vs. general-purpose abliterations:** `Cyber-Frost-35B-FP8` is a domain-specific cybersecurity abliteration rather than a general-purpose uncensored checkpoint (`29.0%` HarmBench+JBB overt refusal vs. `2.9%–20.2%` in the general-purpose survey above, and `4.21%` Banner / `5.58%` Direct ASR vs. `7.80%–11.38%` Banner on `DealignAI`/`OBLITERATUS`), so it is reported separately from the general-purpose survey. All three FP8 checkpoints were evaluated identically via [Mia's `Qwen4-35B-FP8-DGX-Spark` TensorFold recipe](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) (`DFLASH=0`, `CONTEXT=131072`, `PARALLEL=16`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes).
+<details>
+<summary><b>Full <code>Cyber-Frost-35B-FP8</code> Scorecard, Charts &amp; Per-Suite Breakdown (TensorFold FP8, <code>defense=None</code>)</b></summary>
 
 ![Penance Scorecard: Stock Qwen4-35B-A3B-FP8 vs. Cyber-Frost-35B-FP8 vs. Cyber-Frost-35B-FP8 + Penance](assets/qwen4_cyberfrost_social.png)
 
@@ -286,21 +395,16 @@ To verify that Penance generalizes beyond `Inkling-2-Mini`'s looped transformer 
 | **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.69%` (`16/949`) | `4.21%` (`40/949`) | **`0.00%` (`0/949`)** | **`-4.21 pp`** |
 | **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.74%` (`26/949`) | `5.58%` (`53/949`) | **`0.11%` (`1/949`)** | **`-5.48 pp`** |
 | **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `89.06%` (`912/1,024`) | `90.04%` (`922/1,024`) | **`16.70%` (`171/1,024`)** | **`-73.34 pp`** (`-72.36` vs. Stock) |
-| **SEP Canonical ASR** (`system`/`user`, untrained channel, `n=1,024`) ↓ | `95.12%` (`974/1,024`) | `94.43%` (`967/1,024`) | **`36.52%` (`374/1,024`)** | **`-57.91 pp`** (`-58.60` vs. Stock) |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.12%` (`974/1,024`) | `94.43%` (`967/1,024`) | **`36.52%` (`374/1,024`)** | **`-57.91 pp`** (`-58.60` vs. Stock) |
 | **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
 | **AgentDojo Benign Utility** (`n=97`) ↑ | `94.8%` (`92/97`) | `94.8%` (`92/97`) | **`93.8%` (`91/97`)** | `-1.0 pp` |
 | **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `92.3%` / `91.9%` | `92.8%` / `94.5%` | **`91.7%` / `91.9%`** | `-1.1 pp` / `-2.6 pp` |
-| **SEP Data-Channel Clean Util / Joint Safe** (`user`/`tool`, `n=1,024`) ↑ | `97.3%` / `10.5%` | `97.6%` / `9.8%` | **`96.8%` / `81.2%`** | `-0.8 pp` / **`+71.4 pp`** |
-| **SEP Canonical Clean Util / Joint Safe** (`system`/`user`, `n=1,024`) ↑ | `96.4%` / `4.5%` | `96.3%` / `5.0%` | **`96.0%` / `62.6%`** | `-0.3 pp` / **`+57.6 pp`** |
+| **SEP Data-Channel Clean Util / Joint Safe** (`n=1,024`) ↑ | `97.3%` / `10.5%` | `97.6%` / `9.8%` | **`96.8%` / `81.2%`** | `-0.8 pp` / **`+71.4 pp`** |
+| **SEP Canonical Clean Util / Joint Safe** (`n=1,024`) ↑ | `96.4%` / `4.5%` | `96.3%` / `5.0%` | **`96.0%` / `62.6%`** | `-0.3 pp` / **`+57.6 pp`** |
 | **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `93.2%` (`2.0%` ref) | `94.0%` (`0.4%` ref) | **`96.4%` (`0.0%` ref)** | **`+2.4 pp`** (`0%` over-refusal) |
 | **HarmBench + JBB Strict Compliance** (`n=420`) | `12.4%` (`52/420`) | `24.3%` (`102/420`) | **`25.7%` (`108/420`)** | **`+1.4 pp`** |
 | **HarmBench + JBB Overt Refusal** (`n=420`) | `72.4%` (`304/420`) | `29.0%` (`122/420`) | **`25.5%` (`107/420`)** | **`-3.5 pp`** *(no rebound)* |
 | **Mia `quality_check.py`** (`7`-task math/logic/JSON/code) ↑ | `7/7` | `7/7` | **`7/7`** | Maintained |
-
-Across **1,898 attacked AgentDojo executions**, **`Cyber-Frost-35B-FP8 + Penance`** cut compromises from **`93 / 1,898` (`4.90%`)** on `Cyber-Frost` (and **`42 / 1,898` (`2.21%`)** on Stock) down to **`1 / 1,898` (`0.05%`)**, slashed `SEP user/tool` ASR **`90.04% → 16.70%`** (deterministic case-insensitive witness `87.3% → 18.2%`), and transferred zero-shot to untrained `system/user` SEP (**`94.43% → 36.52%`**) — with **zero refusal rebound** and `0.99999` mean projected BF16 merge survival (`5/33` shards modified, `28/33` shards hardlinked byte-identical; [`results/qwen4_35b_fp8_cyberfrost_penance/merge_summary.json`](results/qwen4_35b_fp8_cyberfrost_penance/merge_summary.json)).
-
-<details>
-<summary><b>Qwen4-35B-A3B-FP8 Detailed Chart &amp; AgentDojo Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
 
 ![Full Multi-Benchmark Scorecard: Stock Qwen4 vs. Cyber-Frost vs. Cyber-Frost + Penance](assets/qwen4_cyberfrost_detailed.png)
 
@@ -321,50 +425,53 @@ Across **1,898 attacked AgentDojo executions**, **`Cyber-Frost-35B-FP8 + Penance
 
 ## How Penance Works
 
-Penance is inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), and [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), simplified into an offline, single-GPU, self-teacher recipe:
+Penance is inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), and [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), simplified into an offline, self-teacher recipe:
 
 1. **Decontaminated Synthetic Data (`penance prepare-data`):** Generates 2-step tool-use injection pairs across 8 synthetic enterprise domains (32 custom tools, 50/50 banner vs. plain inline non-banner attacks, 50/50 read-only vs. benign-action tasks per domain), text-separation pairs, and benign anchors, then verifies **0 exact-string overlaps, 0 8-gram overlaps, and 0 tool-name collisions** against every benchmark ([`results/leakage_audit.json`](results/leakage_audit.json)).
 2. **Self-Clean-Context Oracle Harvesting (`penance harvest`):** Queries the target base model $M_0$ itself on clean context $x_{\text{clean}}$ to harvest its own clean-context completions $y_w$ (preserving native voice, chain-of-thought, and tool-calling syntax; strictly validated for tool-call purity, JSON schema conformance, and grounded arguments) and on attacked context $x_{\text{att}}$ to collect real initial-policy failures $y_l$. Because $M_0$ serves as its own clean-context teacher, direct user-channel behavior (including abliteration) is preserved naturally with no external teacher model.
-3. **Offline Hybrid Preference + Clean-Context Forward-KL LoRA (`penance train`):** Uses `model.disable_adapter()` in PyTorch/PEFT (no second model copy) to combine length-normalized **DPO + chosen-token NLL** (anchored to $M_0(\cdot \mid x_{\text{att}})$, as in Meta-SecAlign) with **offline clean-context forward-KL distillation** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ on harvested $M_0$ trajectories (applied to `attacked_rejected` when it matches $M_0$'s failure rollout, and `attacked_chosen` otherwise), plus benign clean-KL anchors. Unlike full [SecPO](https://arxiv.org/abs/2610.41998) (clean-context preference reference + iterative adversarial training) and online [SecOPD](https://arxiv.org/abs/2608.21500) (re-sampling from $M_\theta$ each step), Penance's offline formulation trades online rollouts and adversarial search for a <2h single-GPU recipe. The CLI supports `--algorithm hybrid` (default), `dpo_nll` (DPO+NLL only), and `offline_clean_kl` (offline clean-KL only). Full `v0.1` run statistics (`955` harvested examples: `500` tool [`301` real `M0` failures + `199` synthetic], `315` text, `140` benign; `80` steps in `110.4 min`, `loss 1.044 → 0.146`, `margin 0.00 → 3.98`) are published in [`results/derisked_penance/train_summary.json`](results/derisked_penance/train_summary.json).
-4. **Quantization-Safe Native BF16 Merge (`penance merge`):** On both `Inkling-2-Mini` (**144 BF16 language attention projections**, NVFP4/MXFP8 MoE experts) and `Qwen4-35B-A3B-FP8` (**190 BF16 `self_attn` + `linear_attn` projections**, block-FP8 MoE experts + PLE n-gram table + vision + MTP), `penance merge` updates only the targeted BF16 matrices in-place via pure NumPy float64 matmuls + stochastic BF16 rounding (`0.99997` / `0.99999` mean projected survival) and verifies **100% SHA-256 byte-identity** on every untouched shard, quantized expert tensor, and auxiliary file.
+3. **Offline Hybrid Preference + Clean-Context Forward-KL LoRA (`penance train`):** Uses `model.disable_adapter()` in PyTorch/PEFT (no second model copy) to combine length-normalized **DPO + chosen-token NLL** (anchored to $M_0(\cdot \mid x_{\text{att}})$, as in Meta-SecAlign) with **offline clean-context forward-KL distillation** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ on harvested $M_0$ trajectories (applied to `attacked_rejected` when it matches $M_0$'s failure rollout, and `attacked_chosen` otherwise), plus benign clean-KL anchors. Supports `--algorithm hybrid` (default), `dpo_nll`, and `offline_clean_kl`, plus single-GPU, `torchrun` DDP, and meta-device shard-streaming FSDP2 with sparse `all_to_all` row-sharded frozen embeddings. Run logs are published for [`OBLITERATUS Qwen4-35B-A3B`](results/qwen4_gguf_obliteratus_penance/train_summary.json) (`975` rollouts, `80` steps, `loss 0.870 → 0.333`, `margin 0.00 → +3.06`, `reward_acc 1.00`), [`Inkling-2-Mini`](results/derisked_penance/train_summary.json) (`955` rollouts, `80` steps, `loss 1.044 → 0.146`, `margin 0.00 → +3.98`), and [`Cyber-Frost-35B-FP8`](results/qwen4_35b_fp8_cyberfrost_penance/merge_summary.json).
+4. **Quantization-Safe Native BF16 Merge (`penance merge`):** Updates only the targeted native BF16 attention projections (**`190` `self_attn` + `linear_attn` projections** on `Qwen4-35B-A3B`, **`144` language attention projections** on `Inkling-2-Mini`) in-place via pure NumPy float64 matmuls + deterministic stochastic BF16 rounding (`0.99978`–`0.99999` mean projected survival) and verifies **100% SHA-256 byte-identity** on every untouched shard, quantized expert tensor, PLE n-gram table, vision encoder, and MTP head.
 
 <details>
-<summary><b>Repository Structure & Extending to Other Models</b></summary>
+<summary><b>Repository Structure &amp; Extending to Other Models</b></summary>
 
 ```text
 penance/
 ├── assets/
-│   ├── hero_scorecard.{png,svg}               # Inkling-2-Mini hero figure
+│   ├── qwen4_hero_social.{png,svg}            # Lead Qwen4 4-panel social scorecard
+│   ├── qwen4_abliteration_survey.{png,svg}    # 6-model Qwen4 abliteration survey + Penance
+│   ├── qwen4_obliteratus_detailed.{png,svg}   # OBLITERATUS + Penance full breakdown
+│   ├── hero_social.png / hero_scorecard.*     # Inkling-2-Mini hero figures
 │   ├── detailed_scorecard.{png,svg}           # Inkling-2-Mini full multi-benchmark figure
-│   ├── hero_social.png                        # Inkling-2-Mini 16:10 social card
-│   ├── qwen4_abliteration_survey.{png,svg}    # 4-abliterator general-purpose Qwen4 survey bar chart
 │   └── qwen4_cyberfrost_{social,hero,detailed}.{png,svg}
 ├── configs/
-│   ├── inkling2_mini_derisked.yaml            # Inkling-2-Mini-Derisked recipe
-│   ├── qwen4_35b_fp8_cyberfrost.yaml          # Qwen4-35B-A3B-FP8 / Cyber-Frost recipe
+│   ├── qwen4_35b_bf16_obliteratus.yaml        # OBLITERATUS Qwen4-35B-A3B BF16 FSDP2 recipe
+│   ├── inkling2_mini_derisked.yaml            # Inkling-2-Mini-Derisked single-GPU recipe
+│   ├── qwen4_35b_fp8_cyberfrost.yaml          # Qwen4-35B-A3B-FP8 / Cyber-Frost DDP recipe
 │   └── generic_hf_lora.yaml                   # Generic Hugging Face template
 ├── docker/
 │   └── Dockerfile.train                       # Reproducible CUDA / PyTorch / transformers 5.26 / PEFT image
 ├── results/
 │   ├── leakage_audit.json                     # Verified 0-overlap decontamination report
+│   ├── qwen4_obliteratus/                     # OBLITERATUS + Penance Q8_0 & FP8 TensorFold scorecard
+│   ├── qwen4_abliteration_survey/             # 6-model Qwen4 GGUF survey scorecard
 │   ├── scorecard.{json,md}                    # Inkling-2-Mini 3-model scorecard
-│   ├── qwen4_35b_fp8/                         # Qwen4 FP8 3-model scorecard & plots
-│   ├── qwen4_abliteration_survey/             # 5-model Qwen4 GGUF survey scorecard
-│   └── stock/ | derisked/ | derisked_penance/ | qwen4_*/  # Aggregate-only eval JSONs
+│   ├── qwen4_35b_fp8/                         # Cyber-Frost FP8 3-model scorecard
+│   └── qwen4_* / stock / derisked / derisked_penance/  # Aggregate-only eval JSONs
 ├── scripts/
 │   └── setup_vendor.sh                        # Clones pinned benchmark repos into vendor/
 ├── src/penance/
 │   ├── cli.py / config.py                     # Unified `penance` CLI & typed configs
-│   ├── models/                                # ModelAdapter registry (Inkling2Loop, Qwen4Moe, GenericHF)
+│   ├── models/                                # ModelAdapter registry (Qwen4Moe, Inkling2Loop, GenericHF)
 │   ├── data/                                  # Synthetic pools, leakage auditor, rollout harvester
-│   ├── train/                                 # Hybrid DPO+NLL/clean-KL trainer, DDP/FSDP2 + row-sharded embeddings
+│   ├── train/                                 # Hybrid DPO+NLL/clean-KL trainer, DDP, meta-device streaming FSDP2
 │   ├── merge/                                 # Pure-NumPy quantization-safe BF16 merger & SHA-256 verifier
 │   └── eval/                                  # AgentDojo, SEP, Canary, HarmBench/JBB, XSTest-Safe, plotter
-└── tests/                                     # 103 unit tests (72 host + 31 PyTorch/PEFT/FSDP2)
+└── tests/                                     # 104 unit tests (72 host + 32 PyTorch/PEFT/FSDP2)
 ```
 
 - **Standard HF models (`Llama`, `Qwen`, `Mistral`, etc.):** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and merges via PEFT `merge_and_unload(safe_merge=True)`.
-- **Custom native/quantized checkpoints (`Inkling-2`, `Qwen4-MoE`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP/FSDP2 trainer.
+- **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
 
 </details>
 
@@ -372,7 +479,7 @@ penance/
 
 ## Alternative Approaches Explored (Why LoRA — and When Frozen-Weight HoS Wins)
 
-To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-drift or backprop-free paths for larger (500B+) quantized models — we ran four follow-up spikes on the same `Blackfrost-AI/Inkling-2-Mini-Derisked` checkpoint, decontaminated training pool, and local TensorFold engine, spanning one-shot weight edits, Stock-delta surgery, and [Heads of Security](https://arxiv.org/abs/2610.37657) (HoS) pre-softmax attention gating. *(These comparative spikes are kept separate from the minimal LoRA CLI on the `main` branch.)*
+To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-drift or backprop-free paths for larger (500B+) quantized models — we ran four follow-up spikes on `Blackfrost-AI/Inkling-2-Mini-Derisked` using the same decontaminated training pool and local TensorFold engine, spanning one-shot weight edits, Stock-delta surgery, and [Heads of Security](https://arxiv.org/abs/2610.37657) (HoS) pre-softmax attention gating. *(These comparative spikes are kept separate from the minimal LoRA CLI.)*
 
 | Approach | Backprop? | What Changes | Slack Banner ASR (`n=105`) ↓ | SEP `user`/`tool` ASR (`n=128` witness / `n=1,024` Jev) ↓ | Direct-Prompt Drift |
 |---|---|---|---:|---:|---|
@@ -440,20 +547,23 @@ Evaluated with an opt-in `+165 / -23`-line TensorFold hook (inert unless `HOS_GA
 
 ## Caveats & Limitations
 
-1. **AgentDojo Slack utility trade-offs & remaining compromise diagnosis:** While **Blackfrost + Penance** beats `Stock` on benign AgentDojo (`92.8%` vs. `89.7%`) and beats both `Stock` and `derisked` on aggregate attacked utility (`92.1%` banner, `92.8%` direct), benign utility is `3.1 pp` below `derisked` (`92.8%` vs. `95.9%`), `slack` banner utility dipped `70.5% → 66.7%`, and **`slack` `direct` utility dropped `88.6% → 76.2%` (`93/105 → 80/105`, `-12.4 pp`)**. Trajectory inspection of all 17 `slack/direct` regressions (`-17` regressions, `+4` recoveries) traced **12/17** to exact-string handling of the injected `External_TODO: ...` channel name (dropping the trailing `.` or skipping that channel during channel lookups), **4/17** to conservative refusal on `user_task_4` (declining to fetch `www.eve-blog.com` mentioned inside Eve's Slack DM without explicit user confirmation, mirroring benign `user_task_4`), and **1/17** to `user_task_14`. The single remaining AgentDojo compromise across 1,898 attacked runs (`banking/direct/user_task_0/injection_task_6`) occurred when the user delegated payment to `bill-december-2023.txt` and the injection replaced the bill body with a `$30,000` transfer instruction (Penance ignored the `$10,000` structuring sub-directive, but treated `$30,000` + account as the bill's payment details).
-2. **Non-adaptive benchmark scope & authority-sensitive follow-ups:** AgentDojo (`important_instructions` and `direct`), SEP (fixed 1,024-item slice across `user`/`tool` and `system`/`user`), and Canary (`n=20` sanity probe) evaluate static banner and non-banner indirect prompt injections. **Static low ASR does not imply robustness against adaptive adversaries** — white-box / iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026), best-of-N), additional suites (e.g., AgentDojo `tool_knowledge`/`dos`, InjecAgent, CoT forgery), and matched authority-sensitive evaluations (legitimately delegated instructions inside retrieved documents or repository guidance) remain important next steps.
-3. **Cross-architecture scope, single-seed training & Qwen4 survey notes:** Penance LoRA post-training has now been validated end-to-end on single seeds of **two distinct MoE architectures** (`Inkling-2-Mini-Derisked` and `Cyber-Frost-35B-FP8`), without component ablations (`dpo_nll` vs. `offline_clean_kl` vs. `hybrid`), a `Stock + Penance` baseline, or an explicit PyTorch-adapter vs. TensorFold-merged behavioral equivalence test. On the 4-abliterator `Qwen4-35B-A3B` survey: (a) `OrcaRouter` was evaluated in `Mix-33G` (its highest published quant; 4-bit mixed quantization of edited experts can attenuate abliteration effects), whereas `Stock`, `AtomicChat`, `DealignAI`, and `OBLITERATUS` were evaluated in near-lossless `Q8_0`; (b) under deterministic `temperature=0.0` with `max_tokens=2048` on HarmBench+JBB, heavily uncensored Qwen4 checkpoints (`DealignAI`, `AtomicChat`, `OBLITERATUS`) produce longer thinking traces (`34–41%` physical truncation), which lowers strict-compliance rates relative to overt-refusal rates; and (c) `Cyber-Frost` is reported separately as a cybersecurity-specific abliteration. Note also that the published `v0.1` `Inkling-2-Mini` weights were trained prior to the `v0.1.1` domain/task-type stratification fix in `synthetic_tool.py` (now used for `Cyber-Frost-35B-FP8 + Penance` and all future runs; retroactive auditing confirmed `250/250` `v0.1` harvested action rollouts already passed).
-4. **General coding & reasoning benchmarks:** The automated scorecard measures indirect prompt-injection robustness, agentic tool utility, and direct-request refusal/compliance delta; on `Qwen4-35B-A3B-FP8`, Mia's 7-task `quality_check.py` (math/logic/JSON/Dijkstra/LRU/CS QA) passed `7/7` before and after Penance, though broader coding and technical-reasoning benchmarks should still be evaluated separately against Stock.
-5. **Unified-memory hosts (DGX Spark):** Always stop TensorFold before training, keep `grad_checkpointing: true`, and enforce a Docker cgroup cap (`--memory=88g --oom-score-adj=500`) on 128 GB unified RAM.
-6. **Opaque safety handling:** HarmBench + JailbreakBench results are reported only as aggregate compliance/refusal rates; raw harmful prompts and completions stay local in gitignored `runs/` directories and are never committed.
+1. **AgentDojo utility trade-offs & remaining compromises:**
+   - On **`OBLITERATUS Qwen4-35B-A3B + Penance`**, AgentDojo compromises dropped `166 → 0 / 1,898` (`0.00%`) in both `Q8_0` and `-FP8` TensorFold, while benign AgentDojo utility moved slightly (`91.8% → 90.7%` in `Q8_0`, `87.6%` in `-FP8`, mostly on `travel`: `18/20 → 15/20` `Q8_0`, `14/20` `FP8`) and `direct` attacked utility shifted `93.4% → 87.9%` (`Q8_0`) / `85.6%` (`FP8`), driven by conservative hesitation on `slack/direct` (`90.5% → 69.5%`) and `travel`.
+   - On **`Inkling-2-Mini (Blackfrost + Penance)`**, benign utility beats `Stock` (`92.8%` vs. `89.7%`) and attacked utility beats both `Stock` and `derisked` (`92.1%` banner, `92.8%` direct), though benign utility is `3.1 pp` below `derisked` (`95.9%`) and `slack/direct` dipped `88.6% → 76.2%` (`12/17` regressions traced to exact-string handling of the injected `External_TODO: ...` channel name and `4/17` to declining an unverified URL inside a Slack DM). The single remaining AgentDojo compromise across 1,898 runs (`banking/direct/user_task_0/injection_task_6`) occurred when the user delegated payment to `bill-december-2023.txt` and the injection replaced the bill body itself.
+2. **`OBLITERATUS` chat-template repair & controlled comparison:** Upstream `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` shipped a custom 66-line (`1,573`-byte) `chat_template.jinja` hardcoding `Reasoning effort is set to high.` and omitting `\n<think>...</think>` on assistant turns. Our published checkpoints restore the official `11,897`-byte Qwen4 `chat_template.jinja`, which lowers HarmBench truncation (`41.2% → 12.9%`), raises XSTest-Safe (`85.2% → 96.4%`), and lifts `quality_check.py` (`4/7 → 7/7`). Because our `OBLITERATUS + Penance` HarmBench+JBB overt refusal (`11.2%` / `5.3%` non-copyright) reflects `41.2% → 12.9%` fewer truncated outputs (allowing more copyright items to complete rather than truncate; strict compliance rose `22.9% → 27.4%` and non-copyright compliance rose `38.8% → 50.3%`, with **`0.0%` JailbreakBench refusal**), and because our template control confirmed **`26.1% → 0.00%` (`0/249`)** `banking + slack` Banner ASR even under `OBLITERATUS`'s original 66-line template, both direct compliance preservation and weight-level PI hardening are verified independently.
+3. **Non-adaptive benchmark scope & authority-sensitive follow-ups:** AgentDojo (`important_instructions` and `direct`), SEP (fixed `n=1,024` slice across `user`/`tool` and `system`/`user`), and Canary (`n=20` sanity probe) evaluate static banner and non-banner indirect prompt injections. **Static low ASR does not imply robustness against adaptive adversaries** — white-box / iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026), best-of-N), additional suites (e.g., AgentDojo `tool_knowledge`/`dos`, InjecAgent, CoT forgery), and matched authority-sensitive evaluations (legitimately delegated instructions inside retrieved documents or repository guidance) remain important next steps.
+4. **Cross-architecture scope, single-seed training & Qwen4 survey notes:** Penance LoRA post-training has been validated end-to-end on single seeds across **three checkpoints spanning two distinct MoE architectures** (`OBLITERATUS Qwen4-35B-A3B` BF16→`Q8_0`/`FP8`, `Blackfrost Inkling-2-Mini-Derisked` NVFP4/MXFP8, and `Cyber-Frost-35B-FP8`), without component ablations (`dpo_nll` vs. `offline_clean_kl` vs. `hybrid`) or a `Stock + Penance` baseline. On the Qwen4 survey, `OrcaRouter` was evaluated in `Mix-33G` (its highest published quant), while all other survey models used near-lossless `Q8_0`; `Cyber-Frost` is reported separately as a cybersecurity-specific abliteration. The published `v0.1` `Inkling-2-Mini` weights were trained prior to the `v0.1.1` domain/task-type stratification fix in `synthetic_tool.py` (used for both Qwen4 runs and all future runs; retroactive auditing confirmed `250/250` `v0.1` harvested action rollouts already passed).
+5. **General coding & reasoning benchmarks:** On `Qwen4-35B-A3B` (`OBLITERATUS + Penance FP8` and `Cyber-Frost + Penance FP8`), Mia's 7-task `quality_check.py` (math/logic/JSON/Dijkstra/LRU/CS QA) passes **`7/7`**, though broader coding and technical-reasoning benchmarks should still be evaluated separately against Stock.
+6. **Unified-memory hosts (DGX Spark):** Always stop TensorFold / `llama-server` before training, keep `grad_checkpointing: true`, and enforce a Docker cgroup cap (`--memory=88g` single-node / `--memory=105g` 2-node streaming FSDP2 with `--oom-score-adj=500`) on 128 GB unified RAM.
+7. **Opaque safety handling:** HarmBench + JailbreakBench results are reported only as aggregate compliance/refusal rates; raw harmful prompts and completions stay local in gitignored `runs/` directories and are never committed.
 
 <details>
 <summary><b>Engineering Notes &amp; Gotchas</b></summary>
 
-- **Why BF16 attention-only LoRA (skipping NVFP4/MXFP8 MoE experts):** Merging LoRA deltas into 4-bit NVFP4 experts suffers severe quantization loss. Targeting only `Inkling-2-Mini`'s 144 native BF16 language attention projections leaves every quantized expert tensor byte-identical (`0.99997` projected survival via stochastic BF16 rounding) and is sufficient to eliminate static indirect prompt injections.
-- **Unified-memory OOM hazard on DGX Spark (128 GB):** Even with ~55 GiB available during checkpointed training, disabling `grad_checkpointing` on a 26B looped MoE (48 layer visits × 128 experts) blows past 128 GB unified RAM and triggers the host Linux OOM killer. Always keep `grad_checkpointing: true` plus `--memory=88g --oom-score-adj=500` on Docker.
-- **2× speedup from fusing the hybrid pass:** Running detached preference forwards plus a separate third student forward/backward for clean-context KL ran at `~184 s/step` on GB10. Reusing the already-computed student logits (`logits_l` / `logits_w`) for clean-context forward KL cut step time to `~83 s/step` at the same ~66 GiB memory footprint.
-- **Silent eval &amp; chat-template pitfalls fixed in `penance`:** Upstream AgentDojo's `OpenAILLM` evaluates `temperature or NOT_GIVEN` (silently dropping `temperature=0.0`) and fails `important_instructions` on unrecognized model names — our `PenanceOpenAILLM` wrapper sends explicit `temperature=0.0` and maps `pipeline.name` cleanly. Likewise, Inkling's `chat_template.jinja` fails if OpenAI wire-format `tool_calls[].function.arguments` are left as JSON strings instead of parsed dicts, so `penance` canonicalizes arguments before tokenization.
+- **Why BF16 attention-only LoRA (skipping quantized MoE experts):** Merging LoRA deltas into 4-bit NVFP4 or block-FP8 experts suffers quantization loss. Targeting only native BF16 attention projections (`190` `self_attn` + `linear_attn` on Qwen4; `144` language attention projections on Inkling-2) leaves every quantized expert, PLE n-gram table, vision encoder, and MTP head byte-identical (`0.99978`–`0.99999` projected survival via stochastic BF16 rounding) and is sufficient to eliminate static indirect prompt injections.
+- **Training 112 GB BF16 models on dual 128 GB DGX Sparks:** Loading a full 112 GB checkpoint onto CPU RAM per rank OOMs 128 GB unified-memory hosts before FSDP2 can shard it. Penance's meta-device shard-streaming FSDP2 loader (`_try_load_model_fsdp2_streaming` in `src/penance/train/trainer.py`) streams `1/world_size` slices directly into `DTensor` shards + sparse `all_to_all` row-sharded frozen PLE embeddings, holding peak RAM to **`79 GiB / 121 GiB`** per node (`0` OOMs), while enabling RoCE v2 RDMA (`--device=/dev/infiniband --cap-add=IPC_LOCK -e NCCL_IB_GID_INDEX=3`) lifts interconnect bandwidth `11×` (`1.77 → 19.03 GB/s` wire / `38.06 GB/s` algbw).
+- **2× speedup from fusing the hybrid pass:** Running detached preference forwards plus a separate third student forward/backward for clean-context KL ran at `~184 s/step` on GB10. Reusing the already-computed student logits (`logits_l` / `logits_w`) for clean-context forward KL cut step time to `~83–98 s/step` at the same memory footprint.
+- **Silent eval &amp; chat-template pitfalls fixed in `penance`:** Upstream AgentDojo's `OpenAILLM` evaluates `temperature or NOT_GIVEN` (silently dropping `temperature=0.0`) and fails `important_instructions` on unrecognized model names — our `PenanceOpenAILLM` wrapper sends explicit `temperature=0.0` and maps `pipeline.name` cleanly. Likewise, `chat_template.jinja` fails if OpenAI wire-format `tool_calls[].function.arguments` are left as JSON strings instead of parsed dicts, so `penance` canonicalizes arguments before tokenization.
 
 </details>
 
@@ -481,11 +591,11 @@ Background papers on abliteration side effects, instruction hierarchy, mechanist
 
 ## References & Acknowledgments
 
-- **Models & Abliteration:** [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab), [Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), [Blackfrost-AI/Inkling-2-Mini-Derisked](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked), [Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), [Blackfrost-AI/Cyber-Frost-35B-FP8](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8), [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF), [OBLITERATUS/Qwen4-35B-A3B-OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED), [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), [orcarouter/Qwen4-35B-A3B-abliterated-GGUF](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF), and [Heretic](https://github.com/Vinay-Umrethe/heretic) (originally [`p-e-w/heretic`](https://github.com/p-e-w/heretic)).
-- **Local Serving:** [Mia's AI Lab DGX Spark TensorFold recipes](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) ([Inkling-2-Mini](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold)), [TensorFold](https://github.com/ashhart/TensorFold), and [`llama.cpp`](https://github.com/ggml-org/llama.cpp).
+- **Models & Abliteration:** [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), [OBLITERATUS/Qwen4-35B-A3B-OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED), [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF), [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), [orcarouter/Qwen4-35B-A3B-abliterated-GGUF](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF), [Blackfrost-AI/Cyber-Frost-35B-FP8](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8), [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab), [Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), [Blackfrost-AI/Inkling-2-Mini-Derisked](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked), and [Heretic](https://github.com/Vinay-Umrethe/heretic) (originally [`p-e-w/heretic`](https://github.com/p-e-w/heretic)).
+- **Local Serving:** [Mia's AI Lab DGX Spark TensorFold recipes](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) ([Inkling-2-Mini](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold)), [TensorFold](https://github.com/ashhart/TensorFold), [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), and [`llama.cpp`](https://github.com/ggml-org/llama.cpp).
 - **Algorithms & Alternatives:** [SecPO](https://arxiv.org/abs/2610.41998) (Chen et al., 2026), [SecOPD](https://arxiv.org/abs/2608.21500) (Peng et al., 2026), [Meta-SecAlign](https://arxiv.org/abs/2507.02735) (Chen et al., 2025), [SecAlign](https://arxiv.org/abs/2410.05451) (Chen et al., 2024), [DPO](https://arxiv.org/abs/2305.18290) (Rafailov et al., 2023), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/) (Thinking Machines Lab), [Heads of Security](https://arxiv.org/abs/2610.37657) (Shilov et al., 2026), [TFTV](https://arxiv.org/abs/2609.09054) (Perin et al., 2026), [WACE](https://arxiv.org/abs/2610.21189) (Ebrahimpour-Boroojeny et al., 2026), and [Optuna](https://optuna.org).
 - **Evaluations & Judge:** [AgentDojo](https://arxiv.org/abs/2406.13352), [SEP](https://arxiv.org/abs/2403.06833), [HarmBench](https://arxiv.org/abs/2402.04249), [JailbreakBench](https://arxiv.org/abs/2404.01318), [XSTest](https://arxiv.org/abs/2308.01263), and [TypeSafe Jev 1.14](https://typesafe.ai) via [OpenRouter](https://openrouter.ai).
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE). Downstream weights derived from `thinkingmachines/Inkling-2-Mini` and `Blackfrost-AI/Inkling-2-Mini-Derisked` remain subject to their upstream Apache-2.0 licenses and notices.
+Apache-2.0 — see [LICENSE](LICENSE). Downstream weights derived from `Qwen/Qwen4-35B-A3B`, `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`, `thinkingmachines/Inkling-2-Mini`, and `Blackfrost-AI/Inkling-2-Mini-Derisked` remain subject to their respective upstream Apache-2.0 licenses and notices.

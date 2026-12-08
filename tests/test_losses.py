@@ -662,3 +662,220 @@ def test_row_sharded_frozen_embedding_exact_parity_across_ranks(tmp_path):
     mp.spawn(_row_sharded_embed_worker, args=(2, 29548, str(tmp_path)), nprocs=2, join=True)
     assert (tmp_path / "ok_0").read_text() == "ok"
     assert (tmp_path / "ok_1").read_text() == "ok"
+
+
+def _streaming_qwen4_worker(rank: int, world_size: int, port: int, ckpt_dir: str, out_dir: str) -> None:
+    import os
+    from pathlib import Path
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import AutoModelForMultimodalLM
+
+    from penance.config import ModelSpec, TrainConfig
+    from penance.train.trainer import (
+        _DistributedContext, _RowShardedFrozenEmbedding, _load_model, _try_load_model_fsdp2_streaming,
+    )
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group("gloo", rank=rank, world_size=world_size)
+    try:
+        spec = ModelSpec(
+            base_model_path=ckpt_dir,
+            adapter_type="qwen4_moe",
+            lora_r=2,
+            lora_alpha=4,
+            lora_dropout=0.0,
+        )
+        cfg = TrainConfig(bf16=False, grad_checkpointing=False, seed=31)
+        ctx = _DistributedContext(
+            rank=rank, world_size=world_size, local_rank=rank, local_world_size=world_size, mode="fsdp2",
+        )
+        mesh = init_device_mesh("cpu", (world_size,))
+
+        torch.manual_seed(31)
+        streamed = _try_load_model_fsdp2_streaming(
+            spec, cfg, ctx, torch.device("cpu"), mesh=mesh, min_embed_numel=64,
+        )
+        assert streamed is not None, "Expected streaming FSDP2 loader to handle sharded Qwen4MoE checkpoint"
+
+        ple = streamed.base_model.model.model.language_model.layers[1].ple.ple_embedding
+        assert isinstance(ple.ngram_embedding, _RowShardedFrozenEmbedding)
+        assert not hasattr(ple.ngram_embedding.weight.detach(), "full_tensor")
+
+        # Build identical single-rank reference via transformers.from_pretrained (which concatenates shard_0..3)
+        # Re-seed right before PEFT attachment since Qwen4Moe.from_pretrained touches global RNG during init.
+        from peft import LoraConfig, TaskType, get_peft_model
+        from penance.models import get_model_adapter
+
+        ref_base = AutoModelForMultimodalLM.from_pretrained(ckpt_dir, dtype=torch.float32, device_map={"": "cpu"})
+        ref_base.requires_grad_(False)
+        torch.manual_seed(31)
+        ref = get_peft_model(
+            ref_base,
+            LoraConfig(
+                r=spec.lora_r, lora_alpha=spec.lora_alpha, lora_dropout=spec.lora_dropout,
+                target_modules=get_model_adapter("qwen4_moe").resolve_target_modules(ref_base, spec),
+                bias="none", task_type=TaskType.CAUSAL_LM,
+            ),
+        )
+        ref.eval()
+        streamed.eval()
+
+        # Verify non-persistent rotary buffers and persistent PLE buffers match bit-for-bit
+        ref_lm = ref.base_model.model.model.language_model
+        str_lm = streamed.base_model.model.model.language_model
+        assert ple.ngram_embedding.weight.shape[0] < ref_lm.layers[1].ple.ple_embedding.ngram_embedding.weight.shape[0]
+        assert torch.equal(str_lm.rotary_emb.inv_freq, ref_lm.rotary_emb.inv_freq)
+        assert torch.equal(str_lm.rotary_emb.original_inv_freq, ref_lm.rotary_emb.original_inv_freq)
+        assert torch.equal(
+            str_lm.layers[1].ple.ple_embedding.layer_multipliers,
+            ref_lm.layers[1].ple.ple_embedding.layer_multipliers,
+        )
+        assert torch.equal(
+            str_lm.layers[1].ple.ple_embedding.ngram_heads_vocab_sizes,
+            ref_lm.layers[1].ple.ple_embedding.ngram_heads_vocab_sizes,
+        )
+        assert torch.equal(
+            str_lm.layers[1].ple.ple_embedding.ngram_heads_offsets,
+            ref_lm.layers[1].ple.ple_embedding.ngram_heads_offsets,
+        )
+
+        # Verify exact forward logits + backward LoRA gradient parity (with differing inputs across ranks!)
+        ids_by_rank = [
+            torch.tensor([[1, 5, 9, 13, 17, 21]], dtype=torch.long),
+            torch.tensor([[2, 6, 10, 14, 18, 22]], dtype=torch.long),
+        ]
+        local_ids = ids_by_rank[rank]
+        str_logits = streamed(input_ids=local_ids).logits
+        with torch.no_grad():
+            ref_logits = ref(input_ids=local_ids).logits
+        torch.testing.assert_close(str_logits, ref_logits, atol=1e-4, rtol=1e-4)
+
+        # Backward pass on streamed (FSDP2 averages gradients across ranks) vs mean of ref grads
+        F.cross_entropy(str_logits[:, :-1].reshape(-1, 64), local_ids[:, 1:].reshape(-1)).backward()
+        ref.zero_grad(set_to_none=True)
+        for rank_ids in ids_by_rank:
+            r_logits = ref(input_ids=rank_ids).logits
+            (F.cross_entropy(r_logits[:, :-1].reshape(-1, 64), rank_ids[:, 1:].reshape(-1)) / world_size).backward()
+
+        ref_grads = {n: p.grad.detach().clone() for n, p in ref.named_parameters() if p.requires_grad}
+        str_grads = {
+            n: p.grad.detach().full_tensor().clone() if hasattr(p.grad.detach(), "full_tensor") else p.grad.detach().clone()
+            for n, p in streamed.named_parameters()
+            if p.requires_grad
+        }
+        assert str_grads.keys() == ref_grads.keys() and len(str_grads) > 0
+        for name in ref_grads:
+            torch.testing.assert_close(str_grads[name], ref_grads[name], atol=1e-5, rtol=1e-5)
+
+        # Also verify adapter weights loaded with identical initial values
+        for name, p in streamed.named_parameters():
+            if p.requires_grad:
+                full_w = p.detach().full_tensor() if hasattr(p.detach(), "full_tensor") else p.detach()
+                ref_w = dict(ref.named_parameters())[name].detach()
+                torch.testing.assert_close(full_w, ref_w, atol=1e-6, rtol=0)
+
+        (Path(out_dir) / f"ok_{rank}").write_text("ok", encoding="utf-8")
+    finally:
+        dist.destroy_process_group()
+
+
+def test_fsdp2_streaming_loader_qwen4_sharded_ngram_exact_parity(tmp_path):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "Qwen4MoeConfig"):
+        pytest.skip("Qwen4MoeConfig requires transformers >= 5.26")
+    import torch.multiprocessing as mp
+    from safetensors.torch import save_file
+
+    cfg = transformers.Qwen4MoeConfig(
+        text_config={
+            "vocab_size": 64,
+            "bos_token_id": 0,
+            "eos_token_id": 0,
+            "hidden_size": 32,
+            "moe_intermediate_size": 16,
+            "shared_expert_intermediate_size": 16,
+            "num_hidden_layers": 3,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+            "hc_count": 4,
+            "hc_lowrank": 8,
+            "num_experts": 4,
+            "num_experts_per_tok": 2,
+            "linear_conv_kernel_dim": 4,
+            "linear_key_head_dim": 16,
+            "linear_value_head_dim": 16,
+            "linear_num_key_heads": 2,
+            "linear_num_value_heads": 2,
+            "indexer_n_heads": 2,
+            "indexer_kv_heads": 1,
+            "indexer_head_dim": 16,
+            "indexer_budget": 16,
+            "indexer_compress_ratio": 2,
+            "layer_types": ["linear_attention", "linear_attention", "indexed_attention"],
+            "ple_layer_ids": [2],
+            "ngram_size": 3,
+            "heads_per_ngram": 2,
+            "ngram_vocab_size_base": 16,
+            "make_ngram_vocab_size_divisible_by": 8,
+            "ple_embed_dim": 32,
+            "ple_conv_kernel_size": 4,
+            "split_ngram_parts": 4,
+            "tie_word_embeddings": False,
+            "use_cache": False,
+        },
+        vision_config={
+            "depth": 1,
+            "hidden_size": 16,
+            "intermediate_size": 32,
+            "num_heads": 2,
+            "out_hidden_size": 32,
+        },
+        tie_word_embeddings=False,
+    )
+    torch.manual_seed(99)
+    model = transformers.Qwen4MoeForConditionalGeneration(cfg)
+    ckpt_dir = tmp_path / "qwen4_tiny"
+    ckpt_dir.mkdir()
+    cfg.save_pretrained(ckpt_dir)
+
+    # Save checkpoint with ngram_embedding split into 4 contiguous row shards across 2 safetensors files
+    sd = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
+    ngram_key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight"
+    assert ngram_key in sd
+    ngram_full = sd.pop(ngram_key)
+    shards_4 = torch.chunk(ngram_full, 4, dim=0)
+    shard1_tensors = {
+        f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight": t.contiguous()
+        for i, t in enumerate(shards_4[:2])
+    }
+    shard2_tensors = {
+        f"model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{i + 2}.weight": t.contiguous()
+        for i, t in enumerate(shards_4[2:])
+    }
+    remaining = sorted(sd.keys())
+    mid = len(remaining) // 2
+    for k in remaining[:mid]:
+        shard1_tensors[k] = sd[k]
+    for k in remaining[mid:]:
+        shard2_tensors[k] = sd[k]
+
+    s1_name = "model-00001-of-00002.safetensors"
+    s2_name = "model-00002-of-00002.safetensors"
+    save_file(shard1_tensors, ckpt_dir / s1_name)
+    save_file(shard2_tensors, ckpt_dir / s2_name)
+    weight_map = {k: s1_name for k in shard1_tensors}
+    weight_map.update({k: s2_name for k in shard2_tensors})
+    (ckpt_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": weight_map}, indent=2),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    mp.spawn(_streaming_qwen4_worker, args=(2, 29549, str(ckpt_dir), str(out_dir)), nprocs=2, join=True)
+    assert (out_dir / "ok_0").read_text() == "ok"
+    assert (out_dir / "ok_1").read_text() == "ok"
