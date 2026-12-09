@@ -277,18 +277,35 @@ def test_verifier_detects_tampering(tmp_path, case, tamper):
         offset = json.loads(header[8:])[key]["data_offsets"][0]
         _flip_byte(path, len(header) + offset)
         message = key
-    else:
+    elif tamper == "auxiliary":
         path = out / "tiktoken/nested/special.tiktoken"
-        if tamper == "auxiliary":
-            path.unlink()  # replace just the output copy
-            path.write_bytes(b"replacement")
-            message = "Auxiliary file"
-        else:
-            assert path.samefile(case.base / path.relative_to(out))
-            _flip_byte(path, 2)
-            message = "target.sha256"
+        assert not path.samefile(case.base / path.relative_to(out))
+        base_bytes = (case.base / path.relative_to(out)).read_bytes()
+        path.write_bytes(b"replacement")
+        assert (case.base / path.relative_to(out)).read_bytes() == base_bytes
+        message = "Auxiliary file"
+    else:
+        path = out / "mtp.safetensors"
+        assert path.samefile(case.base / path.relative_to(out))
+        _flip_byte(path, 2)
+        message = "target.sha256"
     with pytest.raises(ValueError, match=message):
         verify_merged_checkpoint(case.base, out, {Q, GATE})
+
+
+def test_mutable_metadata_is_privately_copied_not_hardlinked(tmp_path, case):
+    (case.base / "chat_template.jinja").write_text("original template\n")
+    out = tmp_path / "merged"
+    merge_checkpoint(case.base, case.adapter, out)
+    # Non-safetensors metadata/tokenizer files are private copies so in-place edits
+    # (e.g., replacing chat_template.jinja) cannot mutate the base checkpoint.
+    for rel in ("config.json", "tokenizer.json", "chat_template.jinja"):
+        assert not (out / rel).samefile(case.base / rel)
+    (out / "chat_template.jinja").write_text("official template\n")
+    assert (case.base / "chat_template.jinja").read_text() == "original template\n"
+    # Untouched safetensors shards still hardlink when supported.
+    assert (out / SHARDS[2]).samefile(case.base / SHARDS[2])
+    assert (out / "mtp.safetensors").samefile(case.base / "mtp.safetensors")
 
 
 @pytest.mark.parametrize(("option", "value"), [

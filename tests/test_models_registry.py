@@ -33,7 +33,7 @@ PROJECTIONS = {
     ("gpt2", GenericHFAdapter),
     ("inkling2_loop", Inkling2LoopAdapter),
     ("qwen4_moe", Qwen4MoeAdapter),
-    ("qwen4_moe_text", Qwen4MoeAdapter),
+    ("qwen4_moe_text", GenericHFAdapter),
 ])
 def test_detect_adapter(tmp_path, model_type, expected):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": model_type}))

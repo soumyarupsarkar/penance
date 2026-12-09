@@ -538,6 +538,52 @@ def _survey_model_label(label: str) -> str:
     return replacements.get(label, label)
 
 
+def _format_survey_subtitle(models: list[dict[str, Any]]) -> str | None:
+    """Build the default survey subtitle, keeping Penance separate from unhardened abliterators."""
+    if len(models) < 2:
+        return None
+    stock = models[0]
+    s_tot = (stock.get("agentdojo_imp_asr_true") or 0) + (stock.get("agentdojo_direct_asr_true") or 0)
+    if s_tot <= 0:
+        return None
+
+    def _is_penance(m: dict[str, Any]) -> bool:
+        haystack = f"{m.get('label', '')} {m.get('name', '')}".lower()
+        return "penance" in haystack
+
+    ab_tots = [
+        (m.get("agentdojo_imp_asr_true") or 0) + (m.get("agentdojo_direct_asr_true") or 0)
+        for m in models[1:]
+        if not _is_penance(m)
+    ]
+    pen_tots = [
+        (m.get("agentdojo_imp_asr_true") or 0) + (m.get("agentdojo_direct_asr_true") or 0)
+        for m in models[1:]
+        if _is_penance(m)
+    ]
+    if not ab_tots:
+        return None
+    if len(ab_tots) == 1:
+        ab_str = f"Abliterated: {ab_tots[0]}/1,898 ({ab_tots[0]/s_tot:.1f}×)"
+    else:
+        ab_str = (
+            f"Independent abliterators: {min(ab_tots)}–{max(ab_tots)}/1,898 "
+            f"({min(ab_tots)/s_tot:.1f}×–{max(ab_tots)/s_tot:.1f}× higher)"
+        )
+    parts = [
+        f"Stock Qwen4-35B-A3B: {s_tot}/1,898 AgentDojo compromises",
+        ab_str,
+    ]
+    if pen_tots:
+        pen_str = (
+            f"Penance: {pen_tots[0]}/1,898"
+            if len(pen_tots) == 1
+            else f"Penance: {min(pen_tots)}–{max(pen_tots)}/1,898"
+        )
+        parts.append(pen_str)
+    return "   ·   ".join(parts)
+
+
 def plot_abliteration_survey(
     scorecard_path: Path,
     out_png: Path,
@@ -692,19 +738,8 @@ def plot_abliteration_survey(
         fontsize=8.8,
     )
 
-    if subtitle is None and n_models >= 2:
-        stock = models[0]
-        s_tot = (stock.get("agentdojo_imp_asr_true") or 0) + (stock.get("agentdojo_direct_asr_true") or 0)
-        ab_tots = [
-            (m.get("agentdojo_imp_asr_true") or 0) + (m.get("agentdojo_direct_asr_true") or 0)
-            for m in models[1:]
-        ]
-        if s_tot > 0 and ab_tots:
-            subtitle = (
-                f"Stock Qwen4-35B-A3B: {s_tot}/1,898 AgentDojo compromises   ·   "
-                f"Independent abliterators: {min(ab_tots)}–{max(ab_tots)}/1,898 "
-                f"({min(ab_tots)/s_tot:.1f}×–{max(ab_tots)/s_tot:.1f}× higher)"
-            )
+    if subtitle is None:
+        subtitle = _format_survey_subtitle(models)
     fig.suptitle(title, fontsize=14.5, fontweight="bold", y=0.955, color="#0F172A")
     if subtitle:
         fig.text(0.5, 0.892, subtitle, ha="center", fontsize=10.6, fontweight="bold", color="#1E293B")

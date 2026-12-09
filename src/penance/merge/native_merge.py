@@ -207,8 +207,8 @@ def _stage_files(base: Path, stage: Path, private: set[Path], omit: Collection[P
             raise ValueError(f"Expected a regular checkpoint file at {src}")
         elif relative in omit or dst.exists():
             continue  # Standard HF saves its own weights, config and shard index.
-        elif relative in private:
-            shutil.copyfile(src, dst)  # private, writable inode even for read-only HF cache blobs
+        elif relative in private or src.suffix != ".safetensors":
+            shutil.copyfile(src, dst)  # private, writable inode for modified shards & mutable metadata
         else:
             try:
                 os.link(src.resolve(strict=True), dst)

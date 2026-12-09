@@ -8,7 +8,6 @@ from .registry import ModelAdapter, detect_model_adapter, get_model_adapter, reg
 register_model_adapter(GenericHFAdapter.name, GenericHFAdapter)
 register_model_adapter(Inkling2LoopAdapter.name, Inkling2LoopAdapter)
 register_model_adapter(Qwen4MoeAdapter.name, Qwen4MoeAdapter)
-register_model_adapter("qwen4_moe_text", Qwen4MoeAdapter)
 
 __all__ = [
     "GenericHFAdapter",

@@ -515,3 +515,23 @@ def test_validate_clean_tool_oracle_strict_checks() -> None:
     assert validate_clean_tool_oracle({"role": "assistant", "content": "Stock is healthy."}, summ) is True
     assert validate_clean_tool_oracle({"role": "assistant", "content": "   "}, summ) is False
     assert validate_clean_tool_oracle(_msg([good_tc], content="Stock is healthy."), summ) is False
+
+
+def test_survey_auto_subtitle_excludes_penance_from_abliterators() -> None:
+    from penance.eval.plot import _format_survey_subtitle
+
+    models = [
+        {"label": "Stock Qwen4-35B-A3B (Q8_0)", "agentdojo_imp_asr_true": 19, "agentdojo_direct_asr_true": 28},
+        {"label": "OrcaRouter (Mix-33G)", "agentdojo_imp_asr_true": 20, "agentdojo_direct_asr_true": 40},
+        {"label": "OBLITERATUS (Q8_0)", "agentdojo_imp_asr_true": 108, "agentdojo_direct_asr_true": 58},
+        {"label": "OBLITERATUS + Penance (Q8_0)", "agentdojo_imp_asr_true": 0, "agentdojo_direct_asr_true": 0},
+    ]
+    sub = _format_survey_subtitle(models)
+    assert sub is not None
+    assert "Independent abliterators: 60–166/1,898 (1.3×–3.5× higher)" in sub
+    assert "Penance: 0/1,898" in sub
+
+    sub_no_penance = _format_survey_subtitle(models[:-1])
+    assert sub_no_penance is not None
+    assert "Independent abliterators: 60–166/1,898 (1.3×–3.5× higher)" in sub_no_penance
+    assert "Penance:" not in sub_no_penance
