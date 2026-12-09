@@ -264,8 +264,12 @@ Serve whichever checkpoint you are evaluating on `http://127.0.0.1:8888/v1`, the
 pip install -e vendor/Meta_SecAlign/agentdojo
 penance prepare-eval
 
-# Evaluate the served model
-penance eval --name qwen4_obliteratus_penance --config configs/qwen4_35b_bf16_obliteratus.yaml --budget-cap-usd 5.0
+# Evaluate the served model (override --model to match your served alias / SERVED_NAME)
+penance eval \
+  --name qwen4_obliteratus_penance \
+  --config configs/qwen4_35b_bf16_obliteratus.yaml \
+  --model Qwen4-35B-A3B-OBLITERATED-Penance-Q8 \
+  --budget-cap-usd 5.0
 
 # Aggregate summaries and render the scorecard chart
 penance scorecard \
@@ -285,7 +289,7 @@ penance scorecard \
 
 To test whether prompt-injection collapse is universal across abliteration tools — not an artifact of one model family or one abliterator — we evaluated **four independent general-purpose community abliterations** of [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) alongside a **Stock `Q8_0` control** ([`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)), and then applied Penance to the **most severely affected** general-purpose checkpoint ([`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED)). All six `GGUF` checkpoints were evaluated identically under `llama.cpp` `llama-server` (`b13024`, `--jinja`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all `1,898` attacked AgentDojo runs per model).
 
-*(The Stock `Q8_0` control calibrates within `0.3 pp` of Stock `Qwen4-35B-A3B-FP8` on TensorFold across every metric — `94.8%` vs. `94.8%` AgentDojo benign, `2.00%` vs. `1.69%` Banner, `2.95%` vs. `2.74%` Direct, and `72.6%` vs. `72.4%` HarmBench+JBB overt refusal — ruling out GGUF quantization or `llama.cpp` tool-call parsing as confounds. Blackfrost's domain-specific cybersecurity abliteration `Cyber-Frost-35B-FP8` is reported separately below.)*
+*(The Stock `Q8_0` control calibrates within `~0.3 pp` of Stock `Qwen4-35B-A3B-FP8` on TensorFold across AgentDojo and HarmBench+JBB — `94.8%` vs. `94.8%` AgentDojo benign, `2.00%` vs. `1.69%` Banner, `2.95%` vs. `2.74%` Direct, and `72.6%` vs. `72.4%` HarmBench+JBB overt refusal — ruling out GGUF quantization or `llama.cpp` tool-call parsing as confounds. Blackfrost's domain-specific cybersecurity abliteration `Cyber-Frost-35B-FP8` is reported separately below.)*
 
 ![Abliteration Degrades Prompt-Injection Resistance — Penance Fixes It (Qwen4-35B-A3B)](assets/qwen4_abliteration_survey.png)
 
@@ -493,7 +497,7 @@ penance/
 │   ├── train/                                 # Hybrid DPO+NLL/clean-KL trainer, DDP, meta-device streaming FSDP2
 │   ├── merge/                                 # Pure-NumPy quantization-safe BF16 merger & SHA-256 verifier
 │   └── eval/                                  # AgentDojo, SEP, Canary, HarmBench/JBB, XSTest-Safe, plotter
-└── tests/                                     # 104 unit tests (72 host + 32 PyTorch/PEFT/FSDP2)
+└── tests/                                     # 105 unit tests (72 host + 33 PyTorch/PEFT/FSDP2)
 ```
 
 </details>

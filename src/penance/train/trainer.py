@@ -1039,7 +1039,9 @@ def _lockstep_micro_batches(
             rng.shuffle(items)
             rem = len(items) % world_size
             if rem:
-                items.extend(items[: world_size - rem])
+                need = world_size - rem
+                orig_len = len(items)
+                items.extend(items[i % orig_len] for i in range(need))
             for idx in range(0, len(items), world_size):
                 groups.append(items[idx : idx + world_size])
         rng.shuffle(groups)

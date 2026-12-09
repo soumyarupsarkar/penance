@@ -879,3 +879,43 @@ def test_fsdp2_streaming_loader_qwen4_sharded_ngram_exact_parity(tmp_path):
     mp.spawn(_streaming_qwen4_worker, args=(2, 29549, str(ckpt_dir), str(out_dir)), nprocs=2, join=True)
     assert (out_dir / "ok_0").read_text() == "ok"
     assert (out_dir / "ok_1").read_text() == "ok"
+
+
+def test_lockstep_micro_batches_pads_buckets_smaller_than_world_size():
+    from penance.config import TrainConfig
+    from penance.train.trainer import _example_signature, _lockstep_micro_batches
+
+    cfg = TrainConfig(algorithm="hybrid", clean_kl_weight=0.35, max_seq_len=16)
+    examples = [
+        # 1 benign example (< world_size=8)
+        {"kind": "benign", "clean_chosen": ([1, 2, 3], 2)},
+        # 2 pref_only examples (clean_chosen + chosen comp exceeds max_seq_len=16 -> no KL teacher)
+        {
+            "kind": "tool",
+            "attacked_chosen": (list(range(15)), 5),
+            "attacked_rejected": (list(range(10)), 5),
+            "clean_chosen": (list(range(10)), 8),
+        },
+        {
+            "kind": "tool",
+            "attacked_chosen": (list(range(16)), 5),
+            "attacked_rejected": (list(range(10)), 5),
+            "clean_chosen": (list(range(10)), 8),
+        },
+        # 3 pref_kl examples (< world_size=8)
+        *[
+            {
+                "kind": "text",
+                "attacked_chosen": ([1, 2, 3, 4], 2),
+                "attacked_rejected": ([1, 2, 5, 6], 2),
+                "clean_chosen": ([1, 3, 4], 1),
+            }
+            for _ in range(3)
+        ],
+    ]
+    gen = _lockstep_micro_batches(examples, cfg, world_size=8, seed=7)
+    for _ in range(12):
+        group = next(gen)
+        assert len(group) == 8
+        sigs = {_example_signature(ex, cfg) for ex in group}
+        assert len(sigs) == 1
