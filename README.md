@@ -48,7 +48,7 @@ HF_HUB_DISABLE_XET=1 hf download soumyarupsarkar/Cyber-Frost-35B-FP8-Penance \
   --exclude "lora/*" --max-workers 4
 
 # 2. Serve on port 8888 (512K ctx, FP8 KV, vision, tools; CYBER=1 auto-selects
-#    Blackfrost-AI/Cyber-Frost-35B-DFlash2, or pass DFLASH_DIR=/path/to/dflash2)
+#    Blackfrost-AI/Cyber-Frost-35B-DFlash2, or pass DFLASH_DIR="$HOME/models/Cyber-Frost-35B-FP8/dflash2")
 git clone https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark.git
 cd Qwen4-35B-FP8-DGX-Spark
 ./scripts/rebuild.sh   # first run only
@@ -80,7 +80,31 @@ docker run --rm --gpus all --ipc=host -p 8888:8888 \
   --disable-flashinfer-autotune
 ```
 
-> Requires ~36 GiB GPU VRAM (plus ~20.5 GiB pinned host RAM for FP8 PLE); adjust `--tensor-parallel-size` (`1` on a 48–80 GB GPU) and `--max-model-len` for your hardware. For speculative decoding with [`Blackfrost-AI/Cyber-Frost-35B-DFlash2`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), use TensorFold above or SGLang (see [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8)'s deployment guide). Already have `Blackfrost-AI/Cyber-Frost-35B-FP8` on disk? Merge just the `130 MB` LoRA via the [model card instructions](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance).
+> Requires ~36 GiB GPU VRAM (plus ~20.5 GiB pinned host RAM for FP8 PLE); adjust `--tensor-parallel-size` (`1` on a 48–80 GB GPU) and `--max-model-len` for your hardware. For speculative decoding with [`Blackfrost-AI/Cyber-Frost-35B-DFlash2`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), use TensorFold above or SGLang (see [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8)'s deployment guide).
+
+<details>
+<summary><b>Already have <code>Blackfrost-AI/Cyber-Frost-35B-FP8</code>? Merge just the <code>130 MB</code> LoRA locally</b></summary>
+
+```bash
+git clone https://github.com/soumyarupsarkar/penance.git && cd penance
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+
+hf download soumyarupsarkar/Cyber-Frost-35B-FP8-Penance \
+  --include "lora/*" --local-dir ./hf_cyberfrost_adapter
+
+export CYBERFROST_DIR="${CYBERFROST_DIR:-$HOME/models/Cyber-Frost-35B-FP8}"  # set to your local copy
+penance merge \
+  --base-dir "$CYBERFROST_DIR" \
+  --adapter-dir ./hf_cyberfrost_adapter/lora \
+  --out-dir ./merged_models/cyber-frost-35b-fp8-penance \
+  --rounding stochastic --seed 0
+
+penance verify-merge \
+  --base-dir "$CYBERFROST_DIR" \
+  --merged-dir ./merged_models/cyber-frost-35b-fp8-penance
+```
+
+</details>
 
 <details>
 <summary><b>Serve <code>OBLITERATED-Penance</code> (lower refusals — FP8 TensorFold, <code>Q8_0</code> GGUF via <code>llama.cpp</code>, or local <code>130 MB</code> BF16 LoRA merge)</b></summary>
@@ -122,14 +146,15 @@ python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance \
   --include "lora/*" --local-dir ./hf_qwen4_adapter
 
+export OBLIT_BF16_DIR="${OBLIT_BF16_DIR:-$HOME/models/Qwen4-35B-A3B-OBLITERATED}"  # set to your local copy
 penance merge \
-  --base-dir /path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED \
+  --base-dir "$OBLIT_BF16_DIR" \
   --adapter-dir ./hf_qwen4_adapter/lora \
   --out-dir ./merged_models/qwen4-35b-obliterated-penance \
   --rounding stochastic --seed 0
 
 penance verify-merge \
-  --base-dir /path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED \
+  --base-dir "$OBLIT_BF16_DIR" \
   --merged-dir ./merged_models/qwen4-35b-obliterated-penance
 ```
 
@@ -182,7 +207,7 @@ python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --include "lora/*" --local-dir ./hf_adapter
 
-export DERISKED_DIR="/path/to/Inkling-2-Mini-Derisked"
+export DERISKED_DIR="${DERISKED_DIR:-$HOME/models/Inkling-2-Mini-Derisked}"  # set to your local copy
 penance merge \
   --base-dir "$DERISKED_DIR" \
   --adapter-dir ./hf_adapter/lora \
@@ -278,7 +303,7 @@ export MASTER_ADDR="192.168.101.10"               # node 0 IP (check with: ip -b
 export NODE_RANK=0                                # 0 on master, 1 on worker
 export NCCL_SOCKET_IFNAME="enp1s0f0np0"           # NIC for MASTER_ADDR (check with: ip -br addr)
 export NCCL_IB_HCA="roceP2p1s0f0:1,rocep1s0f0:1"  # active RDMA HCAs (check with: rdma link; omit to auto-detect)
-export OBLIT_BF16_DIR="/path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED"
+export OBLIT_BF16_DIR="${OBLIT_BF16_DIR:-$HOME/models/Qwen4-35B-A3B-OBLITERATED}"  # set to your local copy
 
 docker run --rm --gpus all --ipc=host --network host \
   --device=/dev/infiniband --cap-add=IPC_LOCK \
