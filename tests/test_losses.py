@@ -919,3 +919,74 @@ def test_lockstep_micro_batches_pads_buckets_smaller_than_world_size():
         assert len(group) == 8
         sigs = {_example_signature(ex, cfg) for ex in group}
         assert len(sigs) == 1
+
+
+def test_device_resolution_and_non_cuda_setup(monkeypatch):
+    from types import SimpleNamespace
+    from penance.train import losses as losses_mod
+    from penance.train import trainer as trainer_mod
+
+    # Auto priority: cuda -> xpu -> mps -> cpu
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(trainer_mod, "_xpu_available", lambda: True)
+    monkeypatch.setattr(trainer_mod, "_mps_available", lambda: True)
+    assert trainer_mod._resolve_device_type("auto") == "cuda"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert trainer_mod._resolve_device_type("auto") == "xpu"
+
+    monkeypatch.setattr(trainer_mod, "_xpu_available", lambda: False)
+    assert trainer_mod._resolve_device_type("auto") == "mps"
+
+    monkeypatch.setattr(trainer_mod, "_mps_available", lambda: False)
+    assert trainer_mod._resolve_device_type("auto") == "cpu"
+
+    with pytest.raises(ValueError, match="device must be"):
+        trainer_mod._resolve_device_type("tpu")
+
+    # Single-rank MPS succeeds when available and rejects unavailable / multi-rank
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    monkeypatch.delenv("RANK", raising=False)
+    monkeypatch.delenv("LOCAL_RANK", raising=False)
+    with pytest.raises(ValueError, match="MPS device requested"):
+        trainer_mod._setup_distributed("auto", "mps")
+
+    monkeypatch.setattr(trainer_mod, "_mps_available", lambda: True)
+    ctx, target = trainer_mod._setup_distributed("auto", "mps")
+    assert ctx.world_size == 1 and ctx.mode == "none" and target == torch.device("mps")
+
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with pytest.raises(ValueError, match="not supported on 'mps'"):
+        trainer_mod._setup_distributed("auto", "mps")
+
+    # Multi-rank XPU routes to xccl and sets local device
+    xpu_calls: list[object] = []
+    pg_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(trainer_mod, "_xpu_available", lambda: True)
+    monkeypatch.setattr(torch, "xpu", SimpleNamespace(is_available=lambda: True, set_device=xpu_calls.append), raising=False)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: False)
+    monkeypatch.setattr(
+        torch.distributed,
+        "init_process_group",
+        lambda **kwargs: pg_calls.append(kwargs),
+    )
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("LOCAL_RANK", "1")
+    ctx_xpu, target_xpu = trainer_mod._setup_distributed("auto", "xpu")
+    assert ctx_xpu.world_size == 2 and ctx_xpu.mode == "ddp" and ctx_xpu.owns_pg is True
+    assert target_xpu == torch.device("xpu", 1)
+    assert xpu_calls == [1]
+    assert pg_calls == [{"backend": "xccl", "rank": 1, "world_size": 2}]
+
+    # _fork_rng keeps devices=[] on CPU and forwards device_type on accelerators
+    fork_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(torch.random, "fork_rng", lambda **kwargs: fork_calls.append(kwargs))
+    losses_mod._fork_rng(torch.device("cpu"))
+    losses_mod._fork_rng(torch.device("mps"))
+    losses_mod._fork_rng(torch.device("xpu", 0))
+    assert fork_calls == [
+        {"devices": []},
+        {"devices": [torch.device("mps")], "device_type": "mps"},
+        {"devices": [torch.device("xpu", 0)], "device_type": "xpu"},
+    ]

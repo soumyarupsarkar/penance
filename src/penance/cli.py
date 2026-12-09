@@ -102,7 +102,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     train.add_argument("--rollouts", "--data", type=Path, required=True, help="Harvested JSONL file")
     train.add_argument("--out-dir", type=Path, required=True)
     train.add_argument("--base-model", help="Override model.base_model_path from the recipe")
-    train.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    train.add_argument("--device", choices=("auto", "cuda", "mps", "xpu", "cpu"), default="auto")
     train.add_argument(
         "--distributed",
         choices=("auto", "none", "ddp", "fsdp2"),

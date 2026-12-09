@@ -44,13 +44,34 @@ class _DistributedContext:
         return self.rank == 0
 
 
+def _xpu_available() -> bool:
+    xpu = getattr(torch, "xpu", None)
+    return bool(xpu is not None and xpu.is_available())
+
+
+def _mps_available() -> bool:
+    mps = getattr(torch.backends, "mps", None)
+    return bool(mps is not None and mps.is_available())
+
+
+def _resolve_device_type(device: str) -> str:
+    if device == "auto":
+        if torch.cuda.is_available():
+            return "cuda"
+        if _xpu_available():
+            return "xpu"
+        if _mps_available():
+            return "mps"
+        return "cpu"
+    if device not in ("cpu", "cuda", "mps", "xpu"):
+        raise ValueError("device must be 'auto', 'cuda', 'mps', 'xpu' or 'cpu'")
+    return device
+
+
 def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedContext, torch.device]:
     if distributed not in ("auto", "none", "ddp", "fsdp2"):
         raise ValueError(f"Unknown distributed mode {distributed!r}; expected auto, none, ddp, or fsdp2")
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    if device not in ("cpu", "cuda"):
-        raise ValueError("device must be 'auto', 'cuda' or 'cpu'")
+    device = _resolve_device_type(device)
 
     if dist.is_available() and dist.is_initialized():
         world_size = dist.get_world_size()
@@ -71,20 +92,42 @@ def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedConte
                 f"distributed={distributed!r} requires WORLD_SIZE > 1 (launch via torchrun)"
             )
         mode: DistributedMode = distributed if distributed in ("ddp", "fsdp2") else "none"
-        target = torch.device("cuda", local_rank) if device == "cuda" else torch.device("cpu")
-        if target.type == "cuda":
+        if device == "cuda":
+            target = torch.device("cuda", local_rank)
             torch.cuda.set_device(target)
+        elif device == "xpu":
+            if not _xpu_available():
+                raise ValueError("XPU device requested but torch.xpu is not available")
+            target = torch.device("xpu", local_rank)
+            torch.xpu.set_device(target)
+        elif device == "mps":
+            if not _mps_available():
+                raise ValueError("MPS device requested but torch.backends.mps is not available")
+            target = torch.device("mps")
+        else:
+            target = torch.device("cpu")
         return _DistributedContext(
             rank=rank, world_size=1, local_rank=local_rank, local_world_size=1, mode=mode, owns_pg=False,
         ), target
 
     if distributed == "none":
         raise ValueError("distributed='none' cannot be used when WORLD_SIZE > 1")
+    if device == "mps":
+        raise ValueError(
+            "Multi-rank distributed training is not supported on 'mps'; "
+            "run single-process or use 'cuda', 'xpu', or 'cpu'"
+        )
     mode = "ddp" if distributed == "auto" else distributed  # type: ignore[assignment]
     if device == "cuda":
         torch.cuda.set_device(local_rank)
         target = torch.device("cuda", local_rank)
         backend = "nccl"
+    elif device == "xpu":
+        if not _xpu_available():
+            raise ValueError("XPU device requested but torch.xpu is not available")
+        torch.xpu.set_device(local_rank)
+        target = torch.device("xpu", local_rank)
+        backend = "xccl"
     else:
         target = torch.device("cpu")
         backend = "gloo"

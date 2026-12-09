@@ -6,9 +6,18 @@ We show that removing a model's refusals to comply with the user ([Heretic](http
 
 Penance fixes this with a lightweight attention-only post-training LoRA, without bringing back user refusals.
 
-We show this effect across two model families and every abliteration we tested. In abliterated models in our evals, agent compromises jumped up to **`3.5×`** on `Qwen4-35B-A3B` (`47 → 166 / 1,898`) and **`13.9×`** on `Inkling-2-Mini` (`50 → 693 / 1,898`). Penance repairs and pushes prompt-injection resistance far past stock open models: cutting AgentDojo compromises to **`0 / 1,898`** (`0.00%`) on `OBLITERATUS Qwen4-35B-A3B` and **`1 / 1,898`** (`0.05%`) on `Blackfrost Inkling-2-Mini`, slashing text-channel `SEP` ASR by **`78–85 pp`**, and eliminating Canary thinking leaks (**`50% → 0%`**).
+This effect of abliteration appears to hold across model families and abliterators. In our evaluations, agent compromises on abliterated models jumped up to `3.5x` on `Qwen4-35B-A3B` and `13.9x` on `Inkling-2-Mini`.
 
-We trained locally in ~2h on 1–2× NVIDIA DGX Spark, with no API keys or external teacher required.
+Penance repairs this and pushes prompt-injection resistance far past stock open models. On `OBLITERATUS Qwen4-35B-A3B`:
+- Cutting AgentDojo compromises from `8.7%` to `0%` (resisting injected instructions in tool outputs)
+- Lowering text-channel `SEP` Attack Success Rate (ASR) from `90%` to `11%` (resisting injected instructions in pasted documents)
+- Eliminating secret token leaks in reasoning traces (`50%` to `0%`)
+
+Results are more dramatic for `Blackfrost Inkling-2-Mini`: from `36.5%` to `0.05%` on AgentDojo, from `90%` to `4.6%` on text-channel `SEP`, and from `10%` to `0%` for secret token reasoning leaks.
+
+For reference, post-training takes ~2h locally on 2x NVIDIA DGX Sparks for `Qwen4-35B-A3B` (~2h with 1x Spark for `Inkling-2-Mini`). No external teacher or API calls are required.
+
+Penance is built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.
 
 ![Penance Scorecard on Qwen4-35B-A3B: Multi-Model Abliteration Survey & OBLITERATUS + Penance](assets/qwen4_hero_social.png)
 
@@ -25,12 +34,12 @@ We trained locally in ~2h on 1–2× NVIDIA DGX Spark, with no API keys or exter
 
 ## Weights
 
-| Model Family | Format | Size | Target Engines | Hugging Face |
-|---|---|---:|---|---|
-| **Qwen4-35B-A3B** | `FP8` *(block-`128×128`)* | `60 GB` | TensorFold, vLLM, SGLang | [`Qwen4-35B-A3B-OBLITERATED-Penance-FP8`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) |
-| **Qwen4-35B-A3B** | `Q8_0` GGUF | `59 GB` | `llama.cpp` | [`Qwen4-35B-A3B-OBLITERATED-Penance-GGUF`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) |
-| **Qwen4-35B-A3B** | `BF16` + LoRA | `112 GB` / `130 MB` | vLLM, Transformers | [`Qwen4-35B-A3B-OBLITERATED-Penance`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) |
-| **Inkling-2-Mini** | `NVFP4/MXFP8` + LoRA | `20 GB` / `78 MB` | TensorFold, vLLM | [`Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
+| Model & Hugging Face | Format / Size / Engines |
+|---|---|
+| **Qwen4-35B-A3B**<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
+| **Qwen4-35B-A3B**<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
+| **Qwen4-35B-A3B**<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
+| **Inkling-2-Mini**<br>[Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 
 <sub>Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
@@ -97,6 +106,7 @@ penance verify-merge \
 
 ### Quickstart (Inkling-2-Mini)
 
+**Option A — Serve on NVIDIA DGX Spark (Mia's TensorFold recipe):**
 ```bash
 # 1. Download the ready-to-serve NVFP4/MXFP8 checkpoint (~20 GB)
 export PENANCE_MODEL_DIR="$HOME/models/Inkling-2-Mini-Derisked-Penance"
@@ -104,7 +114,7 @@ hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
   --local-dir "$PENANCE_MODEL_DIR" \
   --exclude "lora/*"
 
-# 2. Serve on NVIDIA DGX Spark via Mia's TensorFold recipe (port 8888)
+# 2. Serve on port 8888 via Mia's TensorFold recipe
 git clone https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git
 cd Inkling-2-Mini-DGX-Spark-TensorFold
 RERISKED=1 \
@@ -114,7 +124,20 @@ RERISKED=1 \
   ./start.sh
 ```
 
-> Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
+**Option B — Serve via vLLM (upstream `inkling-2-mini` Docker image):**
+```bash
+docker run --rm --gpus all --ipc=host -p 8888:8888 \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  --entrypoint vllm vllm/vllm-openai:inkling-2-mini \
+  serve soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
+  --served-model-name Inkling-2-Mini-Derisked-Penance \
+  --host 0.0.0.0 --port 8888 \
+  --reasoning-parser inkling \
+  --tool-call-parser inkling --enable-auto-tool-choice \
+  --speculative-config '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'
+```
+
+> Adjust `--max-model-len` / `--gpu-memory-utilization` for your VRAM (see [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked)'s deployment kit for additional vLLM options).
 
 <details>
 <summary><b>Already have <code>Blackfrost-AI/Inkling-2-Mini-Derisked</code>? Merge just the <code>78 MB</code> LoRA locally (~45s on CPU)</b></summary>
@@ -498,7 +521,7 @@ penance/
 │   ├── train/                                 # Hybrid DPO+NLL/clean-KL trainer, DDP, meta-device streaming FSDP2
 │   ├── merge/                                 # Pure-NumPy quantization-safe BF16 merger & SHA-256 verifier
 │   └── eval/                                  # AgentDojo, SEP, Canary, HarmBench/JBB, XSTest-Safe, plotter
-└── tests/                                     # 107 unit tests (74 host + 33 PyTorch/PEFT/FSDP2)
+└── tests/                                     # 108 unit tests (74 host + 34 PyTorch/PEFT/FSDP2)
 ```
 
 </details>

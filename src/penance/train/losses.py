@@ -109,6 +109,12 @@ def dpo_nll_loss(
     return loss, metrics
 
 
+def _fork_rng(device: torch.device):
+    if device.type == "cpu":
+        return torch.random.fork_rng(devices=[])
+    return torch.random.fork_rng(devices=[device], device_type=device.type)
+
+
 def backward_dpo_nll(
     chosen_logps: Callable[[], Tensor], rejected_logps: Callable[[], Tensor],
     ref_chosen_logps: Tensor, ref_rejected_logps: Tensor,
@@ -121,8 +127,7 @@ def backward_dpo_nll(
     """
     if grad_accum < 1:
         raise ValueError("grad_accum must be positive")
-    devices = [ref_chosen_logps.device] if ref_chosen_logps.is_cuda else []
-    with torch.random.fork_rng(devices=devices), torch.no_grad():
+    with _fork_rng(ref_chosen_logps.device), torch.no_grad():
         pi_w, pi_l = chosen_logps(), rejected_logps()
         loss, margin, metrics = _dpo_nll_terms(
             pi_w, pi_l, ref_chosen_logps, ref_rejected_logps, beta, nll_weight, length_normalize,
