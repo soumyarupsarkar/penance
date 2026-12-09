@@ -49,6 +49,11 @@ def _xpu_available() -> bool:
     return bool(xpu is not None and xpu.is_available())
 
 
+def _xccl_available() -> bool:
+    fn = getattr(dist, "is_xccl_available", None)
+    return bool(callable(fn) and fn())
+
+
 def _mps_available() -> bool:
     mps = getattr(torch.backends, "mps", None)
     return bool(mps is not None and mps.is_available())
@@ -125,6 +130,12 @@ def _setup_distributed(distributed: str, device: str) -> tuple[_DistributedConte
     elif device == "xpu":
         if not _xpu_available():
             raise ValueError("XPU device requested but torch.xpu is not available")
+        if not dist.is_initialized() and not _xccl_available():
+            raise ValueError(
+                "Multi-rank distributed training on 'xpu' requires an XCCL-enabled PyTorch build "
+                "(typically PyTorch 2.8+ with torch.distributed.is_xccl_available() == True); "
+                "run single-process or upgrade PyTorch"
+            )
         torch.xpu.set_device(local_rank)
         target = torch.device("xpu", local_rank)
         backend = "xccl"

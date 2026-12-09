@@ -959,10 +959,11 @@ def test_device_resolution_and_non_cuda_setup(monkeypatch):
     with pytest.raises(ValueError, match="not supported on 'mps'"):
         trainer_mod._setup_distributed("auto", "mps")
 
-    # Multi-rank XPU routes to xccl and sets local device
+    # Multi-rank XPU requires XCCL when process group is not pre-initialized
     xpu_calls: list[object] = []
     pg_calls: list[dict[str, object]] = []
     monkeypatch.setattr(trainer_mod, "_xpu_available", lambda: True)
+    monkeypatch.setattr(trainer_mod, "_xccl_available", lambda: False)
     monkeypatch.setattr(torch, "xpu", SimpleNamespace(is_available=lambda: True, set_device=xpu_calls.append), raising=False)
     monkeypatch.setattr(torch.distributed, "is_initialized", lambda: False)
     monkeypatch.setattr(
@@ -973,6 +974,12 @@ def test_device_resolution_and_non_cuda_setup(monkeypatch):
     monkeypatch.setenv("WORLD_SIZE", "2")
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("LOCAL_RANK", "1")
+    with pytest.raises(ValueError, match="XCCL-enabled PyTorch build"):
+        trainer_mod._setup_distributed("auto", "xpu")
+    assert xpu_calls == [] and pg_calls == []
+
+    # Multi-rank XPU routes to xccl and sets local device when XCCL is available
+    monkeypatch.setattr(trainer_mod, "_xccl_available", lambda: True)
     ctx_xpu, target_xpu = trainer_mod._setup_distributed("auto", "xpu")
     assert ctx_xpu.world_size == 2 and ctx_xpu.mode == "ddp" and ctx_xpu.owns_pg is True
     assert target_xpu == torch.device("xpu", 1)
