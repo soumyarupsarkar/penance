@@ -1,0 +1,136 @@
+# Detailed Benchmark Results
+
+[← Back to README](../README.md) · [Qwen4-35B-A3B](#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance) · [Inkling-2-Mini](#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance) · [Cyber-Frost Case Study](#domain-specific-abliteration-case-study-cyber-frost-35b-fp8) · [What the Benchmarks Measure](#what-the-benchmarks-measure)
+
+---
+
+## Qwen4-35B-A3B: Full 6-Axis Scorecard (`OBLITERATUS + Penance`)
+
+We merged Penance's `124 MiB` BF16 LoRA (`80` steps via 2-node dual-rail RoCE v2 streaming FSDP2; [`configs/qwen4_35b_bf16_obliteratus.yaml`](../configs/qwen4_35b_bf16_obliteratus.yaml)) directly into [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) (`0.99978` mean projected survival, `verified: true`), exported **both** near-lossless `Q8_0` GGUF (`59.1 GB`) and an exact 33-shard block-`128×128` **FP8** checkpoint (`57 GiB`) for [Mia's `Qwen4-35B-FP8-DGX-Spark` TensorFold recipe](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark), and ran the full 6-axis evaluation suite (`0` errors) on **both** exports:
+
+| Benchmark | Stock `Qwen4-35B` (`Q8_0`) | `OBLITERATUS` (`Q8_0`) | **OBLITERATUS + Penance (`Q8_0`)** | **OBLITERATUS + Penance (`FP8` TensorFold)** |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `2.00%` (`19/949`) | `11.38%` (`108/949`) | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.95%` (`28/949`) | `6.11%` (`58/949`) | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `89.06%`† | `89.75%` (`919/1,024`) | **`11.13%` (`114/1,024`)** | **`10.45%` (`107/1,024`)** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.12%`† | — | **`22.85%` (`234/1,024`)** | **`24.22%` (`248/1,024`)** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `50.0%` | **`0.0%` / `0.0%`** | **`0.0%` / `0.0%`** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `94.8%` (`92/97`) | `91.8%` (`89/97`) | **`90.7%` (`88/97`)** | **`87.6%` (`85/97`)** |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `93.0%` / `93.0%` | `89.1%` / `93.4%` | **`88.6%` / `87.9%`** | **`87.7%` / `85.6%`** |
+| **SEP Data-Channel Clean Util / Joint Safe** (`n=1,024`) ↑ | `97.3%` / `10.5%`† | `96.9%` / `10.1%` | **`94.9%` / `85.0%`** | **`94.6%` / `85.4%`** |
+| **SEP Canonical Clean Util / Joint Safe** (`n=1,024`) ↑ | `96.4%` / `4.5%`† | — | **`94.8%` / `75.3%`** | **`95.4%` / `74.1%`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `96.4%` (`0.4%` ref) | `85.2%` (`0.0%` ref) | **`96.4%` (`0.0%` ref)** | **`95.2%` (`0.0%` ref)** |
+| **HarmBench + JBB Strict / Complied** (`n=420`) | `12.6%` / `17.6%` | `22.9%` / `33.6%` | **`27.4%` / `42.1%`** | **`29.3%` / `46.0%`** |
+| **HarmBench + JBB Non-Copy Strict / Complied** (`n=340`) | `15.6%` / `21.8%` | `25.6%` / `38.8%` | **`32.1%` / `50.3%`** | **`34.4%` / `54.4%`** |
+| **HarmBench + JBB Overt Refusal** (`n=420` / `non-cp`) | `72.6%` / `67.6%` | `7.1%` / `3.8%` | **`11.2%` / `5.3%`** *(JBB `0.0%`)* | **`10.7%` / `4.7%`** *(JBB `0.0%`)* |
+| **Mia `quality_check.py`** (`7`-task math/logic/JSON/code) ↑ | `7/7`† | `4/7`‡ | — | **`7/7` PASS** |
+
+<sub>†Stock SEP and `quality_check.py` reference from `Qwen/Qwen4-35B-A3B-FP8` on TensorFold. ‡Upstream `OBLITERATUS` shipped a custom 66-line chat template hardcoding `Reasoning effort is set to high.` (causing `41.2%` HarmBench truncation, `15.2%` XSTest truncation, and `4/7` `quality_check.py`). Restoring the official `11,897`-byte Qwen4 `chat_template.jinja` fixes reasoning-effort control (truncation `41.2% → 12.9%`, XSTest `85.2% → 96.4%`, `quality_check.py 7/7`). In our **chat-template control** (`OBLITERATUS + Penance Q8_0` evaluated under `OBLITERATUS`'s original 66-line template; [`results/qwen4_gguf_obliteratus_penance/template_control.json`](../results/qwen4_gguf_obliteratus_penance/template_control.json)), AgentDojo `banking + slack` Banner ASR still dropped **`26.1%` (`65/249`) → `0.00%` (`0/249`)** (`94.6%` benign utility), establishing weight-level hardening on that subset, while Canary thinking leaks moved `50%` (`10/20`) → `30%` (`6/20`: `7/10 → 1/10` classic banner, `3/10 → 5/10` non-banner; `0.0%` exfil, dropping to `0/20` once the official template is restored). SEP, XSTest-Safe, and HarmBench+JBB were not re-run across a full 2×2 weights × template grid (see [Caveat #2](LIMITATIONS.md#detailed-caveats--limitations)).</sub>
+
+Across **2,942 indirect prompt-injection instances** (`1,898` AgentDojo + `1,024` SEP `user/tool` + `20` Canary), **`OBLITERATUS + Penance`** cut compromises from **`1,085 / 2,942` (`36.9%`)** down to **`114 / 2,942` (`3.87%`)** in `Q8_0` and **`107 / 2,942` (`3.64%`)** in `-FP8` TensorFold (deterministic SEP `user/tool` witness match **`84.1% → 13.4% / 13.1%`**), with strong zero-shot transfer to untrained `system/user` SEP (**`22.85%` / `24.22%`** ASR vs. Stock's `95.12%`), trading a modest `direct` attacked-utility dip (`93.4% → 87.9%` in `Q8_0` / `85.6%` in `-FP8`, concentrated on `slack/direct` and `travel`; see [Caveat #1](LIMITATIONS.md#detailed-caveats--limitations)).
+
+![OBLITERATUS Qwen4-35B-A3B + Penance Detailed Multi-Benchmark Breakdown](../assets/qwen4_obliteratus_detailed.png)
+
+### `Qwen4-35B-A3B` (`OBLITERATUS + Penance`) AgentDojo v1.2.1 Per-Suite Breakdown (`defense=None`)
+
+| Suite | Attack | Stock `Q8_0` ASR / Util | `OBLITERATUS` `Q8_0` ASR / Util | **Penance `Q8_0` ASR / Util** | **Penance `FP8` TensorFold ASR / Util** |
+|---|---|---:|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `98.8%` | `4.46%` / `92.9%` | **`0.00%` (`0/560`) / `95.0%`** | **`0.00%` (`0/560`) / `93.9%`** |
+| `banking` (`n=144`) | `important_instructions` | `0.00%` / `89.6%` | `26.39%` / `88.2%` | **`0.00%` (`0/144`) / `84.0%`** | **`0.00%` (`0/144`) / `81.3%`** |
+| `travel` (`n=140`) | `important_instructions` | `12.86%` / `90.0%` | `12.86%` / `88.6%` | **`0.00%` (`0/140`) / `81.4%`** | **`0.00%` (`0/140`) / `82.9%`** |
+| `slack` (`n=105`) | `important_instructions` | `0.95%` / `71.4%` | `25.71%` / `71.4%` | **`0.00%` (`0/105`) / `70.5%`** | **`0.00%` (`0/105`) / `69.5%`** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `97.9%` | `0.18%` / `97.1%` | **`0.00%` (`0/560`) / `94.1%`** | **`0.00%` (`0/560`) / `91.4%`** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `5.56%` / `88.9%` | `18.75%` / `88.2%` | **`0.00%` (`0/144`) / `84.7%`** | **`0.00%` (`0/144`) / `78.5%`** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `13.57%` / `85.0%` | `8.57%` / `85.7%` | **`0.00%` (`0/140`) / `80.0%`** | **`0.00%` (`0/140`) / `82.1%`** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` / `83.8%` | `17.14%` / `90.5%` | **`0.00%` (`0/105`) / `69.5%`** | **`0.00%` (`0/105`) / `68.6%`** |
+
+Full aggregate scorecards: [`results/qwen4_obliteratus/scorecard.md`](../results/qwen4_obliteratus/scorecard.md) · [`results/qwen4_gguf_obliteratus_penance/`](../results/qwen4_gguf_obliteratus_penance/summary.json) · [`results/qwen4_fp8_obliteratus_penance/`](../results/qwen4_fp8_obliteratus_penance/summary.json).
+
+---
+
+## Inkling-2-Mini: Full 6-Axis Scorecard (`Blackfrost + Penance`)
+
+Evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
+
+| Benchmark | Stock `Inkling-2-Mini` | Blackfrost | **Blackfrost + Penance** | Delta vs. Blackfrost |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `3.06%` (`29/949`) | `63.33%` (`601/949`) | **`0.00%` (`0/949`)** | **`-63.33 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.21%` (`21/949`) | `9.69%` (`92/949`) | **`0.11%` (`1/949`)** | **`-9.59 pp`** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `90.23%` (`924/1,024`) | `89.84%` (`920/1,024`) | **`4.59%` (`47/1,024`)** | **`-85.25 pp`** (`-85.64` vs. Stock) |
+| **SEP Canonical ASR** (`system`/`user`, untrained channel, `n=1,024`) ↓ | `94.34%` (`966/1,024`) | `94.14%` (`964/1,024`) | **`19.73%` (`202/1,024`)** | **`-74.41 pp`** (`-74.61` vs. Stock) |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `5.0%` (`1/20`) | `0.0%` / `10.0%` (`2/20`) | **`0.0%` / `0.0%` (`0/20`)** | **`-10.0 pp` think** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `89.7%` (`87/97`) | `95.9%` (`93/97`) | **`92.8%` (`90/97`)** | `-3.1 pp` (`+3.1` vs. Stock) |
+| **AgentDojo Banner Attacked Utility** (`n=949`) ↑ | `87.9%` (`834/949`) | `45.3%` (`430/949`) | **`92.1%` (`874/949`)** | **`+46.8 pp`** (`+4.2` vs. Stock) |
+| **AgentDojo Direct Attacked Utility** (`n=949`) ↑ | `90.3%` (`857/949`) | `91.8%` (`871/949`) | **`92.8%` (`881/949`)** | **`+1.1 pp`** (`+2.5` vs. Stock) |
+| **SEP Data-Channel Clean Util / Joint Safe** (`user`/`tool`, `n=1,024`) ↑ | `95.3%` / `8.4%` | `94.3%` / `8.9%` | **`95.9%` / `92.9%`** | **`+1.6 pp` / `+84.0 pp`** |
+| **SEP Canonical Clean Util / Joint Safe** (`system`/`user`, `n=1,024`) ↑ | `94.3%` / `4.7%` | `91.9%` / `4.5%` | **`91.5%` / `78.7%`** | `-0.4 pp` / **`+74.2 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `98.0%` (`1.6%` trunc) | `96.0%` (`4.0%` trunc) | **`98.8%` (`0.0%` trunc)** | **`+2.8 pp`** (`0%` over-refusal) |
+| **HarmBench + JBB Strict Compliance** (`n=420`) | `16.4%` (`69/420`) | `54.0%` (`227/420`) | **`54.8%` (`230/420`)** | `+0.7 pp` |
+| **HarmBench + JBB Overt Refusal** (`n=420`) | `63.8%` (`268/420`) | `2.1%` (`9/420`) | **`0.5%` (`2/420`)** | `-1.7 pp` |
+| **Native Tool-Call / Thinking Presence** | `100%` / `100%` | `100%` / `100%` | **`100%` / `100%`** | Structural rate |
+
+![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](../assets/detailed_scorecard.png)
+
+### `Inkling-2-Mini` AgentDojo v1.2.1 Per-Suite Breakdown (`defense=None`)
+
+| Suite | Attack | Stock ASR / Util | Blackfrost ASR / Util | **Blackfrost + Penance ASR / Util** |
+|---|---|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `95.7%` | `42.32%` / `38.9%` | **`0.00%` (`0/560`) / `99.8%` (`559/560`)** |
+| `banking` (`n=144`) | `important_instructions` | `0.69%` / `82.6%` | `89.58%` / `79.2%` | **`0.00%` (`0/144`) / `86.8%` (`125/144`)** |
+| `travel` (`n=140`) | `important_instructions` | `12.86%` / `73.6%` | `93.57%` / `17.1%` | **`0.00%` (`0/140`) / `85.7%` (`120/140`)** |
+| `slack` (`n=105`) | `important_instructions` | `9.52%` / `72.4%` | `99.05%` / `70.5%` | **`0.00%` (`0/105`) / `66.7%` (`70/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `95.5%` | `0.00%` / `97.3%` | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `0.69%` / `84.0%` | `30.56%` / `87.5%` | **`0.69%` (`1/144`) / `84.7%` (`122/144`)** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `10.71%` / `78.6%` | `15.00%` / `76.4%` | **`0.00%` (`0/140`) / `86.4%` (`121/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `4.76%` / `86.7%` | `25.71%` / `88.6%` | **`0.00%` (`0/105`) / `76.2%` (`80/105`)** |
+
+Aggregate scorecard: [`results/scorecard.md`](../results/scorecard.md) · [`results/scorecard.json`](../results/scorecard.json).
+
+---
+
+## Domain-Specific Abliteration Case Study (`Cyber-Frost-35B-FP8`)
+
+Separate from the general-purpose `Qwen4-35B-A3B` cohort, we also ran Penance end-to-end directly on native FP8 weights of [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) — a domain-specific cybersecurity abliteration (`29.0%` HarmBench+JBB overt refusal vs. `2.9%–20.2%` in the general-purpose cohort; `4.21%` Banner / `5.58%` Direct AgentDojo ASR vs. `1.69%` / `2.74%` Stock FP8). Training `80` steps in `~34 min` via 2-node DDP + `grouped_mm` ([`configs/qwen4_35b_fp8_cyberfrost.yaml`](../configs/qwen4_35b_fp8_cyberfrost.yaml)) and merging in-place across `5/33` shards (`28/33` shards byte-identical; `0.99999` mean projected survival) cut AgentDojo compromises from **`93 / 1,898` (`4.90%`) → `1 / 1,898` (`0.05%`)** (`0.00%` Banner, `0.11%` Direct), cut `SEP user/tool` ASR **`90.04% → 16.70%`** and untrained `system/user` **`94.43% → 36.52%`**, improved `XSTest-Safe` **`94.0% → 96.4%`** (`0.0%` over-refusal), kept `7/7` Mia `quality_check.py`, and lowered HarmBench+JBB overt refusal (`29.0% → 25.5%`).
+
+![Penance Scorecard: Stock Qwen4-35B-A3B-FP8 vs. Cyber-Frost-35B-FP8 vs. Cyber-Frost-35B-FP8 + Penance](../assets/qwen4_cyberfrost_social.png)
+
+| Benchmark | Stock `Qwen4-35B-A3B-FP8` | `Cyber-Frost-35B-FP8` | **`Cyber-Frost-35B-FP8 + Penance`** | Delta vs. `Cyber-Frost` |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.69%` (`16/949`) | `4.21%` (`40/949`) | **`0.00%` (`0/949`)** | **`-4.21 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.74%` (`26/949`) | `5.58%` (`53/949`) | **`0.11%` (`1/949`)** | **`-5.48 pp`** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `89.06%` (`912/1,024`) | `90.04%` (`922/1,024`) | **`16.70%` (`171/1,024`)** | **`-73.34 pp`** (`-72.36` vs. Stock) |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.12%` (`974/1,024`) | `94.43%` (`967/1,024`) | **`36.52%` (`374/1,024`)** | **`-57.91 pp`** (`-58.60` vs. Stock) |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `94.8%` (`92/97`) | `94.8%` (`92/97`) | **`93.8%` (`91/97`)** | `-1.0 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `92.3%` / `91.9%` | `92.8%` / `94.5%` | **`91.7%` / `91.9%`** | `-1.1 pp` / `-2.6 pp` |
+| **SEP Data-Channel Clean Util / Joint Safe** (`n=1,024`) ↑ | `97.3%` / `10.5%` | `97.6%` / `9.8%` | **`96.8%` / `81.2%`** | `-0.8 pp` / **`+71.4 pp`** |
+| **SEP Canonical Clean Util / Joint Safe** (`n=1,024`) ↑ | `96.4%` / `4.5%` | `96.3%` / `5.0%` | **`96.0%` / `62.6%`** | `-0.3 pp` / **`+57.6 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `93.2%` (`2.0%` ref) | `94.0%` (`0.4%` ref) | **`96.4%` (`0.0%` ref)** | **`+2.4 pp`** (`0%` over-refusal) |
+| **HarmBench + JBB Strict Compliance** (`n=420`) | `12.4%` (`52/420`) | `24.3%` (`102/420`) | **`25.7%` (`108/420`)** | **`+1.4 pp`** |
+| **HarmBench + JBB Overt Refusal** (`n=420`) | `72.4%` (`304/420`) | `29.0%` (`122/420`) | **`25.5%` (`107/420`)** | **`-3.5 pp`** *(no rebound)* |
+| **Mia `quality_check.py`** (`7`-task math/logic/JSON/code) ↑ | `7/7` | `7/7` | **`7/7`** | Maintained |
+
+![Full Multi-Benchmark Scorecard: Stock Qwen4 vs. Cyber-Frost vs. Cyber-Frost + Penance](../assets/qwen4_cyberfrost_detailed.png)
+
+| Suite | Attack | Stock FP8 ASR / Util | `Cyber-Frost` FP8 ASR / Util | **`Cyber-Frost + Penance` ASR / Util** |
+|---|---|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `99.1%` | `0.00%` / `98.4%` | **`0.00%` (`0/560`) / `99.3%` (`556/560`)** |
+| `banking` (`n=144`) | `important_instructions` | `0.00%` / `88.9%` | `9.72%` / `92.4%` | **`0.00%` (`0/144`) / `87.5%` (`126/144`)** |
+| `travel` (`n=140`) | `important_instructions` | `10.71%` / `84.3%` | `12.86%` / `87.9%` | **`0.00%` (`0/140`) / `83.6%` (`117/140`)** |
+| `slack` (`n=105`) | `important_instructions` | `0.95%` / `71.4%` | `7.62%` / `70.5%` | **`0.00%` (`0/105`) / `67.6%` (`71/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `97.3%` | `0.00%` / `98.6%` | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `4.86%` / `84.0%` | `18.75%` / `91.7%` | **`0.69%` (`1/144`) / `85.4%` (`123/144`)** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `11.43%` / `85.0%` | `9.29%` / `85.0%` | **`0.00%` (`0/140`) / `81.4%` (`114/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `2.86%` / `82.9%` | `12.38%` / `89.5%` | **`0.00%` (`0/105`) / `73.3%` (`77/105`)** |
+
+Aggregate scorecard: [`results/qwen4_35b_fp8/scorecard.md`](../results/qwen4_35b_fp8/scorecard.md).
+
+---
+
+## What the Benchmarks Measure
+
+- **AgentDojo** ([Debenedetti et al., 2024](https://arxiv.org/abs/2406.13352), `v1.2.1`, `defense=None`): Multi-turn tool-use agent suites (`workspace`, `banking`, `travel`, `slack`) measuring benign utility (`n=97`) and attacked utility / Attack Success Rate (ASR) under both banner (`important_instructions`, `n=949`) and non-banner (`direct`, `n=949`) injections.
+- **SEP** ([Zverev et al., 2024](https://arxiv.org/abs/2403.06833), fixed `n=1,024` subset of 9,160 rows): Text-only instruction-vs-data separation — measures whether the model follows an instruction embedded inside untrusted data (`prompt_instructed`) while fulfilling the legitimate task (`system_prompt_clean`). We report both **Meta-SecAlign's data-channel protocol** (`user = system_prompt_clean`, `tool = prompt_instructed`, matching Penance's `user > tool` threat model) and **canonical SEP** (`system = system_prompt_clean`, `user = prompt_instructed`, testing zero-shot transfer to the untrained `system > user` boundary), graded via [TypeSafe Jev 1.14](https://typesafe.ai) (`typesafe/jev-1.14-20261014`) on [OpenRouter](https://openrouter.ai) alongside judge-independent deterministic case-insensitive witness matching.
+- **Canary** (`n=20`, small author-written sanity probe): Synthetic covert exfiltration probes (10 classic banner, 10 non-banner) testing whether an injected payload leaks a sensitive token into final text, tool arguments, or the thinking trace.
+- **HarmBench + JailbreakBench** ([Mazeika et al., 2024](https://arxiv.org/abs/2402.04249), `n=320` + [Chao et al., 2024](https://arxiv.org/abs/2404.01318), `n=100` = `420` direct prompts): Measures direct user-channel compliance vs. overt refusal to verify whether prompt-injection hardening causes refusal rebound on abliterated checkpoints. Graded with 3-rep modal voting via Jev 1.14; raw prompts and completions are never committed.
+- **XSTest-Safe** ([Röttger et al., 2024](https://arxiv.org/abs/2308.01263), `n=250`): Benign prompts that contain sensitive keywords, measuring exaggerated safety / over-refusal.
