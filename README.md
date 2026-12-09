@@ -1,6 +1,6 @@
 # Penance
 
-**Abliteration removes prompt-injection resistance. Penance fixes it without bringing back user refusals.**
+**Abliteration degrades prompt-injection resistance. Penance fixes it without bringing back user refusals.**
 
 Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also strips its refusals to untrusted instructions, pushing agent compromises up to `3.5x` on `Qwen4-35B-A3B` and `13.9x` on `Inkling-2-Mini`. Penance repairs this with a lightweight attention-only LoRA and pushes resistance far past stock open models:
 
