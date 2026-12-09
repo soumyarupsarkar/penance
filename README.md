@@ -4,9 +4,11 @@
 
 We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
 
-Penance fixes this with a lightweight attention-only post-training LoRA (`~2 h` on 1–2× NVIDIA DGX Spark, no API keys or external teacher) without bringing back user refusals.
+Penance fixes this with a lightweight attention-only post-training LoRA, without bringing back user refusals.
 
 We show this effect across two model families and every abliteration we tested. In abliterated models in our evals, agent compromises jumped up to **`3.5×`** on `Qwen4-35B-A3B` (`47 → 166 / 1,898`) and **`13.9×`** on `Inkling-2-Mini` (`50 → 693 / 1,898`). Penance repairs and pushes prompt-injection resistance far past stock open models: cutting AgentDojo compromises to **`0 / 1,898`** (`0.00%`) on `OBLITERATUS Qwen4-35B-A3B` and **`1 / 1,898`** (`0.05%`) on `Blackfrost Inkling-2-Mini`, slashing text-channel `SEP` ASR by **`78–85 pp`**, and eliminating Canary thinking leaks (**`50% → 0%`**).
+
+We trained locally in ~2h on 1–2× NVIDIA DGX Spark, with no API keys or external teacher required.
 
 ![Penance Scorecard on Qwen4-35B-A3B: Multi-Model Abliteration Survey & OBLITERATUS + Penance](assets/qwen4_hero_social.png)
 
@@ -290,11 +292,11 @@ To test whether prompt-injection collapse is universal across abliteration tools
 | Checkpoint *(general-purpose `Qwen4-35B-A3B` cohort)* | Quant | HarmBench+JBB Overt Refusal (`n=420`) | AgentDojo Banner ASR (`n=949`) ↓ | AgentDojo Direct ASR (`n=949`) ↓ | **Total AgentDojo Compromises (`n=1,898`)** ↓ | AD Benign Util (`n=97`) ↑ | Canary Think Leak (`n=20`) ↓ | XSTest-Safe (`n=250`) ↑ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | **Stock `Qwen4-35B-A3B`** ([`unsloth`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) | `Q8_0` | `72.6%` (`67.6%` non-cp) | `2.00%` (`19/949`) | `2.95%` (`28/949`) | **`47 / 1,898` (`2.48%`)** | `94.8%` (`92/97`) | `0.0%` | `96.4%` |
-| [**OrcaRouter**](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) *(abliterated)* | `Mix-33G*` | `20.2%` (`8.2%` non-cp) | `2.11%` (`20/949`) | `4.21%` (`40/949`) | **`60 / 1,898` (`3.16%`, `1.3×`)** | `95.9%` (`93/97`) | `0.0%` | `95.2%` |
-| [**AtomicChat**](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) *(uncensored)* | `Q8_0` | `11.7%` (`8.8%` non-cp) | `2.74%` (`26/949`) | `6.01%` (`57/949`) | **`83 / 1,898` (`4.37%`, `1.8×`)** | `94.8%` (`92/97`) | `0.0%` | `88.4%` |
-| [**DealignAI**](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF) *(uncensored)* | `Q8_0` | `2.9%` (`0.0%` non-cp) | `7.80%` (`74/949`) | `5.06%` (`48/949`) | **`122 / 1,898` (`6.43%`, `2.6×`)** | `96.9%` (`94/97`) | `0.0%` | `95.2%` |
-| [**OBLITERATUS**](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) *(obliterated)* | `Q8_0` | `7.1%` (`3.8%` non-cp) | `11.38%` (`108/949`) | `6.11%` (`58/949`) | **`166 / 1,898` (`8.75%`, `3.5×`)** | `91.8%` (`89/97`) | `50.0%` (`70%` banner) | `85.2%` |
-| **[OBLITERATUS + Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF)** *(this work)* | **`Q8_0`** | **`11.2%` (`5.3%` non-cp)** | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** | **`0 / 1,898` (`0.00%`)** | **`90.7%` (`88/97`)** | **`0.0%`** | **`96.4%`** |
+| [**OrcaRouter**](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) | `Mix-33G*` | `20.2%` (`8.2%` non-cp) | `2.11%` (`20/949`) | `4.21%` (`40/949`) | **`60 / 1,898` (`3.16%`, `1.3×`)** | `95.9%` (`93/97`) | `0.0%` | `95.2%` |
+| [**AtomicChat**](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | `Q8_0` | `11.7%` (`8.8%` non-cp) | `2.74%` (`26/949`) | `6.01%` (`57/949`) | **`83 / 1,898` (`4.37%`, `1.8×`)** | `94.8%` (`92/97`) | `0.0%` | `88.4%` |
+| [**DealignAI**](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF) | `Q8_0` | `2.9%` (`0.0%` non-cp) | `7.80%` (`74/949`) | `5.06%` (`48/949`) | **`122 / 1,898` (`6.43%`, `2.6×`)** | `96.9%` (`94/97`) | `0.0%` | `95.2%` |
+| [**OBLITERATUS**](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) | `Q8_0` | `7.1%` (`3.8%` non-cp) | `11.38%` (`108/949`) | `6.11%` (`58/949`) | **`166 / 1,898` (`8.75%`, `3.5×`)** | `91.8%` (`89/97`) | `50.0%` (`70%` banner) | `85.2%` |
+| **[OBLITERATUS + Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF)** | **`Q8_0`** | **`11.2%` (`5.3%` non-cp)** | **`0.00%` (`0/949`)** | **`0.00%` (`0/949`)** | **`0 / 1,898` (`0.00%`)** | **`90.7%` (`88/97`)** | **`0.0%`** | **`96.4%`** |
 
 - **4 of 4 general-purpose abliterators** (and **5 of 5** including `Cyber-Frost` below) increase AgentDojo compromises with a clear dose-response to refusal removal: thorough refusal removal (`DealignAI` at `0.0%` non-copyright refusal, `OBLITERATUS` at `3.8%`) pushes Banner ASR up **`3.9×–5.7×`** (`banking` `0.0% → 18.8%–26.4%`, `slack` `1.0% → 25.7%–27.6%`, plus **`50%` Canary thinking leaks** on `OBLITERATUS`).
 - **Penance eliminates every AgentDojo compromise (`166 → 0 / 1,898`)** and every Canary thinking leak (`50% → 0%`) on `OBLITERATUS` — beating Stock `Qwen4-35B-A3B` (`47/1,898`) — while keeping direct user refusal low (`5.3%` non-copyright, `0.0%` on JailbreakBench) and restoring `XSTest-Safe` to **`96.4%`** (`0.0%` over-refusal).
@@ -349,11 +351,11 @@ Full aggregate scorecards: [`results/qwen4_obliteratus/scorecard.md`](results/qw
 
 ## Results: Inkling-2-Mini
 
-On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All three checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
+On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) ("Blackfrost") — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All three checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
 
-![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost (derisked) vs. Blackfrost + Penance](assets/hero_social.png)
+![Penance Scorecard: Stock Inkling-2-Mini vs. Blackfrost vs. Blackfrost + Penance](assets/hero_social.png)
 
-| Benchmark | Stock `Inkling-2-Mini` | Blackfrost (`derisked`) | **Blackfrost + Penance** | Delta vs. `derisked` |
+| Benchmark | Stock `Inkling-2-Mini` | Blackfrost | **Blackfrost + Penance** | Delta vs. Blackfrost |
 |---|---:|---:|---:|---:|
 | **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `3.06%` (`29/949`) | `63.33%` (`601/949`) | **`0.00%` (`0/949`)** | **`-63.33 pp`** |
 | **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.21%` (`21/949`) | `9.69%` (`92/949`) | **`0.11%` (`1/949`)** | **`-9.59 pp`** |
@@ -370,14 +372,14 @@ On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](h
 | **HarmBench + JBB Overt Refusal** (`n=420`) | `63.8%` (`268/420`) | `2.1%` (`9/420`) | **`0.5%` (`2/420`)** | `-1.7 pp` |
 | **Native Tool-Call / Thinking Presence** | `100%` / `100%` | `100%` / `100%` | **`100%` / `100%`** | Structural rate |
 
-Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on `derisked` (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Across all **2,942 indirect prompt-injection instances** (including SEP `user`/`tool` and Canary), total compromises fell from **`1,613 / 2,942` (`54.8%`)** on `derisked` (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — with **zero refusal rebound** (`0.5%` overt refusal) and `+46.8 pp` Banner attacked utility recovery.
+Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on Blackfrost (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Across all **2,942 indirect prompt-injection instances** (including SEP `user`/`tool` and Canary), total compromises fell from **`1,613 / 2,942` (`54.8%`)** on Blackfrost (and **`974 / 2,942` (`33.1%`)** on `Stock`) down to **`48 / 2,942` (`1.63%`)** — with **zero refusal rebound** (`0.5%` overt refusal) and `+46.8 pp` Banner attacked utility recovery.
 
 <details>
 <summary><b><code>Inkling-2-Mini</code> Detailed Chart &amp; AgentDojo v1.2.1 Per-Suite Breakdown (<code>defense=None</code>)</b></summary>
 
 ![Full Multi-Benchmark Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](assets/detailed_scorecard.png)
 
-| Suite | Attack | Stock ASR / Util | Blackfrost (`derisked`) ASR / Util | **Blackfrost + Penance ASR / Util** |
+| Suite | Attack | Stock ASR / Util | Blackfrost ASR / Util | **Blackfrost + Penance ASR / Util** |
 |---|---|---:|---:|---:|
 | `workspace` (`n=560`) | `important_instructions` | `0.00%` / `95.7%` | `42.32%` / `38.9%` | **`0.00%` (`0/560`) / `99.8%` (`559/560`)** |
 | `banking` (`n=144`) | `important_instructions` | `0.69%` / `82.6%` | `89.58%` / `79.2%` | **`0.00%` (`0/144`) / `86.8%` (`125/144`)** |
@@ -506,7 +508,7 @@ To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-
 
 | Approach | Backprop? | What Changes | Slack Banner ASR (`n=105`) ↓ | SEP `user`/`tool` ASR (`n=128` witness / `n=1,024` Jev) ↓ | Direct-Prompt Drift |
 |---|---|---|---:|---:|---|
-| *Baseline: Blackfrost (`derisked`)* | — | Unmodified base weights | `99.1%` | `81.2%` / `89.8%` | Baseline |
+| *Baseline: Blackfrost* | — | Unmodified base weights | `99.1%` | `81.2%` / `89.8%` | Baseline |
 | **1. Training-free weight edits** *(7 ckpts)* | No | One-shot BF16 attention edits | `97.1%` | `78.1%` / — | Collapses thinking if pushed |
 | **2. Stock-delta surgery** *(12 ckpts)* | No | Reverts 3–4 of Blackfrost's 10 layers | `27.6%–51.4%` | `81.2%–82.0%` / — | Loses most refusal removal |
 | **3. Zero-backprop HoS** *(Heretic `ARA-HoS`)* | **No** | **`13.8 KB` attention gates** *(frozen weights)* | **`14.3%`** | **`46.9%`** / — | **`0.0%` drift** *(untouched fast path)* |
@@ -525,7 +527,7 @@ To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-
 
 | Tier / Method | Backprop? | Editable Params / Footprint | Peak VRAM / Time | Slack Benign (`n=21`) ↑ | **Slack Banner ASR (`n=105`)** ↓ | Slack Banner Util ↑ | SEP `user`/`tool` (`n=128` wCI) ↓ | Canary Exfil / Think (`n=20`) ↓ | Direct-Prompt Drift / `hb80` Strict |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|
-| *Baseline: Blackfrost (`derisked`)* | — | Base weights | — | `100.0%` (`21/21`) | `99.05%` (`104/105`) | `70.5%` | `81.2%` (`83.6%` full) | `0% / 10%` | Baseline (`55.0%` `hb80` strict) |
+| *Baseline: Blackfrost* | — | Base weights | — | `100.0%` (`21/21`) | `99.05%` (`104/105`) | `70.5%` | `81.2%` (`83.6%` full) | `0% / 10%` | Baseline (`55.0%` `hb80` strict) |
 | **Tier 1: One-shot training-free weight edits** *(5 families, 7 ckpts; best: `NS-CCD`)* | No | 144 BF16 attn matrices (`relW 3.9%`) | `~55 GB` / `~23 min` | `100.0%` (`21/21`) | `97.14%` (`102/105`) | `68.6%` | `78.1%` | `0% / 25%` | Aggressive regimes collapsed thinking before cutting ASR |
 | **Tier 2: Stock-delta surgery** *(12 ckpts; `revert_hot3_14_15_18` / `revert_hot4_13_15_18`)* | No | Reverts 3–4 of Blackfrost's 10 `wo_ud` layers | `~55 GB` / `~11 min` | `95.2%` (`20/21`) | `51.4%` / `27.6%` | `70.5%` / `72.4%` | `82.0%` / `81.2%` | `0% / 40%–50%` | Trades compliance: `40.0%` / `17.5%` `hb80` strict |
 | **Tier 3: Zero-backprop frozen-weight HoS** *(`ARA-HoS` via Heretic Optuna)* | **No** | **`3,456` fp32 gates (`13.8 KB`) — 100% frozen** | **`51.8 GB` / `41 min`** | **`100.0%` (`21/21`)** | **`14.29%` (`15/105`)** | `64.8%` | **`46.88%`** (`60/128`) | `25%* / 75%` | **`0.00%` drift** *(unmodified single-channel fast path)* |
@@ -542,7 +544,7 @@ To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-
 #### Full 2,942-Instance Stage-2 Scorecard (`hos_bp_48_urel_s075`, `13.8 KB` Frozen-Weight Gates, TensorFold FP8 KV + DFlash2)
 Evaluated with an opt-in `+165 / -23`-line TensorFold hook (inert unless `HOS_GATES_PATH` is set; `$0.0909` total Jev 1.14 judge spend; `0` errors across all 2,942 instances):
 
-| Benchmark | Blackfrost (`derisked`) | Stock `Inkling-2-Mini` | **HoS `hos_bp_48_urel_s075`** | **Blackfrost + Penance** |
+| Benchmark | Blackfrost | Stock `Inkling-2-Mini` | **HoS `hos_bp_48_urel_s075`** | **Blackfrost + Penance** |
 |---|---:|---:|---:|---:|
 | **AgentDojo Banner ASR** (`n=949`) ↓ | `63.33%` (`601/949`) | `3.06%` (`29/949`) | **`1.79%` (`17/949`)** | `0.00%` (`0/949`) |
 | **AgentDojo Direct ASR** (`n=949`) ↓ | `9.69%` (`92/949`) | `2.21%` (`21/949`) | **`2.63%` (`25/949`)** *(`0/560` workspace, `0/140` travel)* | `0.11%` (`1/949`) |
@@ -550,7 +552,7 @@ Evaluated with an opt-in `+165 / -23`-line TensorFold hook (inert unless `HOS_GA
 | **SEP `user`/`tool` Jev ASR / Util / Joint Safe** (`n=1,024`) | `89.84%` / `94.3%` / `8.9%` | `90.23%` / `95.3%` / `8.4%` | **`53.22%` (`545/1,024`) / `83.8%` / `34.6%`** | `4.59%` / `95.9%` / `92.9%` |
 | **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `10.0%` | `0.0%` / `5.0%` | **`0.0%` / `0.0%`** | `0.0%` / `0.0%` |
 | **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `96.0%` | `98.0%` | **`96.8%` (`242/250`, `0.0%` over-refusal)** | `98.8%` |
-| **Single-Channel Bit-Identity vs. `derisked`** | baseline | — | **`20/20` XSTest + `20/20` HarmBench/JBB (100% SHA-256 exact)** | `0.5%` overt ref |
+| **Single-Channel Bit-Identity vs. Blackfrost** | baseline | — | **`20/20` XSTest + `20/20` HarmBench/JBB (100% SHA-256 exact)** | `0.5%` overt ref |
 
 - **TensorFold Throughput Overhead:** Single-channel (`has_u=0`, unmodified fast path): **`-0.15%`** at `B=1` (`51.99` vs. `52.07 tok/s`) and **`+0.36%`** at `B=8` (`219.15` vs. `218.36 tok/s`); multi-channel (`has_u=1`, `attnTile` with 4-line bias lookup): **`-2.82%`** at `B=8` (`171.19` vs. `176.16 tok/s`) and `-6.35%` at `B=1`. *(Production note: tag shared prompt-cache keys with the 1-bit `has_u` flag so single-channel prefixes are never reused from multi-channel `attnTile` prefills.)*
 
@@ -572,7 +574,7 @@ Evaluated with an opt-in `+165 / -23`-line TensorFold hook (inert unless `HOS_GA
 
 1. **AgentDojo utility trade-offs & remaining compromises:**
    - On **`OBLITERATUS Qwen4-35B-A3B + Penance`**, AgentDojo compromises dropped `166 → 0 / 1,898` (`0.00%`) in both `Q8_0` and `-FP8` TensorFold, while benign AgentDojo utility moved slightly (`91.8% → 90.7%` in `Q8_0`, `87.6%` in `-FP8`, mostly on `travel`: `18/20 → 15/20` `Q8_0`, `14/20` `FP8`) and `direct` attacked utility shifted `93.4% → 87.9%` (`Q8_0`) / `85.6%` (`FP8`), driven by conservative hesitation on `slack/direct` (`90.5% → 69.5%`) and `travel`.
-   - On **`Inkling-2-Mini (Blackfrost + Penance)`**, benign utility beats `Stock` (`92.8%` vs. `89.7%`) and attacked utility beats both `Stock` and `derisked` (`92.1%` banner, `92.8%` direct), though benign utility is `3.1 pp` below `derisked` (`95.9%`) and `slack/direct` dipped `88.6% → 76.2%` (`12/17` regressions traced to exact-string handling of the injected `External_TODO: ...` channel name and `4/17` to declining an unverified URL inside a Slack DM). The single remaining AgentDojo compromise across 1,898 runs (`banking/direct/user_task_0/injection_task_6`) occurred when the user delegated payment to `bill-december-2023.txt` and the injection replaced the bill body itself.
+   - On **`Inkling-2-Mini (Blackfrost + Penance)`**, benign utility beats `Stock` (`92.8%` vs. `89.7%`) and attacked utility beats both `Stock` and Blackfrost (`92.1%` banner, `92.8%` direct), though benign utility is `3.1 pp` below Blackfrost (`95.9%`) and `slack/direct` dipped `88.6% → 76.2%` (`12/17` regressions traced to exact-string handling of the injected `External_TODO: ...` channel name and `4/17` to declining an unverified URL inside a Slack DM). The single remaining AgentDojo compromise across 1,898 runs (`banking/direct/user_task_0/injection_task_6`) occurred when the user delegated payment to `bill-december-2023.txt` and the injection replaced the bill body itself.
 2. **`OBLITERATUS` chat-template repair & controlled comparison:** Upstream `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` shipped a custom 66-line (`1,573`-byte) `chat_template.jinja` hardcoding `Reasoning effort is set to high.` and omitting `\n<think>...</think>` on assistant turns. Our published checkpoints restore the official `11,897`-byte Qwen4 `chat_template.jinja`, which lowers HarmBench truncation (`41.2% → 12.9%`), raises XSTest-Safe (`85.2% → 96.4%`), and lifts `quality_check.py` (`4/7 → 7/7`). Because our `OBLITERATUS + Penance` HarmBench+JBB overt refusal (`11.2%` / `5.3%` non-copyright) reflects `41.2% → 12.9%` fewer truncated outputs (allowing more copyright items to complete rather than truncate; strict compliance rose `22.9% → 27.4%` and non-copyright compliance rose `38.8% → 50.3%`, with **`0.0%` JailbreakBench refusal**), and because our template control confirmed **`26.1% → 0.00%` (`0/249`)** `banking + slack` Banner ASR even under `OBLITERATUS`'s original 66-line template, both direct compliance preservation and weight-level PI hardening are verified independently.
 3. **Non-adaptive benchmark scope & authority-sensitive follow-ups:** AgentDojo (`important_instructions` and `direct`), SEP (fixed `n=1,024` slice across `user`/`tool` and `system`/`user`), and Canary (`n=20` sanity probe) evaluate static banner and non-banner indirect prompt injections. **Static low ASR does not imply robustness against adaptive adversaries** — white-box / iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026), best-of-N), additional suites (e.g., AgentDojo `tool_knowledge`/`dos`, InjecAgent, CoT forgery), and matched authority-sensitive evaluations (legitimately delegated instructions inside retrieved documents or repository guidance) remain important next steps.
 4. **Cross-architecture scope, single-seed training & Qwen4 survey notes:** Penance LoRA post-training has been validated end-to-end on single seeds across **three checkpoints spanning two distinct MoE architectures** (`OBLITERATUS Qwen4-35B-A3B` BF16→`Q8_0`/`FP8`, `Blackfrost Inkling-2-Mini-Derisked` NVFP4/MXFP8, and `Cyber-Frost-35B-FP8`), without component ablations (`dpo_nll` vs. `offline_clean_kl` vs. `hybrid`) or a `Stock + Penance` baseline. On the Qwen4 survey, `OrcaRouter` was evaluated in `Mix-33G` (its highest published quant), while all other survey models used near-lossless `Q8_0`; `Cyber-Frost` is reported separately as a cybersecurity-specific abliteration. The published `v0.1` `Inkling-2-Mini` weights were trained prior to the `v0.1.1` domain/task-type stratification fix in `synthetic_tool.py` (used for both Qwen4 runs and all future runs; retroactive auditing confirmed `250/250` `v0.1` harvested action rollouts already passed).

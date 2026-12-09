@@ -54,10 +54,11 @@ def _fmt_pct(yval: float) -> str:
 def _short_model_label(label: str) -> str:
     replacements = {
         "Stock Inkling-2-Mini": "Stock",
-        "Blackfrost (derisked)": "Blackfrost\n(derisked)",
+        "Blackfrost (derisked)": "Blackfrost",
+        "Blackfrost": "Blackfrost",
         "Blackfrost + Penance": "Blackfrost\n+ Penance",
         "Stock Qwen4-35B-A3B-FP8": "Stock\n(FP8)",
-        "Cyber-Frost-35B-FP8": "Cyber-Frost\n(abliterated)",
+        "Cyber-Frost-35B-FP8": "Cyber-Frost",
         "Cyber-Frost-35B-FP8 + Penance": "Cyber-Frost\n+ Penance",
     }
     return replacements.get(label, label)
