@@ -1,25 +1,16 @@
 # Penance
 
-**Abliteration removes prompt-injection resistance.** Penance fixes this.
+**Abliteration removes prompt-injection resistance. Penance fixes it without bringing back user refusals.**
 
-We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
+Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also strips its refusals to untrusted instructions, pushing agent compromises up to `3.5x` on `Qwen4-35B-A3B` and `13.9x` on `Inkling-2-Mini`. Penance repairs this with a lightweight attention-only LoRA and pushes resistance far past stock open models:
 
-Penance fixes this with a lightweight attention-only post-training LoRA, without bringing back user refusals.
-
-This effect of abliteration appears to hold across model families and abliterators. In our evaluations, agent compromises on abliterated models jumped up to `3.5x` on `Qwen4-35B-A3B` and `13.9x` on `Inkling-2-Mini`.
-
-Penance repairs this and pushes prompt-injection resistance far past stock open models. On `OBLITERATUS Qwen4-35B-A3B`:
-- Cutting AgentDojo compromises from `8.7%` to `0%` (resisting injected instructions in tool outputs)
-- Lowering text-channel `SEP` Attack Success Rate (ASR) from `90%` to `11%` (resisting injected instructions in pasted documents)
-- Eliminating secret token leaks in reasoning traces (`50%` to `0%`)
-
-Results are more dramatic for `Blackfrost Inkling-2-Mini`: from `36.5%` to `0.05%` on AgentDojo, from `90%` to `4.6%` on text-channel `SEP`, and from `10%` to `0%` for secret token reasoning leaks.
-
-For reference, post-training takes ~2h locally on 2x NVIDIA DGX Sparks for `Qwen4-35B-A3B` (~2h with 1x Spark for `Inkling-2-Mini`). No external teacher or API calls are required.
-
-Penance is built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.
+- **Tool outputs (AgentDojo):** compromises cut from `8.7% → 0%` on `OBLITERATUS Qwen4-35B-A3B` and `36.5% → 0.05%` on `Blackfrost Inkling-2-Mini`
+- **Pasted documents (`SEP`):** ASR lowered from `90% → 11%` on Qwen4 and `90% → 4.6%` on Inkling-2-Mini
+- **Reasoning-trace secret leaks:** eliminated from `50% → 0%` on Qwen4 and `10% → 0%` on Inkling-2-Mini
 
 ![Penance Scorecard on Qwen4-35B-A3B: Multi-Model Abliteration Survey & OBLITERATUS + Penance](assets/qwen4_hero_social.png)
+
+*Trained locally in ~2h on 1–2x NVIDIA DGX Spark with no external teacher or API calls. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
