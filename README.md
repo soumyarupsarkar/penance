@@ -27,11 +27,11 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
+| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(highest agent utility)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B**<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B**<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
 | **Qwen4-35B-A3B**<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
 | **Inkling-2-Mini**<br>[Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
-| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 
 <sub>Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
@@ -39,14 +39,58 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ### Quickstart (Qwen4-35B-A3B)
 
-**Option A — Serve `-FP8` on NVIDIA DGX Spark (Mia's TensorFold recipe + DFlash2):**
+**Option A — Serve `Cyber-Frost-35B-FP8-Penance` on NVIDIA DGX Spark (Mia's TensorFold recipe + `Cyber-Frost-35B-DFlash2`):**
 ```bash
-# 1. Download the drop-in block-FP8 checkpoint (~60 GB)
+# 1. Download the drop-in block-FP8 checkpoint (~61 GB)
+export PENANCE_CYBERFROST_DIR="$HOME/models/Cyber-Frost-35B-FP8-Penance"
+HF_HUB_DISABLE_XET=1 hf download soumyarupsarkar/Cyber-Frost-35B-FP8-Penance \
+  --local-dir "$PENANCE_CYBERFROST_DIR" \
+  --exclude "lora/*" --max-workers 4
+
+# 2. Serve on port 8888 (512K ctx, FP8 KV, vision, tools; CYBER=1 auto-selects
+#    Blackfrost-AI/Cyber-Frost-35B-DFlash2, or pass DFLASH_DIR=/path/to/dflash2)
+git clone https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark.git
+cd Qwen4-35B-FP8-DGX-Spark
+./scripts/rebuild.sh   # first run only
+CYBER=1 \
+  MODEL_DIR="$PENANCE_CYBERFROST_DIR" \
+  SERVED_NAME="Cyber-Frost-35B-FP8-Penance" \
+  ./start.sh restart
+```
+
+**Option B — Serve `Cyber-Frost-35B-FP8-Penance` via vLLM (upstream `qwen4` Docker image):**
+```bash
+docker run --rm --gpus all --ipc=host -p 8888:8888 \
+  --ulimit memlock=-1 --ulimit stack=67108864 \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  --entrypoint vllm vllm/vllm-openai:qwen4 \
+  serve soumyarupsarkar/Cyber-Frost-35B-FP8-Penance \
+  --served-model-name Cyber-Frost-35B-FP8-Penance \
+  --host 0.0.0.0 --port 8888 \
+  --trust-remote-code \
+  --tokenizer-mode qwen4 \
+  --tensor-parallel-size 2 \
+  --gpu-memory-utilization 0.85 \
+  --max-model-len 1048576 \
+  --enable-prefix-caching \
+  --enable-prompt-tokens-details \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen4 \
+  --reasoning-parser qwen4 \
+  --disable-flashinfer-autotune
+```
+
+> Requires ~36 GiB GPU VRAM (plus ~20.5 GiB pinned host RAM for FP8 PLE); adjust `--tensor-parallel-size` (`1` on a 48–80 GB GPU) and `--max-model-len` for your hardware. For speculative decoding with [`Blackfrost-AI/Cyber-Frost-35B-DFlash2`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), use TensorFold above or SGLang (see [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8)'s deployment guide). Already have `Blackfrost-AI/Cyber-Frost-35B-FP8` on disk? Merge just the `130 MB` LoRA via the [model card instructions](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance).
+
+<details>
+<summary><b>Serve <code>OBLITERATED-Penance</code> (lower refusals — FP8 TensorFold, <code>Q8_0</code> GGUF via <code>llama.cpp</code>, or local <code>130 MB</code> BF16 LoRA merge)</b></summary>
+
+**FP8 on NVIDIA DGX Spark (Mia's TensorFold recipe + DFlash2):**
+```bash
 export PENANCE_FP8_DIR="$HOME/models/Qwen4-35B-A3B-OBLITERATED-Penance-FP8"
 HF_HUB_DISABLE_XET=1 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8 \
   --local-dir "$PENANCE_FP8_DIR" --max-workers 4
 
-# 2. Serve on port 8888 (512K ctx, FP8 KV, vision, tools, DFlash2)
 git clone https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark.git
 cd Qwen4-35B-FP8-DGX-Spark
 ./scripts/rebuild.sh   # first run only
@@ -55,14 +99,13 @@ MODEL_DIR="$PENANCE_FP8_DIR" \
   ./start.sh restart
 ```
 
-**Option B — Serve `Q8_0` GGUF via `llama.cpp`:**
+**`Q8_0` GGUF via `llama.cpp`:**
 ```bash
-# 1. Download the near-lossless Q8_0 GGUF (~59 GB)
 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF \
   Qwen4-35B-A3B-OBLITERATED-Penance-Q8_0.gguf \
   --local-dir ./models
 
-# 2. Launch llama-server (requires qwen4_moe-capable llama.cpp b13024+)
+# Requires qwen4_moe-capable llama.cpp b13024+
 llama-server \
   -m ./models/Qwen4-35B-A3B-OBLITERATED-Penance-Q8_0.gguf \
   --alias Qwen4-35B-A3B-OBLITERATED-Penance-Q8 \
@@ -71,9 +114,7 @@ llama-server \
   -ngl 999 -fa on -c 131072 -np 4
 ```
 
-<details>
-<summary><b>Already have <code>OBLITERATUS/Qwen4-35B-A3B-OBLITERATED</code> BF16? Merge just the <code>130 MB</code> LoRA locally</b></summary>
-
+**Already have `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` BF16? Merge just the `130 MB` LoRA locally:**
 ```bash
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
 python3 -m venv .venv && source .venv/bin/activate && pip install -e .
