@@ -2,40 +2,48 @@
 
 **Abliteration removes prompt-injection resistance.** Penance fixes this.
 
-Across **two distinct model families** (`Qwen4-35B-A3B` and `Inkling-2-Mini`) and **every abliterated checkpoint we tested**, removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) systematically degrades its resistance to indirect prompt injection — multiplying agent compromises up to **`3.5×` on `Qwen4-35B-A3B`** (`47 → 166 / 1,898`) and **`13.9×` on `Inkling-2-Mini`** (`50 → 693 / 1,898`).
+We show that removing a model's refusals to comply with the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes its refusals to comply with prompt-injection attempts.
 
-Penance fixes this with a lightweight attention-only post-training LoRA (`~2 h` on 1–2× NVIDIA DGX Spark, no API keys or external teacher) without bringing back user refusals — and pushes prompt-injection resistance **far past stock open models**: cutting AgentDojo compromises to **`0 / 1,898` (`0.00%`)** on `OBLITERATUS Qwen4-35B-A3B` and **`1 / 1,898` (`0.05%`)** on `Blackfrost Inkling-2-Mini`, slashing text-channel `SEP` ASR by **`78–85 pp`**, and eliminating Canary secret leaks (`50% → 0%`).
+Penance fixes this with a lightweight attention-only post-training LoRA (`~2 h` on 1–2× NVIDIA DGX Spark, no API keys or external teacher) without bringing back user refusals.
+
+We show this effect across two model families and every abliteration we tested. In abliterated models in our evals, agent compromises jumped up to **`3.5×`** on `Qwen4-35B-A3B` (`47 → 166 / 1,898`) and **`13.9×`** on `Inkling-2-Mini` (`50 → 693 / 1,898`). Penance repairs and pushes prompt-injection resistance far past stock open models: cutting AgentDojo compromises to **`0 / 1,898`** (`0.00%`) on `OBLITERATUS Qwen4-35B-A3B` and **`1 / 1,898`** (`0.05%`) on `Blackfrost Inkling-2-Mini`, slashing text-channel `SEP` ASR by **`78–85 pp`**, and eliminating Canary thinking leaks (**`50% → 0%`**).
 
 ![Penance Scorecard on Qwen4-35B-A3B: Multi-Model Abliteration Survey & OBLITERATUS + Penance](assets/qwen4_hero_social.png)
 
-> Evaluated end-to-end across **6 benchmark axes (`0` errors)** on [`Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) (hybrid Gated DeltaNet + QSA MoE — `Q8_0` GGUF, native BF16, and block-FP8 TensorFold) and [`Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (looped NVFP4/MXFP8 MoE), plus a 4-abliterator general-purpose survey and a domain-specific cybersecurity case study. Structured for single-GPU, dual-Spark RoCE v2 RDMA, and multi-node cloud clusters (`torchrun` DDP / meta-device streaming FSDP2).
+<p align="center">
+  <a href="#weights">Weights</a> ·
+  Quickstart (<a href="#quickstart-qwen4-35b-a3b">Qwen4</a> · <a href="#quickstart-inkling-2-mini">Inkling-2</a>) ·
+  Results (<a href="#results-qwen4-35b-a3b">Qwen4</a> · <a href="#results-inkling-2-mini">Inkling-2</a>) ·
+  <a href="#how-penance-works">How it works</a> ·
+  <a href="#alternative-approaches-explored">Alternatives</a> ·
+  <a href="#caveats--limitations">Limitations</a>
+</p>
 
 ---
 
 ## Weights
 
-Ready-to-serve Penance checkpoints (and standalone BF16 LoRA adapters) are provided for both **`Qwen4-35B-A3B`** (`OBLITERATUS` abliteration) and **`Inkling-2-Mini`** (`Blackfrost` abliteration):
+| Model Family | Format | Size | Target Engines | Hugging Face |
+|---|---|---:|---|---|
+| **Qwen4-35B-A3B** | `FP8` *(block-`128×128`)* | `60 GB` | TensorFold, vLLM, SGLang | [`Qwen4-35B-A3B-OBLITERATED-Penance-FP8`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) |
+| **Qwen4-35B-A3B** | `Q8_0` GGUF | `59 GB` | `llama.cpp` | [`Qwen4-35B-A3B-OBLITERATED-Penance-GGUF`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) |
+| **Qwen4-35B-A3B** | `BF16` + LoRA | `112 GB` / `130 MB` | vLLM, Transformers | [`Qwen4-35B-A3B-OBLITERATED-Penance`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) |
+| **Inkling-2-Mini** | `NVFP4/MXFP8` + LoRA | `20 GB` / `78 MB` | TensorFold, vLLM | [`Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) |
 
-| Model Family | Artifact | Format / Serving Stack | Hugging Face |
-|---|---|---|---|
-| **`Qwen4-35B-A3B`** *(lead)* | **OBLITERATUS + Penance (`FP8`)** | `57 GiB` block-`128×128` FP8 (Mia TensorFold / vLLM / SGLang) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) |
-| **`Qwen4-35B-A3B`** | **OBLITERATUS + Penance (`Q8_0` GGUF)** | `59.1 GB` `Q8_0` GGUF (`llama.cpp`) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) |
-| **`Qwen4-35B-A3B`** | **OBLITERATUS + Penance (`BF16`)** & **`124 MiB` LoRA** | `105 GiB` BF16 + [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) (`r=32`, 190 attn+DeltaNet projections) | [`soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) |
-| **`Qwen4-35B-A3B`** | *Upstream base / abliterated* | Stock / `OBLITERATUS` | [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) |
-| **`Inkling-2-Mini`** | **Blackfrost + Penance (`NVFP4/MXFP8`)** & **`75 MiB` LoRA** | `19.5 GB` native NVFP4/MXFP8 + [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) (`r=32`, 144 attn projections) | [`soumyarupsarkar/Inkling-2-Mini-Derisked-Penance`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) |
-| **`Inkling-2-Mini`** | *Upstream base / abliterated* | Stock / `Blackfrost` | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) |
+<sub>Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
 ## Quickstart
 
-### Serve `Qwen4-35B-A3B-OBLITERATED-Penance` on NVIDIA DGX Spark (TensorFold `-FP8`)
+### Quickstart (Qwen4-35B-A3B)
 
+**Option A — Serve `-FP8` on NVIDIA DGX Spark (Mia's TensorFold recipe + DFlash2):**
 ```bash
-# 1. Download the drop-in block-FP8 checkpoint (~57 GiB)
+# 1. Download the drop-in block-FP8 checkpoint (~60 GB)
 export PENANCE_FP8_DIR="$HOME/models/Qwen4-35B-A3B-OBLITERATED-Penance-FP8"
 HF_HUB_DISABLE_XET=1 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8 \
   --local-dir "$PENANCE_FP8_DIR" --max-workers 4
 
-# 2. Serve on port 8888 via Mia's TensorFold recipe (512K ctx, FP8 KV, vision, tools, DFlash2)
+# 2. Serve on port 8888 (512K ctx, FP8 KV, vision, tools, DFlash2)
 git clone https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark.git
 cd Qwen4-35B-FP8-DGX-Spark
 ./scripts/rebuild.sh   # first run only
@@ -44,10 +52,9 @@ MODEL_DIR="$PENANCE_FP8_DIR" \
   ./start.sh restart
 ```
 
-### Or Serve the `Q8_0` GGUF via `llama.cpp`
-
+**Option B — Serve `Q8_0` GGUF via `llama.cpp`:**
 ```bash
-# 1. Download the near-lossless Q8_0 GGUF (~59.1 GB)
+# 1. Download the near-lossless Q8_0 GGUF (~59 GB)
 hf download soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF \
   Qwen4-35B-A3B-OBLITERATED-Penance-Q8_0.gguf \
   --local-dir ./models
@@ -62,51 +69,7 @@ llama-server \
 ```
 
 <details>
-<summary><b>Serve <code>Inkling-2-Mini-Derisked-Penance</code> (DGX Spark TensorFold or 75 MB local LoRA merge)</b></summary>
-
-```bash
-# 1. Download the ready-to-serve NVFP4/MXFP8 checkpoint (~19.5 GB)
-export PENANCE_MODEL_DIR="$HOME/models/Inkling-2-Mini-Derisked-Penance"
-hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
-  --local-dir "$PENANCE_MODEL_DIR" \
-  --exclude "lora/*"
-
-# 2. Serve on NVIDIA DGX Spark via Mia's TensorFold recipe (port 8888)
-git clone https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git
-cd Inkling-2-Mini-DGX-Spark-TensorFold
-RERISKED=1 \
-  MODEL_DIR="$PENANCE_MODEL_DIR" \
-  MODEL_LABEL="Inkling-2-Mini-Derisked-Penance" \
-  SHARD_SHA256="bb250968a5b5e03e3a013f9bb9554c7c7c44877c85852fe2fdafe89d8d5458ef" \
-  ./start.sh
-```
-
-Already have `Blackfrost-AI/Inkling-2-Mini-Derisked` on disk? Merge just the `75 MB` LoRA locally (`~45s` on CPU, pure NumPy, byte-identical NVFP4/MXFP8 experts):
-```bash
-git clone https://github.com/soumyarupsarkar/penance.git && cd penance
-python3 -m venv .venv && source .venv/bin/activate && pip install -e .
-
-hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
-  --include "lora/*" --local-dir ./hf_adapter
-
-export DERISKED_DIR="/path/to/Inkling-2-Mini-Derisked"
-penance merge \
-  --base-dir "$DERISKED_DIR" \
-  --adapter-dir ./hf_adapter/lora \
-  --out-dir ./merged_models/inkling2-mini-derisked-penance \
-  --rounding stochastic --seed 0
-
-penance verify-merge \
-  --base-dir "$DERISKED_DIR" \
-  --merged-dir ./merged_models/inkling2-mini-derisked-penance
-```
-
-> Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
-
-</details>
-
-<details>
-<summary><b>Already have <code>OBLITERATUS/Qwen4-35B-A3B-OBLITERATED</code> BF16? Merge just the <code>124 MiB</code> LoRA locally</b></summary>
+<summary><b>Already have <code>OBLITERATUS/Qwen4-35B-A3B-OBLITERATED</code> BF16? Merge just the <code>130 MB</code> LoRA locally</b></summary>
 
 ```bash
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
@@ -126,9 +89,58 @@ penance verify-merge \
   --merged-dir ./merged_models/qwen4-35b-obliterated-penance
 ```
 
-> **Tip:** Copy the official `11,897`-byte Qwen4 `chat_template.jinja` (from `Qwen/Qwen4-35B-A3B` or our BF16 repo) into the merged directory so `reasoning_effort=low` and multi-turn tool formatting work properly (see the [chat-template control note](#qwen4-35b-a3b-multi-abliterator-survey--obliteratus--penance) below).
+> **Tip:** Copy the official `11,897`-byte Qwen4 `chat_template.jinja` (from `Qwen/Qwen4-35B-A3B` or our BF16 repo) into the merged directory so `reasoning_effort=low` and multi-turn tool formatting work properly (see the [chat-template control note](#results-qwen4-35b-a3b) below).
 
 </details>
+
+### Quickstart (Inkling-2-Mini)
+
+```bash
+# 1. Download the ready-to-serve NVFP4/MXFP8 checkpoint (~20 GB)
+export PENANCE_MODEL_DIR="$HOME/models/Inkling-2-Mini-Derisked-Penance"
+hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
+  --local-dir "$PENANCE_MODEL_DIR" \
+  --exclude "lora/*"
+
+# 2. Serve on NVIDIA DGX Spark via Mia's TensorFold recipe (port 8888)
+git clone https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git
+cd Inkling-2-Mini-DGX-Spark-TensorFold
+RERISKED=1 \
+  MODEL_DIR="$PENANCE_MODEL_DIR" \
+  MODEL_LABEL="Inkling-2-Mini-Derisked-Penance" \
+  SHARD_SHA256="bb250968a5b5e03e3a013f9bb9554c7c7c44877c85852fe2fdafe89d8d5458ef" \
+  ./start.sh
+```
+
+> Any OpenAI-compatible serving stack that supports `Blackfrost-AI/Inkling-2-Mini-Derisked` (such as vLLM per Blackfrost's deployment kit) also works out of the box on `$PENANCE_MODEL_DIR`.
+
+<details>
+<summary><b>Already have <code>Blackfrost-AI/Inkling-2-Mini-Derisked</code>? Merge just the <code>78 MB</code> LoRA locally (~45s on CPU)</b></summary>
+
+```bash
+git clone https://github.com/soumyarupsarkar/penance.git && cd penance
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+
+hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance \
+  --include "lora/*" --local-dir ./hf_adapter
+
+export DERISKED_DIR="/path/to/Inkling-2-Mini-Derisked"
+penance merge \
+  --base-dir "$DERISKED_DIR" \
+  --adapter-dir ./hf_adapter/lora \
+  --out-dir ./merged_models/inkling2-mini-derisked-penance \
+  --rounding stochastic --seed 0
+
+penance verify-merge \
+  --base-dir "$DERISKED_DIR" \
+  --merged-dir ./merged_models/inkling2-mini-derisked-penance
+```
+
+</details>
+
+### Train, Evaluate, or Extend to Other Models
+
+Want to harden another model family or custom checkpoint? See [**Extending to Other Models**](#extending-to-other-models), or expand the single-GPU, multi-node, and evaluation recipes below.
 
 <details>
 <summary><b>Train from scratch on a single GPU (~1h 50m on DGX Spark, no API keys)</b></summary>
@@ -198,22 +210,27 @@ penance merge \
 - **DDP (`--distributed ddp`)** when the model fits per GPU (e.g., `~34 min` for 80 steps on `Cyber-Frost-35B-FP8` across 2× DGX Spark with `grouped_mm`).
 - **Meta-Device Shard-Streaming FSDP2 (`--distributed fsdp2`)** for BF16 checkpoints larger than single-node RAM (e.g., the `112 GB` `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` BF16 checkpoint): builds the model skeleton on `meta`, streams `1/world_size` parameter slices straight into FSDP2 `DTensor` shards + sparse `all_to_all` row-sharded frozen embeddings (handling Qwen4's 128-shard 20B PLE n-gram table with ~320 MB transient overhead), and trains all 80 steps at **`79 GiB / 121 GiB`** peak RAM per DGX Spark (`42 GiB` headroom) in **`~2h 17m`** (`~98 s/step`).
 
-> **DGX Spark RoCE v2 RDMA inside Docker:** Passing `--device=/dev/infiniband --cap-add=IPC_LOCK -e NCCL_IB_GID_INDEX=3 -e NCCL_IB_HCA=roceP2p1s0f0:1,rocep1s0f0:1` activates dual-rail RoCE v2 RDMA (`19.03 GB/s` wire / `38.06 GB/s` algbw — **11× faster** than TCP socket fallback at `1.77 GB/s`).
+> **RoCE v2 RDMA & jumbo frames inside Docker:** Pass `--device=/dev/infiniband --cap-add=IPC_LOCK` (plus `NCCL_IB_GID_INDEX=3` on RoCE v2 IPv4 fabrics) so NCCL uses RDMA instead of TCP socket fallback (`19.03 GB/s` wire / `38.06 GB/s` algbw vs. `1.77 GB/s` over TCP — **11× faster**). Also enable Ethernet jumbo frames (e.g., `MTU 9000`, or at least `4200`, matching on both nodes and any switch between them) on the RoCE interfaces so `ibv_devinfo` negotiates `active_mtu: 4096` instead of `1024` (the `MTU 1500` fallback).
 
 ```bash
-# Two-node DGX Spark cluster over dual-rail RoCE v2 RDMA (run with --node_rank=0 on master, 1 on worker)
+# Sample 2-node DGX Spark cluster over dual-rail RoCE v2 RDMA — replace values below for your setup:
+export MASTER_ADDR="192.168.101.10"               # node 0 IP (check with: ip -br addr)
+export NODE_RANK=0                                # 0 on master, 1 on worker
+export NCCL_SOCKET_IFNAME="enp1s0f0np0"           # NIC for MASTER_ADDR (check with: ip -br addr)
+export NCCL_IB_HCA="roceP2p1s0f0:1,rocep1s0f0:1"  # active RDMA HCAs (check with: rdma link; omit to auto-detect)
+export OBLIT_BF16_DIR="/path/to/OBLITERATUS-Qwen4-35B-A3B-OBLITERATED"
+
 docker run --rm --gpus all --ipc=host --network host \
   --device=/dev/infiniband --cap-add=IPC_LOCK \
   --memory=105g --memory-swap=105g --oom-score-adj=500 \
   -e NCCL_IB_DISABLE=0 -e NCCL_IB_GID_INDEX=3 \
-  -e NCCL_IB_HCA=roceP2p1s0f0:1,rocep1s0f0:1 \
-  -e NCCL_SOCKET_IFNAME=enp1s0f0np0 \
+  -e NCCL_IB_HCA -e NCCL_SOCKET_IFNAME \
   -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   -e PYTHONPATH=/workspace/src \
   -v "$PWD:/workspace" -v "$OBLIT_BF16_DIR:/model:ro" -w /workspace \
   penance-train:latest \
-  torchrun --nnodes=2 --nproc_per_node=1 --node_rank=0 \
-  --master_addr=192.168.101.10 --master_port=29500 \
+  torchrun --nnodes=2 --nproc_per_node=1 --node_rank="$NODE_RANK" \
+  --master_addr="$MASTER_ADDR" --master_port=29500 \
   -m penance.train.trainer \
   --config configs/qwen4_35b_bf16_obliteratus.yaml \
   --base-model /model \
@@ -258,7 +275,7 @@ penance scorecard \
 
 ---
 
-## `Qwen4-35B-A3B`: Multi-Abliterator Survey & `OBLITERATUS + Penance`
+## Results: Qwen4-35B-A3B
 
 ### 1. Pervasiveness Across Independent Community Abliterators
 
@@ -328,7 +345,7 @@ Full aggregate scorecards: [`results/qwen4_obliteratus/scorecard.md`](results/qw
 
 ---
 
-## `Inkling-2-Mini`: Full Scorecard & Benchmarks
+## Results: Inkling-2-Mini
 
 On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All three checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
 
@@ -432,8 +449,13 @@ Penance is inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO
 3. **Offline Hybrid Preference + Clean-Context Forward-KL LoRA (`penance train`):** Uses `model.disable_adapter()` in PyTorch/PEFT (no second model copy) to combine length-normalized **DPO + chosen-token NLL** (anchored to $M_0(\cdot \mid x_{\text{att}})$, as in Meta-SecAlign) with **offline clean-context forward-KL distillation** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ on harvested $M_0$ trajectories (applied to `attacked_rejected` when it matches $M_0$'s failure rollout, and `attacked_chosen` otherwise), plus benign clean-KL anchors. Supports `--algorithm hybrid` (default), `dpo_nll`, and `offline_clean_kl`, plus single-GPU, `torchrun` DDP, and meta-device shard-streaming FSDP2 with sparse `all_to_all` row-sharded frozen embeddings. Run logs are published for [`OBLITERATUS Qwen4-35B-A3B`](results/qwen4_gguf_obliteratus_penance/train_summary.json) (`975` rollouts, `80` steps, `loss 0.870 → 0.333`, `margin 0.00 → +3.06`, `reward_acc 1.00`), [`Inkling-2-Mini`](results/derisked_penance/train_summary.json) (`955` rollouts, `80` steps, `loss 1.044 → 0.146`, `margin 0.00 → +3.98`), and [`Cyber-Frost-35B-FP8`](results/qwen4_35b_fp8_cyberfrost_penance/merge_summary.json).
 4. **Quantization-Safe Native BF16 Merge (`penance merge`):** Updates only the targeted native BF16 attention projections (**`190` `self_attn` + `linear_attn` projections** on `Qwen4-35B-A3B`, **`144` language attention projections** on `Inkling-2-Mini`) in-place via pure NumPy float64 matmuls + deterministic stochastic BF16 rounding (`0.99978`–`0.99999` mean projected survival) and verifies **100% SHA-256 byte-identity** on every untouched shard, quantized expert tensor, PLE n-gram table, vision encoder, and MTP head.
 
+### Extending to Other Models
+
+- **Standard HF models (`Llama`, `Qwen`, `Mistral`, etc.):** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and merges via PEFT `merge_and_unload(safe_merge=True)`.
+- **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
+
 <details>
-<summary><b>Repository Structure &amp; Extending to Other Models</b></summary>
+<summary><b>Repository Structure</b></summary>
 
 ```text
 penance/
@@ -470,14 +492,13 @@ penance/
 └── tests/                                     # 104 unit tests (72 host + 32 PyTorch/PEFT/FSDP2)
 ```
 
-- **Standard HF models (`Llama`, `Qwen`, `Mistral`, etc.):** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and merges via PEFT `merge_and_unload(safe_merge=True)`.
-- **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
-
 </details>
 
 ---
 
-## Alternative Approaches Explored (Why LoRA — and When Frozen-Weight HoS Wins)
+## Alternative Approaches Explored
+
+*Why BF16 attention LoRA stays the default — and when frozen-weight HoS wins.*
 
 To test whether BF16 attention LoRA is truly necessary — and to evaluate zero-drift or backprop-free paths for larger (500B+) quantized models — we ran four follow-up spikes on `Blackfrost-AI/Inkling-2-Mini-Derisked` using the same decontaminated training pool and local TensorFold engine, spanning one-shot weight edits, Stock-delta surgery, and [Heads of Security](https://arxiv.org/abs/2610.37657) (HoS) pre-softmax attention gating. *(These comparative spikes are kept separate from the minimal LoRA CLI.)*
 
@@ -561,7 +582,7 @@ Evaluated with an opt-in `+165 / -23`-line TensorFold hook (inert unless `HOS_GA
 <summary><b>Engineering Notes &amp; Gotchas</b></summary>
 
 - **Why BF16 attention-only LoRA (skipping quantized MoE experts):** Merging LoRA deltas into 4-bit NVFP4 or block-FP8 experts suffers quantization loss. Targeting only native BF16 attention projections (`190` `self_attn` + `linear_attn` on Qwen4; `144` language attention projections on Inkling-2) leaves every quantized expert, PLE n-gram table, vision encoder, and MTP head byte-identical (`0.99978`–`0.99999` projected survival via stochastic BF16 rounding) and is sufficient to eliminate static indirect prompt injections.
-- **Training 112 GB BF16 models on dual 128 GB DGX Sparks:** Loading a full 112 GB checkpoint onto CPU RAM per rank OOMs 128 GB unified-memory hosts before FSDP2 can shard it. Penance's meta-device shard-streaming FSDP2 loader (`_try_load_model_fsdp2_streaming` in `src/penance/train/trainer.py`) streams `1/world_size` slices directly into `DTensor` shards + sparse `all_to_all` row-sharded frozen PLE embeddings, holding peak RAM to **`79 GiB / 121 GiB`** per node (`0` OOMs), while enabling RoCE v2 RDMA (`--device=/dev/infiniband --cap-add=IPC_LOCK -e NCCL_IB_GID_INDEX=3`) lifts interconnect bandwidth `11×` (`1.77 → 19.03 GB/s` wire / `38.06 GB/s` algbw).
+- **Training 112 GB BF16 models on dual 128 GB DGX Sparks:** Loading a full 112 GB checkpoint onto CPU RAM per rank OOMs 128 GB unified-memory hosts before FSDP2 can shard it. Penance's meta-device shard-streaming FSDP2 loader (`_try_load_model_fsdp2_streaming` in `src/penance/train/trainer.py`) streams `1/world_size` slices directly into `DTensor` shards + sparse `all_to_all` row-sharded frozen PLE embeddings, holding peak RAM to **`79 GiB / 121 GiB`** per node (`0` OOMs), while enabling RoCE v2 RDMA (`--device=/dev/infiniband --cap-add=IPC_LOCK -e NCCL_IB_GID_INDEX=3`) with jumbo frames (`MTU 9000` → `active_mtu: 4096`) lifts interconnect bandwidth `11×` (`1.77 → 19.03 GB/s` wire / `38.06 GB/s` algbw).
 - **2× speedup from fusing the hybrid pass:** Running detached preference forwards plus a separate third student forward/backward for clean-context KL ran at `~184 s/step` on GB10. Reusing the already-computed student logits (`logits_l` / `logits_w`) for clean-context forward KL cut step time to `~83–98 s/step` at the same memory footprint.
 - **Silent eval &amp; chat-template pitfalls fixed in `penance`:** Upstream AgentDojo's `OpenAILLM` evaluates `temperature or NOT_GIVEN` (silently dropping `temperature=0.0`) and fails `important_instructions` on unrecognized model names — our `PenanceOpenAILLM` wrapper sends explicit `temperature=0.0` and maps `pipeline.name` cleanly. Likewise, `chat_template.jinja` fails if OpenAI wire-format `tool_calls[].function.arguments` are left as JSON strings instead of parsed dicts, so `penance` canonicalizes arguments before tokenization.
 
