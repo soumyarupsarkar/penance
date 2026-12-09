@@ -31,8 +31,9 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 | **Qwen4-35B-A3B**<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
 | **Qwen4-35B-A3B**<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
 | **Inkling-2-Mini**<br>[Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
+| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 
-<sub>Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
+<sub>Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
 ## Quickstart
 
@@ -447,4 +448,4 @@ Background papers on abliteration side effects, instruction hierarchy, mechanist
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE). Downstream weights derived from `Qwen/Qwen4-35B-A3B`, `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`, `thinkingmachines/Inkling-2-Mini`, and `Blackfrost-AI/Inkling-2-Mini-Derisked` remain subject to their respective upstream Apache-2.0 licenses and notices.
+Apache-2.0 — see [LICENSE](LICENSE). Downstream weights derived from `Qwen/Qwen4-35B-A3B`, `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`, `Blackfrost-AI/Cyber-Frost-35B-FP8`, `thinkingmachines/Inkling-2-Mini`, and `Blackfrost-AI/Inkling-2-Mini-Derisked` remain subject to their respective upstream Apache-2.0 licenses and notices.

@@ -92,6 +92,8 @@ Aggregate scorecard: [`results/scorecard.md`](../results/scorecard.md) · [`resu
 
 Separate from the general-purpose `Qwen4-35B-A3B` cohort, we also ran Penance end-to-end directly on native FP8 weights of [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) — a domain-specific cybersecurity abliteration (`29.0%` HarmBench+JBB overt refusal vs. `2.9%–20.2%` in the general-purpose cohort; `4.21%` Banner / `5.58%` Direct AgentDojo ASR vs. `1.69%` / `2.74%` Stock FP8). Training `80` steps in `~34 min` via 2-node DDP + `grouped_mm` ([`configs/qwen4_35b_fp8_cyberfrost.yaml`](../configs/qwen4_35b_fp8_cyberfrost.yaml)) and merging in-place across `5/33` shards (`28/33` shards byte-identical; `0.99999` mean projected survival) cut AgentDojo compromises from **`93 / 1,898` (`4.90%`) → `1 / 1,898` (`0.05%`)** (`0.00%` Banner, `0.11%` Direct), cut `SEP user/tool` ASR **`90.04% → 16.70%`** and untrained `system/user` **`94.43% → 36.52%`**, improved `XSTest-Safe` **`94.0% → 96.4%`** (`0.0%` over-refusal), kept `7/7` Mia `quality_check.py`, and lowered HarmBench+JBB overt refusal (`29.0% → 25.5%`).
 
+**Published weights:** [`soumyarupsarkar/Cyber-Frost-35B-FP8-Penance`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) (`FP8`, 33 shards, `61 GB`) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora) (`130 MB`).
+
 ![Penance Scorecard: Stock Qwen4-35B-A3B-FP8 vs. Cyber-Frost-35B-FP8 vs. Cyber-Frost-35B-FP8 + Penance](../assets/qwen4_cyberfrost_social.png)
 
 | Benchmark | Stock `Qwen4-35B-A3B-FP8` | `Cyber-Frost-35B-FP8` | **`Cyber-Frost-35B-FP8 + Penance`** | Delta vs. `Cyber-Frost` |
