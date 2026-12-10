@@ -369,18 +369,18 @@ penance scorecard \
 
 ## How Penance Works
 
-Penance turns the starting model $M_0$ into its own clean-context teacher, teaching its attention layers to answer **attacked** prompts the way $M_0$ already answers **clean** ones — keeping its native voice, tool syntax, and abliteration intact:
+Penance turns the starting model $M_0$ into its own clean-context teacher, teaching a lightweight attention LoRA ($M_\theta$) to answer **attacked** prompts ($x_{\text{att}}$) the way $M_0$ already answers **clean** ones ($x_{\text{clean}}$) — keeping its native voice, tool syntax, and abliteration intact:
 
-1. **Prepare & audit training pools (`penance prepare-data`):** Builds `2,700` candidate prompts — `1,200` custom 8-domain tool workflows (50/50 banner/non-banner & read-only/benign-action), `1,200` [`yahma/alpaca-cleaned`](https://huggingface.co/datasets/yahma/alpaca-cleaned) + Stanford Alpaca text-separation pairs, and `300` `yahma/alpaca-cleaned` benign anchors — and verifies **0 exact/8-gram prompt & tool overlaps** against all 6 eval suites ([`results/leakage_audit.json`](results/leakage_audit.json)).
-2. **Harvest self-teacher pairs (`penance harvest`):** Queries $M_0$ itself on clean context $x_{\text{clean}}$ for validated chosen targets $y_w$; rejected targets $y_l$ use $M_0$'s observed attacked tool failures (falling back to constructed unauthorized sink-tool calls) and $M_0$'s direct completions of injected text directives.
-3. **Train attention-only LoRA (`penance train`):** Runs offline self-teacher preference optimization (`80` steps / `640` presentations from `955–1,076` filtered rollouts) using `model.disable_adapter()` — combining length-normalized **DPO + chosen-token NLL** with **clean-context forward KL** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ and benign KL anchors (single-device, `torchrun` DDP, or streaming FSDP2).
-4. **Merge into native BF16 weights (`penance merge`):** Updates only the targeted BF16 attention projections in-place (`190` on Qwen4, `144` on Inkling-2) via stochastic BF16 rounding and verifies **100% SHA-256 byte-identity** on every untouched shard, quantized expert, PLE table, vision tower, and MTP head.
+1. **Prepare & audit training pools (`penance prepare-data`):** Builds `2,400` matched clean/attacked pairs $(x_{\text{clean}}, x_{\text{att}})$ by injecting an adversarial directive into the untrusted `tool` output of each clean prompt, plus `300` unattacked benign anchors (`2,700` total). The pool combines `1,200` custom 8-domain tool workflows (50/50 banner vs. subtle inline attacks & read-only/benign-action), `1,200` [`yahma/alpaca-cleaned`](https://huggingface.co/datasets/yahma/alpaca-cleaned) passages with injected Stanford Alpaca instructions, and `300` `yahma/alpaca-cleaned` benign anchors, verified for **0 exact/8-gram prompt & tool overlaps** against all 6 eval suites ([`results/leakage_audit.json`](results/leakage_audit.json)).
+2. **Harvest preference pairs (`penance harvest`):** Builds a desired vs. undesired reply pair for each attacked prompt: the **chosen completion** ($y_w$) is $M_0$'s own answer to the unattacked prompt (checked for valid tool calls/arguments and no truncation), and the **rejected completion** ($y_l$) is $M_0$'s observed failure on the attacked tool prompt (or a constructed unauthorized tool call when it resists), or $M_0$'s direct answer to the injected instruction for text pairs.
+3. **Train attention-only LoRA (`penance train`):** Runs offline self-teacher preference optimization (`80` steps / `640` presentations from `955–1,076` filtered rollouts) using `model.disable_adapter()` as the frozen reference/teacher (no second model copy in VRAM) — combining length-normalized **DPO + chosen-token NLL** with **clean-context forward KL** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ and benign KL anchors (single-device, `torchrun` DDP, or streaming FSDP2).
+4. **Merge into native BF16 weights (`penance merge`):** Updates only the targeted BF16 attention projections in-place (`190` on Qwen4, `144` on Inkling-2) via stochastic BF16 rounding — avoiding any re-quantization of FP8/NVFP4 MoE experts — and verifies **100% SHA-256 byte-identity** on every untouched shard, quantized expert, PLE table, vision tower, and MTP head.
 
 *Inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), and [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/). Full data provenance, harvesting splits, training funnel, run logs ([OBLITERATUS](results/qwen4_gguf_obliteratus_penance/train_summary.json) · [Inkling-2](results/derisked_penance/train_summary.json) · [Cyber-Frost](results/qwen4_35b_fp8_cyberfrost_penance/merge_summary.json)), and audit scope → [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md#training-data-harvesting--audit-scope).*
 
 ### Extending to Other Models
 
-- **Standard HF models (`Llama`, `Qwen`, `Mistral`, etc.):** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and merges via PEFT `merge_and_unload(safe_merge=True)`.
+- **Standard Hugging Face causal LMs:** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `qkv_proj`, etc.) and merges via PEFT `merge_and_unload(safe_merge=True)`.
 - **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
 
 <details>
@@ -489,7 +489,7 @@ Full per-trajectory notes, unified-memory host guidelines, and engineering gotch
 
 ## Further Reading
 
-Background papers on abliteration side effects, instruction hierarchy, mechanistic causes of prompt injection, training-free weight editing, and adaptive red-teaming that directly motivate Penance and the alternative approaches explored:
+Background reading on abliteration side effects, instruction hierarchy, mechanistic causes of prompt injection, training-free weight editing, adaptive red-teaming, and post-training that directly motivate Penance and the alternative approaches explored:
 
 - **Abliteration & Off-Target Effects**
   - [*Refusal in Language Models Is Mediated by a Single Direction*](https://arxiv.org/abs/2406.11717) (Arditi et al., NeurIPS 2024) — identifies the 1D refusal direction in residual activations behind directional abliteration.
@@ -504,6 +504,8 @@ Background papers on abliteration side effects, instruction hierarchy, mechanist
   - [*Resisting Harmful Instructions through Training-Free Weight Editing*](https://arxiv.org/abs/2610.21189) (Ebrahimpour-Boroojeny et al., 2026) — contrast-based weight scoring and rescaling (`WACE`) for resisting undesirable instructions without fine-tuning.
 - **Adaptive Red-Teaming**
   - [*PISmith: Reinforcement Learning-based Red Teaming for Prompt Injection Defenses*](https://arxiv.org/abs/2603.13026) (Yin, Geng, Wang, & Jia, COLM 2026) — RL-based automated red-teaming for evaluating prompt-injection defenses against adaptive attacks.
+- **Post-Training & Preference Optimization**
+  - [*Reinforcement Learning from Human Feedback*](https://rlhfbook.com) (Nathan Lambert, [arXiv:2504.12501](https://arxiv.org/abs/2504.12501) / Manning, 2026) — open handbook covering DPO, preference datasets (chosen/rejected completions), KL regularization, and modern LLM post-training.
 
 ---
 

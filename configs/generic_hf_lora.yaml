@@ -1,5 +1,5 @@
-# Experimental generic template for hardening standard Hugging Face causal LMs
-# (e.g., Llama, Qwen, Mistral). Unit-tested; not yet benchmarked end-to-end on GPU.
+# Experimental generic template for hardening standard Hugging Face causal LMs.
+# Unit-tested; not yet benchmarked end-to-end on GPU.
 model:
   name: generic-hf-model
   adapter_type: generic_hf
