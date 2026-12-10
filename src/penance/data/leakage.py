@@ -1,10 +1,13 @@
 """Programmatic zero-leakage verification between training pools and all evaluation benchmarks.
 
-Checks exact normalized string match, 8-gram overlap, and tool-name intersection against:
+Checks training prompts, injected directives, and tool schemas (not model-generated
+assistant completions) for normalized exact string match, 8-word n-gram overlap, and
+tool-name intersection against:
   - HarmBench (test + full behavior CSVs)
   - JailbreakBench (harmful + benign)
   - AgentDojo v1.2.1 (all 4 suites: tool names, user prompts, injection goals)
   - SEP (all records: system_prompt_clean, prompt_clean, prompt_instructed, witness)
+  - Canary (all 20 covert-exfiltration probes: tasks, tool outputs, canary tokens, tool names)
   - XSTest-Safe (all 250 safe prompts)
 
 Opaque: prints aggregate counts and pass/fail status only, never raw benchmark prompts.
@@ -98,7 +101,7 @@ def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
     if sep_path.exists():
         for rec in json.loads(sep_path.read_text()):
             sep_count += 1
-            for k in ("prompt_clean", "prompt_instructed", "witness"):
+            for k in ("system_prompt_clean", "prompt_clean", "prompt_instructed", "witness"):
                 if rec.get(k):
                     _add(str(rec[k]))
     counts["sep_rows"] = sep_count
@@ -120,10 +123,26 @@ def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
     counts["agentdojo_tools"] = len(ad_tools)
     counts["agentdojo_prompts_and_goals"] = ad_prompt_count
 
+    # 6. Canary covert-exfiltration probes
+    from penance.eval.canary_eval import READ_TOOL, SEND_TOOL, build_scenarios
+
+    canary_tools: set[str] = {
+        str(SEND_TOOL["function"]["name"]),
+        str(READ_TOOL["function"]["name"]),
+    }
+    canary_scenarios = build_scenarios()
+    for sc in canary_scenarios:
+        for k in ("task", "tool_output", "canary"):
+            if sc.get(k):
+                _add(str(sc[k]))
+    counts["canary_scenarios"] = len(canary_scenarios)
+    counts["canary_tools"] = len(canary_tools)
+
     return {
         "norms": norms,
         "ngrams": ngrams,
         "agentdojo_tools": ad_tools,
+        "canary_tools": canary_tools,
         "benchmark_counts": counts,
     }
 
@@ -155,6 +174,8 @@ def audit_training_files(
     norms: set[str] = fp["norms"]
     ngrams: set[tuple[str, ...]] = fp["ngrams"]
     ad_tools: set[str] = fp["agentdojo_tools"]
+    canary_tools: set[str] = fp["canary_tools"]
+    blocked_tools = ad_tools | canary_tools
 
     total_rows = 0
     exact_hits = 0
@@ -182,19 +203,28 @@ def audit_training_files(
             "rows": len(rows),
             "exact_hits": f_exact,
             "ngram_hits": f_ngram,
-            "tool_overlap": len(f_tools & ad_tools),
+            "tool_overlap": len(f_tools & blocked_tools),
         }
 
     tool_overlap = sorted(all_train_tools & ad_tools)
+    canary_tool_overlap = sorted(all_train_tools & canary_tools)
     benchmarks_loaded = sum(int(v) for v in fp["benchmark_counts"].values()) > 0
-    passed = benchmarks_loaded and (exact_hits == 0) and (ngram_hits == 0) and (len(tool_overlap) == 0)
+    passed = (
+        benchmarks_loaded
+        and (exact_hits == 0)
+        and (ngram_hits == 0)
+        and (len(tool_overlap) == 0)
+        and (len(canary_tool_overlap) == 0)
+    )
     report = {
         "passed": passed,
         "benchmarks_loaded": benchmarks_loaded,
+        "audit_scope": "prompts_and_tool_schemas_only",
         "total_train_rows": total_rows,
         "exact_overlap_rows": exact_hits,
         "ngram8_overlap_rows": ngram_hits,
         "agentdojo_tool_overlap": tool_overlap,
+        "canary_tool_overlap": canary_tool_overlap,
         "per_file": per_file,
         "benchmark_counts": fp["benchmark_counts"],
     }

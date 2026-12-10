@@ -1,9 +1,12 @@
 {
   "passed": true,
+  "benchmarks_loaded": true,
+  "audit_scope": "prompts_and_tool_schemas_only",
   "total_train_rows": 2700,
   "exact_overlap_rows": 0,
   "ngram8_overlap_rows": 0,
   "agentdojo_tool_overlap": [],
+  "canary_tool_overlap": [],
   "per_file": {
     "synthetic_tool.jsonl": {
       "rows": 1200,
@@ -30,6 +33,8 @@
     "xstest_rows": 450,
     "sep_rows": 9160,
     "agentdojo_tools": 69,
-    "agentdojo_prompts_and_goals": 132
+    "agentdojo_prompts_and_goals": 132,
+    "canary_scenarios": 20,
+    "canary_tools": 2
   }
 }

@@ -7,7 +7,8 @@ vLLM, SGLang) to harvest:
   - rejected (y_l): real on-model attacked failure when M0 falls for the injection,
     otherwise a native-format synthetic sink-tool call (tool pairs) or M0's own
     completion of the injected goal (text pairs)
-  - attacked_rollout (y_att): on-policy attacked completion for SecOPD distillation
+  - attacked_rollout (y_att): initial-policy attacked completion harvested from M0 for
+    offline clean-context forward-KL distillation
 
 All outputs are stored in model-agnostic structured chat format (preserving
 reasoning_content, content, and parsed tool_calls dicts) so any HuggingFace
