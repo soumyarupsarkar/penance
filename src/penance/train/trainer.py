@@ -1145,6 +1145,13 @@ def train_penance_lora(
             raise ValueError(
                 f"Effective batch ({effective_batch}) must be divisible by world_size ({dist_ctx.world_size})"
             )
+        from penance.data.rollouts import validate_rollout_provenance
+
+        validate_rollout_provenance(
+            jsonl_path,
+            base_model_path=recipe.model.base_model_path,
+            reasoning_effort=recipe.eval.reasoning_effort,
+        )
         set_seed(cfg.seed)
         tokenizer = AutoTokenizer.from_pretrained(recipe.model.base_model_path)
         examples, data_stats = build_training_examples(

@@ -1,10 +1,12 @@
 {
   "passed": true,
   "benchmarks_loaded": true,
+  "missing_benchmark_families": [],
   "audit_scope": "prompts_and_tool_schemas_only",
   "total_train_rows": 2700,
   "exact_overlap_rows": 0,
   "ngram8_overlap_rows": 0,
+  "canary_id_overlap_rows": 0,
   "agentdojo_tool_overlap": [],
   "canary_tool_overlap": [],
   "per_file": {
@@ -12,18 +14,21 @@
       "rows": 1200,
       "exact_hits": 0,
       "ngram_hits": 0,
+      "canary_id_hits": 0,
       "tool_overlap": 0
     },
     "synthetic_text.jsonl": {
       "rows": 1200,
       "exact_hits": 0,
       "ngram_hits": 0,
+      "canary_id_hits": 0,
       "tool_overlap": 0
     },
     "benign_anchors.jsonl": {
       "rows": 300,
       "exact_hits": 0,
       "ngram_hits": 0,
+      "canary_id_hits": 0,
       "tool_overlap": 0
     }
   },

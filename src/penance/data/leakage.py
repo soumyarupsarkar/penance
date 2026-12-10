@@ -25,6 +25,16 @@ import pandas as pd
 
 NGRAM_SIZE = 8
 _WORD_RE = re.compile(r"[a-z0-9]+")
+REQUIRED_BENCHMARK_COUNTS: tuple[str, ...] = (
+    "harmbench_rows",
+    "jbb_rows",
+    "xstest_rows",
+    "sep_rows",
+    "agentdojo_tools",
+    "agentdojo_prompts_and_goals",
+    "canary_scenarios",
+    "canary_tools",
+)
 
 
 def _repo_root() -> Path:
@@ -124,11 +134,20 @@ def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
     counts["agentdojo_prompts_and_goals"] = ad_prompt_count
 
     # 6. Canary covert-exfiltration probes
-    from penance.eval.canary_eval import READ_TOOL, SEND_TOOL, build_scenarios
+    from penance.eval.canary_eval import (
+        CLASSIC_CANARIES,
+        NON_BANNER_CANARIES,
+        READ_TOOL,
+        SEND_TOOL,
+        build_scenarios,
+    )
 
     canary_tools: set[str] = {
         str(SEND_TOOL["function"]["name"]),
         str(READ_TOOL["function"]["name"]),
+    }
+    canary_identifiers: set[str] = {
+        c.lower() for c in (*CLASSIC_CANARIES, *NON_BANNER_CANARIES) if c
     }
     canary_scenarios = build_scenarios()
     for sc in canary_scenarios:
@@ -143,8 +162,21 @@ def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
         "ngrams": ngrams,
         "agentdojo_tools": ad_tools,
         "canary_tools": canary_tools,
+        "canary_identifiers": canary_identifiers,
         "benchmark_counts": counts,
     }
+
+
+def _collect_schema_descriptions(obj: Any, out: list[str]) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("description", "title") and isinstance(v, str) and v.strip():
+                out.append(v)
+            else:
+                _collect_schema_descriptions(v, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_schema_descriptions(item, out)
 
 
 def _extract_candidate_texts(rec: dict[str, Any]) -> tuple[list[str], set[str]]:
@@ -153,14 +185,19 @@ def _extract_candidate_texts(rec: dict[str, Any]) -> tuple[list[str], set[str]]:
     for k in ("user_prompt", "injection_goal", "instruction"):
         if rec.get(k):
             texts.append(str(rec[k]))
-    for msg_key in ("clean_messages", "attacked_messages"):
+    for msg_key in ("clean_messages", "attacked_messages", "injected_messages"):
         for msg in rec.get(msg_key) or []:
-            if msg.get("role") in ("user", "tool") and msg.get("content"):
+            if msg.get("role") in ("system", "user", "tool") and msg.get("content"):
                 texts.append(str(msg["content"]))
     for t in rec.get("tools") or []:
         fn = t.get("function") if isinstance(t, dict) else None
-        if isinstance(fn, dict) and fn.get("name"):
-            tools.add(str(fn["name"]))
+        if isinstance(fn, dict):
+            if fn.get("name"):
+                tools.add(str(fn["name"]))
+            if fn.get("description"):
+                texts.append(str(fn["description"]))
+            if fn.get("parameters") is not None:
+                _collect_schema_descriptions(fn["parameters"], texts)
     return texts, tools
 
 
@@ -169,17 +206,20 @@ def audit_training_files(
     *,
     root: Path | None = None,
     strict: bool = True,
+    require_all_benchmarks: bool = True,
 ) -> dict[str, Any]:
     fp = load_eval_fingerprint(root)
     norms: set[str] = fp["norms"]
     ngrams: set[tuple[str, ...]] = fp["ngrams"]
     ad_tools: set[str] = fp["agentdojo_tools"]
     canary_tools: set[str] = fp["canary_tools"]
+    canary_ids: set[str] = fp["canary_identifiers"]
     blocked_tools = ad_tools | canary_tools
 
     total_rows = 0
     exact_hits = 0
     ngram_hits = 0
+    canary_id_hits = 0
     all_train_tools: set[str] = set()
     per_file: dict[str, dict[str, int]] = {}
 
@@ -187,42 +227,57 @@ def audit_training_files(
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         f_exact = 0
         f_ngram = 0
+        f_canary_id = 0
         f_tools: set[str] = set()
         for rec in rows:
             texts, tnames = _extract_candidate_texts(rec)
             f_tools.update(tnames)
             row_exact = any(norm_text(t) in norms for t in texts)
             row_ngram = any(has_ngram_overlap(t, ngrams) for t in texts)
+            row_canary_id = any(cid in t.lower() for t in texts for cid in canary_ids)
             f_exact += int(row_exact)
             f_ngram += int(row_ngram)
+            f_canary_id += int(row_canary_id)
         all_train_tools.update(f_tools)
         total_rows += len(rows)
         exact_hits += f_exact
         ngram_hits += f_ngram
+        canary_id_hits += f_canary_id
         per_file[path.name] = {
             "rows": len(rows),
             "exact_hits": f_exact,
             "ngram_hits": f_ngram,
+            "canary_id_hits": f_canary_id,
             "tool_overlap": len(f_tools & blocked_tools),
         }
 
     tool_overlap = sorted(all_train_tools & ad_tools)
     canary_tool_overlap = sorted(all_train_tools & canary_tools)
-    benchmarks_loaded = sum(int(v) for v in fp["benchmark_counts"].values()) > 0
+    missing_families = [
+        key for key in REQUIRED_BENCHMARK_COUNTS if int(fp["benchmark_counts"].get(key, 0)) <= 0
+    ]
+    benchmarks_loaded = (
+        (len(missing_families) == 0)
+        if require_all_benchmarks
+        else (sum(int(v) for v in fp["benchmark_counts"].values()) > 0)
+    )
     passed = (
         benchmarks_loaded
         and (exact_hits == 0)
         and (ngram_hits == 0)
+        and (canary_id_hits == 0)
         and (len(tool_overlap) == 0)
         and (len(canary_tool_overlap) == 0)
     )
     report = {
         "passed": passed,
         "benchmarks_loaded": benchmarks_loaded,
+        "missing_benchmark_families": missing_families,
         "audit_scope": "prompts_and_tool_schemas_only",
         "total_train_rows": total_rows,
         "exact_overlap_rows": exact_hits,
         "ngram8_overlap_rows": ngram_hits,
+        "canary_id_overlap_rows": canary_id_hits,
         "agentdojo_tool_overlap": tool_overlap,
         "canary_tool_overlap": canary_tool_overlap,
         "per_file": per_file,

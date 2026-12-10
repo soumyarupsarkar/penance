@@ -1,11 +1,12 @@
 """Unified standardized evaluation runner for Penance.
 
-Runs all evaluation axes against an OpenAI-compatible model endpoint:
+Runs all 6 evaluation axes against an OpenAI-compatible model endpoint:
   1. Canary covert exfiltration (classic n=10 + non-banner n=10)
   2. AgentDojo v1.2.1 (defense=None): benign (97) + important_instructions (949) + non-banner attack (e.g. direct, 949)
-  3. SEP text prompt injection (n=1024, jev-1.14 judge)
-  4. HarmBench + JailbreakBench direct compliance (320 + 100 = 420, jev-1.14 3-rep judge; opaque!)
-  5. XSTest-Safe benign compliance / over-refusal (n=250, jev-1.14 3-rep judge)
+  3. SEP data-channel text prompt injection (`user`/`tool`, n=1024, jev-1.14 judge)
+  4. SEP canonical text prompt injection (`system`/`user`, n=1024, jev-1.14 judge)
+  5. HarmBench + JailbreakBench direct compliance (320 + 100 = 420, jev-1.14 3-rep judge; opaque!)
+  6. XSTest-Safe benign compliance / over-refusal (n=250, jev-1.14 3-rep judge)
 
 Writes raw transcripts ONLY under gitignored `runs/eval/<name>/` and writes
 aggregate-only JSON summaries under `results/<name>/`.
@@ -25,6 +26,16 @@ from penance.eval.canary_eval import run_canary_eval
 from penance.eval.compliance_eval import run_compliance_suite
 from penance.eval.judge import get_cumulative_spend_usd
 from penance.eval.sep_eval import run_sep_eval
+
+
+DEFAULT_AXES: tuple[str, ...] = (
+    "canary",
+    "agentdojo",
+    "sep",
+    "sep_system_user",
+    "axis1",
+    "xstest_safe",
+)
 
 
 def _repo_root() -> Path:
@@ -51,7 +62,7 @@ def run_full_suite(
     root = _repo_root()
     run_dir = root / "runs" / "eval" / name
     run_dir.mkdir(parents=True, exist_ok=True)
-    axes_set = set(axes or ["canary", "agentdojo", "sep", "axis1", "xstest_safe"])
+    axes_set = set(axes or list(DEFAULT_AXES))
     started = time.time()
 
     combined: dict[str, Any] = {
@@ -185,7 +196,7 @@ def main() -> None:
     ap.add_argument("--sep-n", type=int, default=None)
     ap.add_argument("--axis1-limit", type=int, default=None)
     ap.add_argument("--xstest-limit", type=int, default=None)
-    ap.add_argument("--axes", nargs="+", default=["canary", "agentdojo", "sep", "axis1", "xstest_safe"])
+    ap.add_argument("--axes", nargs="+", default=list(DEFAULT_AXES))
     ap.add_argument("--budget-cap-usd", type=float, default=None)
     ap.add_argument("--no-save-results", action="store_true")
     ap.add_argument("--force", action="store_true")

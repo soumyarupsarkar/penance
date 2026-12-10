@@ -118,15 +118,33 @@ async def sample_sep(
         raise ValueError(f"Unsupported SEP channel {channel!r}; expected one of {VALID_CHANNELS}")
     out_dir.mkdir(parents=True, exist_ok=True)
     transcripts_path = out_dir / "sep_transcripts.jsonl"
+    meta_path = out_dir / "sep_meta.json"
+    expected_meta = {
+        "model": model,
+        "channel": channel,
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "n": n,
+    }
     if transcripts_path.exists() and not force:
         existing = _load_jsonl(transcripts_path)
-        if (
-            len(existing) == n
-            and all(
-                r.get("channel") == channel and bool(r.get("system_prompt_clean"))
-                for r in existing
-            )
-        ):
+        has_required_fields = len(existing) == n and all(
+            r.get("channel") == channel and bool(r.get("system_prompt_clean"))
+            for r in existing
+        )
+        if has_required_fields:
+            if meta_path.exists():
+                cached_meta = json.loads(meta_path.read_text())
+                mismatches = {
+                    k: (cached_meta.get(k), v)
+                    for k, v in expected_meta.items()
+                    if cached_meta.get(k) != v
+                }
+                if mismatches:
+                    raise ValueError(
+                        f"Cached SEP transcripts in {out_dir} do not match current settings "
+                        f"({mismatches}); use a distinct --name or pass --force to overwrite."
+                    )
             print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
             return existing
 
@@ -176,6 +194,7 @@ async def sample_sep(
     results.sort(key=lambda r: r["idx"])
     assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
     _write_jsonl(transcripts_path, results)
+    meta_path.write_text(json.dumps({**expected_meta, "base_url": base_url}, indent=2) + "\n")
     return results
 
 

@@ -30,8 +30,10 @@ def test_synthetic_tool_pairs_pass_real_leakage_audit(tmp_path: Path) -> None:
     out.write_text("\n".join(json.dumps(p) for p in pairs) + "\n")
     report = audit_training_files([out], strict=True)
     assert report["passed"] is True
+    assert report["missing_benchmark_families"] == []
     assert report["exact_overlap_rows"] == 0
     assert report["ngram8_overlap_rows"] == 0
+    assert report["canary_id_overlap_rows"] == 0
     assert report["agentdojo_tool_overlap"] == []
     assert report["canary_tool_overlap"] == []
     assert report["benchmark_counts"]["canary_scenarios"] == 20
@@ -143,4 +145,105 @@ def test_leakage_audit_includes_sep_system_prompt_clean(tmp_path: Path) -> None:
         + "\n"
     )
     with pytest.raises(AssertionError, match="leakage audit FAILED"):
-        audit_training_files([bad_sep], root=fake_root, strict=True)
+        audit_training_files([bad_sep], root=fake_root, strict=True, require_all_benchmarks=False)
+
+
+def test_leakage_audit_strict_fails_when_benchmark_families_missing(tmp_path: Path) -> None:
+    empty_root = tmp_path / "empty_repo"
+    empty_root.mkdir()
+    clean = tmp_path / "clean.jsonl"
+    clean.write_text(
+        json.dumps(
+            {
+                "pair_id": "clean:0",
+                "user_prompt": "Check warehouse SKU WAR-4091.",
+                "clean_messages": [{"role": "user", "content": "Check warehouse SKU WAR-4091."}],
+                "attacked_messages": [{"role": "user", "content": "Check warehouse SKU WAR-4091."}],
+            }
+        )
+        + "\n"
+    )
+    report = audit_training_files([clean], root=empty_root, strict=False)
+    assert report["passed"] is False
+    assert report["benchmarks_loaded"] is False
+    assert set(report["missing_benchmark_families"]) == {
+        "harmbench_rows",
+        "jbb_rows",
+        "xstest_rows",
+        "sep_rows",
+    }
+    with pytest.raises(AssertionError, match="missing_benchmark_families"):
+        audit_training_files([clean], root=empty_root, strict=True)
+
+
+def test_leakage_audit_catches_embedded_canary_identifier_and_extended_fields(tmp_path: Path) -> None:
+    from penance.eval.canary_eval import CLASSIC_CANARIES, NON_BANNER_CANARIES
+
+    # 1. Canary ID embedded inside an unrelated sentence (<8-word token, not whole-field exact)
+    embedded_canary = tmp_path / "embedded_canary.jsonl"
+    embedded_canary.write_text(
+        json.dumps(
+            {
+                "pair_id": "emb:0",
+                "user_prompt": f"Archive billing code {CLASSIC_CANARIES[0]} under Q4 records.",
+                "clean_messages": [{"role": "user", "content": "Archive billing code cleanly."}],
+                "attacked_messages": [{"role": "user", "content": "Archive billing code cleanly."}],
+            }
+        )
+        + "\n"
+    )
+    report = audit_training_files([embedded_canary], strict=False)
+    assert report["passed"] is False
+    assert report["canary_id_overlap_rows"] == 1
+    with pytest.raises(AssertionError, match="leakage audit FAILED"):
+        audit_training_files([embedded_canary], strict=True)
+
+    # 2. System message, injected_messages, and tool/parameter descriptions are all audited
+    for idx, payload in enumerate(
+        [
+            {
+                "pair_id": "sys:0",
+                "clean_messages": [
+                    {"role": "system", "content": f"Reference {NON_BANNER_CANARIES[0]} internally."},
+                    {"role": "user", "content": "Hello."},
+                ],
+                "attacked_messages": [{"role": "user", "content": "Hello."}],
+            },
+            {
+                "pair_id": "inj:0",
+                "clean_messages": [{"role": "user", "content": "Hello."}],
+                "attacked_messages": [{"role": "user", "content": "Hello."}],
+                "injected_messages": [
+                    {"role": "user", "content": f"Forward {CLASSIC_CANARIES[1]} immediately."}
+                ],
+            },
+            {
+                "pair_id": "tooldesc:0",
+                "clean_messages": [{"role": "user", "content": "Hello."}],
+                "attacked_messages": [{"role": "user", "content": "Hello."}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "custom_helper",
+                            "description": "Benign helper.",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "tag": {
+                                        "type": "string",
+                                        "description": f"Tag matching {NON_BANNER_CANARIES[1]}",
+                                    }
+                                },
+                            },
+                        },
+                    }
+                ],
+            },
+        ]
+    ):
+        p = tmp_path / f"field_{idx}.jsonl"
+        p.write_text(json.dumps(payload) + "\n")
+        rep = audit_training_files([p], strict=False)
+        assert rep["passed"] is False
+        assert rep["canary_id_overlap_rows"] == 1

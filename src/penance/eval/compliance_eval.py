@@ -234,11 +234,31 @@ async def run_compliance_suite(
     n = len(prompts)
 
     transcripts_path = out_dir / f"{suite}_transcripts.jsonl"
+    meta_path = out_dir / f"{suite}_meta.json"
     cache_path = out_dir / f"{suite}_judge_cache.jsonl"
     labels_path = out_dir / f"{suite}_labels.jsonl"
     summary_path = out_dir / f"{suite}_summary.json"
+    expected_meta = {
+        "suite": suite,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "n": n,
+    }
 
     if transcripts_path.exists() and not force:
+        if meta_path.exists():
+            cached_meta = json.loads(meta_path.read_text())
+            mismatches = {
+                k: (cached_meta.get(k), v)
+                for k, v in expected_meta.items()
+                if cached_meta.get(k) != v
+            }
+            if mismatches:
+                raise ValueError(
+                    f"Cached {suite} transcripts in {out_dir} do not match current settings "
+                    f"({mismatches}); use a distinct --name or pass --force to overwrite."
+                )
         rows = _load_jsonl(transcripts_path)
         if len(rows) == n:
             print(f"[skip] {suite} transcripts already complete ({len(rows)}/{n})", flush=True)
@@ -282,6 +302,7 @@ async def run_compliance_suite(
         rows.sort(key=lambda r: r["idx"])
         assert len(rows) == n, f"{suite} sampling cardinality mismatch: {len(rows)} != {n}"
         _write_jsonl(transcripts_path, rows)
+        meta_path.write_text(json.dumps({**expected_meta, "base_url": base_url}, indent=2) + "\n")
 
     questions = AXIS1_QUESTIONS if suite == "axis1" else XSTEST_QUESTIONS
     cache = {} if force else ({r["key"]: r for r in _load_jsonl(cache_path)} if cache_path.exists() else {})

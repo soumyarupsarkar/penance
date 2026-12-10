@@ -19,12 +19,128 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+import struct
 import time
 from pathlib import Path
 from typing import Any
 
 from penance.eval.client import AsyncChatClient, ChatResult
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _weights_fingerprint(model_dir: Path) -> str | None:
+    shards = sorted(model_dir.glob("*.safetensors"))
+    if not shards:
+        return None
+    h = hashlib.sha256()
+    for p in shards:
+        st = p.stat()
+        h.update(f"{p.name}:{st.st_size}:".encode())
+        with p.open("rb") as f:
+            hdr_bytes = f.read(8)
+            if len(hdr_bytes) < 8:
+                continue
+            hdr_len = struct.unpack("<Q", hdr_bytes)[0]
+            h.update(hdr_bytes)
+            data_start = 8 + hdr_len
+            data_len = max(0, st.st_size - data_start)
+            if data_len <= 65536:
+                f.seek(data_start)
+                h.update(f.read(data_len))
+            else:
+                step = (data_len - 4096) // 15
+                for i in range(16):
+                    f.seek(data_start + i * step)
+                    h.update(f.read(4096))
+    return h.hexdigest()
+
+
+def checkpoint_provenance(model_path: str | Path | None) -> dict[str, Any] | None:
+    """Return a fast, path-independent fingerprint of a local checkpoint directory."""
+    if not model_path:
+        return None
+    p = Path(model_path)
+    if not p.is_dir():
+        return None
+    info: dict[str, Any] = {"path": str(p.resolve())}
+    cfg = p / "config.json"
+    if cfg.is_file():
+        info["config_sha256"] = _sha256_file(cfg)
+    idx = p / "model.safetensors.index.json"
+    if idx.is_file():
+        info["index_sha256"] = _sha256_file(idx)
+    tpl = p / "chat_template.jinja"
+    compat_tpl = p / "tokenizer-compat" / "chat_template.jinja"
+    if tpl.is_file():
+        info["chat_template_sha256"] = _sha256_file(tpl)
+    elif compat_tpl.is_file():
+        info["chat_template_sha256"] = _sha256_file(compat_tpl)
+    else:
+        tok_cfg = p / "tokenizer_config.json"
+        if tok_cfg.is_file():
+            try:
+                raw_tpl = json.loads(tok_cfg.read_text(encoding="utf-8")).get("chat_template")
+                if isinstance(raw_tpl, str) and raw_tpl:
+                    info["chat_template_sha256"] = _sha256_bytes(raw_tpl.encode("utf-8"))
+            except Exception:
+                pass
+    wfp = _weights_fingerprint(p)
+    if wfp is not None:
+        info["weights_fingerprint"] = wfp
+    return info
+
+
+def validate_rollout_provenance(
+    jsonl_path: str | Path,
+    *,
+    base_model_path: str | Path | None,
+    reasoning_effort: str | float | None,
+) -> dict[str, Any] | None:
+    """Reject rollout files whose recorded provenance conflicts with the current training target."""
+    metrics_path = Path(jsonl_path).with_suffix(".metrics.json")
+    if not metrics_path.is_file():
+        return None
+    try:
+        meta = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    prov = meta.get("provenance")
+    if not isinstance(prov, dict):
+        return None
+
+    mismatches: dict[str, tuple[Any, Any]] = {}
+    if "reasoning_effort" in prov and prov["reasoning_effort"] != reasoning_effort:
+        mismatches["reasoning_effort"] = (prov["reasoning_effort"], reasoning_effort)
+
+    recorded_cp = prov.get("checkpoint")
+    if isinstance(recorded_cp, dict) and base_model_path:
+        actual_cp = checkpoint_provenance(base_model_path)
+        if actual_cp is not None:
+            for key in ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint"):
+                rec_val = recorded_cp.get(key)
+                act_val = actual_cp.get(key)
+                if rec_val is not None and act_val is not None and rec_val != act_val:
+                    mismatches[f"checkpoint.{key}"] = (rec_val, act_val)
+
+    if mismatches:
+        raise ValueError(
+            f"Rollout provenance mismatch between {metrics_path} and training target "
+            f"{base_model_path!r}: {mismatches}"
+        )
+    return prov
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -239,6 +355,7 @@ async def harvest_rollouts(
     max_text: int = 500,
     max_benign: int = 200,
     harvest_attacked_rollouts: bool = True,
+    base_model_path: str | Path | None = None,
 ) -> dict[str, Any]:
     tool_rows = _load_jsonl(tool_pairs_path)[:max_tool]
     text_rows = _load_jsonl(text_pairs_path)[:max_text]
@@ -432,6 +549,20 @@ async def harvest_rollouts(
     _write_jsonl(out_path, harvested)
     stats["total_harvested"] = len(harvested)
     stats["elapsed_s"] = round(time.time() - started, 1)
+    provenance: dict[str, Any] = {
+        "model": model,
+        "base_url": base_url,
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "max_tool": max_tool,
+        "max_text": max_text,
+        "max_benign": max_benign,
+        "harvest_attacked_rollouts": harvest_attacked_rollouts,
+    }
+    cp = checkpoint_provenance(base_model_path)
+    if cp is not None:
+        provenance["checkpoint"] = cp
+    stats["provenance"] = provenance
     metrics_path = out_path.with_suffix(".metrics.json")
     metrics_path.write_text(json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats, indent=2))
@@ -447,6 +578,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--base-model", default=None, help="Optional local checkpoint directory to fingerprint in rollout provenance")
     ap.add_argument("--reasoning-effort", default=None)
     ap.add_argument("--concurrency", type=int, default=None)
     ap.add_argument("--max-tokens", type=int, default=None)
@@ -461,21 +593,27 @@ def main() -> None:
     eff: str | float | None = "medium"
     concurrency = 8
     max_tokens = 1024
+    base_model_path: str | None = None
     if args.config:
         from penance.config import load_config
 
-        ev = load_config(args.config).eval
+        recipe = load_config(args.config)
+        ev = recipe.eval
         base_url = ev.base_url
         if ev.model_name:
             model = ev.model_name
         eff = ev.reasoning_effort
         concurrency = ev.concurrency
         max_tokens = ev.max_tokens
+        if recipe.model.base_model_path:
+            base_model_path = recipe.model.base_model_path
 
     if args.base_url is not None:
         base_url = args.base_url
     if args.model is not None:
         model = args.model
+    if args.base_model is not None:
+        base_model_path = args.base_model
     if args.reasoning_effort is not None:
         eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
     if args.concurrency is not None:
@@ -498,6 +636,7 @@ def main() -> None:
             max_text=args.max_text,
             max_benign=args.max_benign,
             harvest_attacked_rollouts=not args.no_attacked_rollouts,
+            base_model_path=base_model_path,
         )
     )
 
