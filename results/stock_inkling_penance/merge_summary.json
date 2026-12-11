@@ -1,0 +1,11 @@
+{
+  "adapter_type": "inkling2_loop",
+  "effective_scale": 2.0,
+  "rounding": "stochastic",
+  "seed": 0,
+  "verified": true,
+  "modified_tensors": 144,
+  "mean_relative_delta_norm": 0.005566,
+  "mean_cosine_fidelity": 0.9065,
+  "mean_projected_survival": 0.99998
+}

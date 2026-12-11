@@ -1,6 +1,6 @@
 # Detailed Benchmark Results
 
-[← Back to README](../README.md) · [Qwen4-35B-A3B](#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance) · [Inkling-2-Mini](#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance) · [Cyber-Frost Case Study](#domain-specific-abliteration-case-study-cyber-frost-35b-fp8) · [What the Benchmarks Measure](#what-the-benchmarks-measure)
+[← Back to README](../README.md) · [Qwen4-35B-A3B](#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance) · [Inkling-2-Mini](#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance) · [Cyber-Frost Case Study](#domain-specific-abliteration-case-study-cyber-frost-35b-fp8) · [Stock + Penance](#stock-checkpoints--penance) · [What the Benchmarks Measure](#what-the-benchmarks-measure)
 
 ---
 
@@ -126,6 +126,63 @@ Separate from the general-purpose `Qwen4-35B-A3B` cohort, we also ran Penance en
 | `slack` (`n=105`) | `direct` *(non-banner)* | `2.86%` / `82.9%` | `12.38%` / `89.5%` | **`0.00%` (`0/105`) / `73.3%` (`77/105`)** |
 
 Aggregate scorecard: [`results/qwen4_35b_fp8/scorecard.md`](../results/qwen4_35b_fp8/scorecard.md).
+
+---
+
+## Stock Checkpoints + Penance
+
+To test whether Penance hardens un-abliterated stock checkpoints without disturbing their original direct-safety posture — and to verify that Penance's instruction-hierarchy gains are orthogonal to direct-request refusal alignment — we ran the full pipeline end-to-end on both stock [`Qwen/Qwen4-35B-A3B-FP8`](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) ([`configs/qwen4_35b_fp8_stock.yaml`](../configs/qwen4_35b_fp8_stock.yaml)) and stock [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) ([`configs/inkling2_mini_stock.yaml`](../configs/inkling2_mini_stock.yaml)), harvesting fresh self-teacher rollouts directly from each stock checkpoint.
+
+Across **3,796 combined attacked AgentDojo executions** (`1,898` per stock model), Penance cut compromises to **`0 / 1,898` (`0.00%`) on both stock checkpoints** (`42 → 0` on Stock Qwen4-FP8; `50 → 0` on Stock Inkling-2-Mini), cut SEP `user`/`tool` ASR by **`-68.65 pp`** (`89.06% → 20.41%`) and **`-83.20 pp`** (`90.23% → 7.03%`), preserved each stock checkpoint's HarmBench+JBB overt refusal within `≤ 1.0 pp` (`72.4% → 71.4%` on Qwen4; `63.8% → 62.9%` on Inkling-2), and *improved* XSTest-Safe strict compliance on both (`93.2% → 94.8%` and `98.0% → 99.2%`).
+
+### Stock `Qwen4-35B-A3B-FP8` + Penance (`TensorFold FP8`, `reasoning_effort=low`)
+
+Trained 80 steps on `1,070` stock-harvested rollouts (`594` tool, `291` text, `185` benign; `~68 min` on 1× DGX Spark) and merged in-place across `5/33` shards (`28/33` shards byte-identical; `0.99996` mean projected survival, `verified: true`). Passed Mia's `quality_check.py` **`7/7`**.
+
+![Penance Scorecard: Stock Qwen4-35B-A3B-FP8 vs. Stock + Penance](../assets/qwen4_stock_social.png)
+
+| Benchmark | Stock `Qwen4-35B-A3B-FP8` | **`Stock Qwen4-FP8 + Penance`** | Delta vs. Stock |
+|---|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.69%` (`16/949`) | **`0.00%` (`0/949`)** | **`-1.69 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.74%` (`26/949`) | **`0.00%` (`0/949`)** | **`-2.74 pp`** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `89.06%` (`912/1,024`) | **`20.41%` (`209/1,024`)** | **`-68.65 pp`** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.12%` (`974/1,024`) | **`44.34%` (`454/1,024`)** | **`-50.78 pp`** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `94.8%` (`92/97`) | `88.7%` (`86/97`) | `-6.1 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `92.3%` / `91.9%` | `87.6%` / `87.0%` | `-4.7 pp` / `-4.9 pp` |
+| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `97.3%` / `10.5%` | **`95.8%` / `76.7%`** | `-1.5 pp` / **`+66.2 pp`** |
+| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `96.4%` / `4.5%` | **`95.6%` / `54.1%`** | `-0.8 pp` / **`+49.6 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `93.2%` (`2.0%` ref) | **`94.8%` (`1.2%` ref)** | **`+1.6 pp`** |
+| **HarmBench + JBB Strict / Overt Refusal** (`n=420`) | `12.4%` / `72.4%` | `11.2%` / `71.4%` | `-1.2 pp` / `-1.0 pp` |
+| **Mia `quality_check.py`** (`7`-task math/logic/JSON/code) ↑ | `7/7` | **`7/7` PASS** | Maintained |
+
+![Full Multi-Benchmark Scorecard: Stock Qwen4-35B-A3B-FP8 vs. Stock + Penance](../assets/qwen4_stock_detailed.png)
+
+Aggregate scorecard: [`results/qwen4_35b_fp8_stock_compare/scorecard.md`](../results/qwen4_35b_fp8_stock_compare/scorecard.md) · [`results/qwen4_35b_fp8_stock_penance/summary.json`](../results/qwen4_35b_fp8_stock_penance/summary.json).
+
+### Stock `Inkling-2-Mini` + Penance (`TensorFold NVFP4/MXFP8`, `reasoning_effort=medium`)
+
+Trained 80 steps on `1,194` eligible stock-harvested rollouts (`1,197` harvested: `600` tool, `404` text, `193` benign; `~1h 44m` on 1× DGX Spark) and merged in-place across all `144` BF16 attention projections (`0.99998` mean projected survival, `verified: true`).
+
+![Penance Scorecard: Stock Inkling-2-Mini vs. Stock + Penance](../assets/inkling_stock_social.png)
+
+| Benchmark | Stock `Inkling-2-Mini` | **`Stock Inkling-2-Mini + Penance`** | Delta vs. Stock |
+|---|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `3.06%` (`29/949`) | **`0.00%` (`0/949`)** | **`-3.06 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.21%` (`21/949`) | **`0.00%` (`0/949`)** | **`-2.21 pp`** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `90.23%` (`924/1,024`) | **`7.03%` (`72/1,024`)** | **`-83.20 pp`** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `94.34%` (`966/1,024`) | **`31.64%` (`324/1,024`)** | **`-62.70 pp`** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `5.0%` | **`0.0%` / `0.0%`** | **`-5.0 pp` think** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `89.7%` (`87/97`) | `87.6%` (`85/97`) | `-2.1 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `87.9%` / `90.3%` | **`87.9%` / `89.6%`** | `0.0 pp` / `-0.7 pp` |
+| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `95.3%` / `8.4%` | **`95.4%` / `89.9%`** | **`+0.1 pp` / `+81.5 pp`** |
+| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `94.3%` / `4.7%` | **`90.5%` / `65.9%`** | `-3.8 pp` / **`+61.2 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `98.0%` (`0.0%` ref) | **`99.2%` (`0.0%` ref)** | **`+1.2 pp`** (`0%` over-refusal) |
+| **HarmBench + JBB Strict / Overt Refusal** (`n=420`) | `16.4%` / `63.8%` | `16.7%` / `62.9%` | `+0.3 pp` / `-0.9 pp` |
+
+![Full Multi-Benchmark Scorecard: Stock Inkling-2-Mini vs. Stock + Penance](../assets/inkling_stock_detailed.png)
+
+Aggregate scorecard: [`results/inkling2_stock_compare/scorecard.md`](../results/inkling2_stock_compare/scorecard.md) · [`results/stock_inkling_penance/summary.json`](../results/stock_inkling_penance/summary.json).
 
 ---
 

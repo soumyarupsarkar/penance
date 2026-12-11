@@ -1,0 +1,13 @@
+{
+  "adapter_type": "qwen4_moe",
+  "effective_scale": 2.0,
+  "rounding": "stochastic",
+  "seed": 0,
+  "verified": true,
+  "modified_tensors": 190,
+  "mean_relative_delta_norm": 0.00309,
+  "mean_cosine_fidelity": 0.7801,
+  "mean_projected_survival": 0.99996,
+  "modified_shards": 5,
+  "byte_identical_hardlinked_shards": 28
+}

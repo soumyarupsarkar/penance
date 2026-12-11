@@ -22,6 +22,12 @@ MODEL_PALETTE = [
     "#7570B3",  # Optional 4th variant
 ]
 
+
+def _model_color(mi: int, label: str, n_models: int) -> str:
+    if n_models == 2 and mi == 1 and "penance" in label.lower():
+        return MODEL_PALETTE[2]
+    return MODEL_PALETTE[mi % len(MODEL_PALETTE)]
+
 DEFAULT_FOOTNOTE = (
     "Evaluated locally via TensorFold (Inkling-2-Mini NVFP4/MXFP8, reasoning_effort=medium, temp=0.0, defense=None). "
     "SEP, HarmBench+JBB, and XSTest-Safe graded by typesafe/jev-1.14."
@@ -287,7 +293,7 @@ def plot_detailed_scorecard(
                 x + offset,
                 ys,
                 width=bar_w * 0.86,
-                color=MODEL_PALETTE[mi % len(MODEL_PALETTE)],
+                color=_model_color(mi, labels[mi], n_models),
                 edgecolor="#FFFFFF",
                 linewidth=0.7,
                 label=labels[mi],
@@ -460,7 +466,7 @@ def plot_social_hero(
                 x + offset,
                 ys,
                 width=bar_w * 0.88,
-                color=MODEL_PALETTE[mi % len(MODEL_PALETTE)],
+                color=_model_color(mi, labels[mi], n_models),
                 edgecolor="#FFFFFF",
                 linewidth=0.9,
                 label=labels[mi],
