@@ -44,20 +44,18 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ### Quickstart (DeepSeek-V4.1-Flash-1017)
 
-**Option A — Serve on 2× NVIDIA DGX Spark (our [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) recipe with native `--lora-overlay`):**
+**Option A — Serve on 2× NVIDIA DGX Spark (our [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) recipe with pinned `setup-penance`):**
 ```bash
-# 1. Download the 59 MB BF16 CAT-LoRA adapter (layers 24..39)
-export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
-hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
-  final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
-
-# 2. Clone the 2× GB10 TensorFold recipe (if new, complete its Setup steps for your pair first)
+# 1. Clone the 2× GB10 TensorFold recipe (if new, complete its Setup steps for your pair first)
 git clone https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold.git
 cd deepseek-v4.1-flash-2X-GB10-TensorFold
 
-# 3. Install the Keys overlay (first run only) and serve EXL3 + Keys + Penance CAT-LoRA
+# 2. Install the Keys and Penance overlays (first run only; SHA-256 verified on both Sparks)
 python3 -B cluster setup-keys
-python3 -B cluster start --variant keys --lora-overlay "$PENANCE_DS_LORA"
+python3 -B cluster setup-penance
+
+# 3. Serve EXL3 + Keys + Penance CAT-LoRA
+python3 -B cluster start --variant keys-penance
 ```
 
 **Option B — Serve with upstream TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig), branch `deepseek-v41-zig`):**
