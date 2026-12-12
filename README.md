@@ -51,11 +51,12 @@ export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
 
-# 2. Clone the 2× GB10 TensorFold recipe (follow its Setup & Optional Keys guides if not already configured)
+# 2. Clone the 2× GB10 TensorFold recipe (if new, complete its Setup steps for your pair first)
 git clone https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold.git
 cd deepseek-v4.1-flash-2X-GB10-TensorFold
 
-# 3. Serve EXL3 + Keys with the Penance CAT-LoRA overlay (stages & SHA-256 verifies on both Sparks)
+# 3. Install the Keys overlay (first run only) and serve EXL3 + Keys + Penance CAT-LoRA
+python3 -B cluster setup-keys
 python3 -B cluster start --variant keys --lora-overlay "$PENANCE_DS_LORA"
 ```
 
