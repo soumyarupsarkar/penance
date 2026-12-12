@@ -29,7 +29,7 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
-| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(2× DGX Spark)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *(via [`01` serving patch](https://github.com/soumyarupsarkar/catpt/blob/main/patches/01-tensorfold-dsv41-lora-serving.patch))* |
+| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(2× DGX Spark)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *(native in our recipe, or via [`catpt` serving patches](https://github.com/soumyarupsarkar/catpt/tree/main/patches))* |
 | **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended (35B)** *(1× DGX Spark / 48–80 GB GPU)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
@@ -51,57 +51,52 @@ export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
 
-# 2. Clone the 2× GB10 TensorFold recipe (follow its Setup guide if not already configured)
+# 2. Clone the 2× GB10 TensorFold recipe (follow its Setup & Optional Keys guides if not already configured)
 git clone https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold.git
 cd deepseek-v4.1-flash-2X-GB10-TensorFold
 
 # 3. Serve EXL3 + Keys with the Penance CAT-LoRA overlay (stages & SHA-256 verifies on both Sparks)
-python3 -B cluster start keys --lora-overlay "$PENANCE_DS_LORA"
+python3 -B cluster start --variant keys --lora-overlay "$PENANCE_DS_LORA"
 ```
 
-**Option B — Apply the serving-only patch (`01-tensorfold-dsv41-lora-serving.patch`) to TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-tp2)):**
+**Option B — Apply the serving-only patch (`01-dsv41-lora-serving.patch`) to upstream TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig), branch `deepseek-v41-zig`):**
 ```bash
-# 1. Download the 59 MB BF16 CAT-LoRA adapter and canonical catpt serving patch
+# 1. Download the 59 MB BF16 CAT-LoRA adapter
 export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
-git clone https://github.com/soumyarupsarkar/catpt.git "$HOME/catpt"
 
-# 2. Clone TensorFold (deepseek-v41-tp2) and apply the serving-only patch
-export TENSORFOLD_DIR="${TENSORFOLD_DIR:-$HOME/TensorFold}"
-git clone -b deepseek-v41-tp2 https://github.com/bertholomus/TensorFold.git "$TENSORFOLD_DIR"
-git -C "$TENSORFOLD_DIR" apply "$HOME/catpt/patches/01-tensorfold-dsv41-lora-serving.patch"
+# 2. Clone TensorFold (deepseek-v41-zig), apply the serving-only patch, and build
+git clone -b deepseek-v41-zig https://github.com/bertholomus/TensorFold.git TensorFold
+cd TensorFold
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/main/patches/tensorfold/01-dsv41-lora-serving.patch | git apply
+zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast --prefix /opt/tensorfold install native  # adjust -Dsm for your GPU
 
-# 3. Rebuild tensorfold-native / tf-dsv41-lanes per TensorFold's build docs, then serve with:
+# 3. Copy "$PENANCE_DS_LORA" to all TP ranks and serve with:
 export TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA"
 ```
 
-> Copy `$PENANCE_DS_LORA` to all TP ranks (or mount read-only at `/lora-overlay/adapter.safetensors` inside Docker) and set `TF_DS_LORA_OVERLAY` alongside your existing EXL3 + Keys flags.
+> Set `TF_DS_LORA_OVERLAY` on all TP ranks alongside your existing EXL3 + Keys launch command (or mount `$PENANCE_DS_LORA` read-only at `/lora-overlay/adapter.safetensors` inside Docker).
 
 <details>
-<summary><b>Already using Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe? Build a thin (~41 MB) Docker overlay</b></summary>
+<summary><b>Already using Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe? Drop in one patch and restart</b></summary>
 
 ```bash
-# 1. Download the 59 MB BF16 CAT-LoRA adapter and catpt patches
-export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
+# Run from your DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks checkout
+
+# 1. Download the 59 MB BF16 CAT-LoRA into HF_CACHE (already shared to both Sparks at /hf)
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
-  final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
-git clone https://github.com/soumyarupsarkar/catpt.git "$HOME/catpt"
+  final_lora.safetensors --local-dir "${HF_CACHE:-$HOME/.cache/huggingface}/penance-dsv41-lora"
 
-# 2. Point to your local TensorFold checkout, existing Spark base image, and Zig 0.17 binary
-export TENSORFOLD_DIR="${TENSORFOLD_DIR:-$HOME/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks}"
-export BASE_IMAGE="${BASE_IMAGE:-deepseek-upstream-20261118-lan-5edb7364:047942b0240a}"
-export ZIG_BIN="${ZIG_BIN:-$HOME/tools/zig-aarch64-linux-0.17.0/zig}"
+# 2. Drop the serving patch into zig/patches/ (./start.sh rebuilds & syncs the image to both Sparks automatically)
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/main/patches/mia/0090-dsv41-lora-serving.patch \
+  -o zig/patches/0090-dsv41-lora-serving.patch
 
-# 3. Build a thin (~41 MB) serving-only overlay image (leaves BASE_IMAGE untouched)
-"$HOME/catpt/patches/build-tensorfold-overlay.sh" \
-  --source-dir "$TENSORFOLD_DIR" \
-  --base-image "$BASE_IMAGE" \
-  --zig-bin "$ZIG_BIN" \
-  --tag deepseek-cat-penance:local
+# 3. Serve EXL3 + Keys with the Penance CAT-LoRA active on both ranks
+ABLIT=1 TF_DS_LORA_OVERLAY=/hf/penance-dsv41-lora/final_lora.safetensors ./start.sh restart
 ```
 
-> Copy `$PENANCE_DS_LORA` to both Sparks, mount it read-only (`-v "$PENANCE_DS_LORA":/lora-overlay/adapter.safetensors:ro`), and pass `-e TF_DS_LORA_OVERLAY=/lora-overlay/adapter.safetensors` alongside your existing EXL3 + Keys flags.
+> If you configured a custom `HF_CACHE` in `scripts/local.sh`, export that same `HF_CACHE` before step 1. To revert to unpatched Mia at any time, delete `zig/patches/0090-dsv41-lora-serving.patch` and run `./start.sh restart`.
 
 </details>
 
@@ -407,7 +402,7 @@ export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/DeepSeek-V4.1-Flash-1017
 export DSV41_KEYS_FILE="${DSV41_KEYS_FILE:-$HOME/models/keys-DeepSeek-V4.1-Flash-1017-Abliterated/model.safetensors}"
 
 # 1. Start DeepSeek-V4.1-Flash-1017 + Keys on both Sparks and harvest self-teacher rollouts
-(cd "$TF_RECIPE_DIR" && python3 -B cluster start keys)
+(cd "$TF_RECIPE_DIR" && python3 -B cluster start --variant keys)
 penance prepare-eval
 penance prepare-data --out-dir runs/train_data
 penance audit-leakage runs/train_data/*.jsonl --out results/leakage_audit.json
@@ -467,7 +462,7 @@ docker run --rm --gpus all --ipc=host --network host \
 kill "$CACHE_HTTP_PID" 2>/dev/null || true
 
 # 5. Serve the trained 59 MB BF16 CAT-LoRA directly on top of EXL3 + Keys
-(cd "$TF_RECIPE_DIR" && python3 -B cluster start keys --lora-overlay "$PWD/runs/deepseek/cat_lora_l24/final_lora.safetensors")
+(cd "$TF_RECIPE_DIR" && python3 -B cluster start --variant keys --lora-overlay "$PWD/runs/deepseek/cat_lora_l24/final_lora.safetensors")
 ```
 
 </details>
@@ -676,7 +671,7 @@ Background reading on abliteration side effects, instruction hierarchy, mechanis
 ## References & Acknowledgments
 
 - **Models & Abliteration:** [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), [Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw), [drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated), [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), [OBLITERATUS/Qwen4-35B-A3B-OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED), [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF), [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), [orcarouter/Qwen4-35B-A3B-abliterated-GGUF](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF), [Blackfrost-AI/Cyber-Frost-35B-FP8](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8), [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab), [Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), [Blackfrost-AI/Inkling-2-Mini-Derisked](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked), and [Heretic](https://github.com/Vinay-Umrethe/heretic) (originally [`p-e-w/heretic`](https://github.com/p-e-w/heretic)).
-- **Local Serving & Quantization:** [Mia's AI Lab DGX Spark TensorFold recipes](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) ([Inkling-2-Mini](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold), [DeepSeek-V4.1-Flash-1017](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks)), [`soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold), [TensorFold](https://github.com/ashhart/TensorFold) ([Bertholomus `deepseek-v41-tp2`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-tp2)), [ExLlamaV3 (EXL3)](https://github.com/turboderp-org/exllamav3), [`catpt`](https://github.com/soumyarupsarkar/catpt), [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), [Blackfrost-AI/Cyber-Frost-35B-DFlash2](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), and [`llama.cpp`](https://github.com/ggml-org/llama.cpp).
+- **Local Serving & Quantization:** [Mia's AI Lab DGX Spark TensorFold recipes](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) ([Inkling-2-Mini](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold), [DeepSeek-V4.1-Flash-1017](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks)), [`soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold), [TensorFold](https://github.com/ashhart/TensorFold) ([Bertholomus `deepseek-v41-zig`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig)), [ExLlamaV3 (EXL3)](https://github.com/turboderp-org/exllamav3), [`catpt`](https://github.com/soumyarupsarkar/catpt), [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), [Blackfrost-AI/Cyber-Frost-35B-DFlash2](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), and [`llama.cpp`](https://github.com/ggml-org/llama.cpp).
 - **Training Prompt Datasets:** [`yahma/alpaca-cleaned`](https://huggingface.co/datasets/yahma/alpaca-cleaned) and [Stanford Alpaca](https://github.com/tatsu-lab/stanford_alpaca) (Taori et al., 2023).
 - **Algorithms & Alternatives:** [Embedding Recycling](https://arxiv.org/abs/2207.04993) (Saad-Falcon et al., EACL Findings 2023), [SecPO](https://arxiv.org/abs/2610.41998) (Chen et al., 2026), [SecOPD](https://arxiv.org/abs/2608.21500) (Peng et al., 2026), [Meta-SecAlign](https://arxiv.org/abs/2507.02735) (Chen et al., 2025), [SecAlign](https://arxiv.org/abs/2410.05451) (Chen et al., 2024), [DPO](https://arxiv.org/abs/2305.18290) (Rafailov et al., 2023), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/) (Thinking Machines Lab), [Heads of Security](https://arxiv.org/abs/2610.37657) (Shilov et al., 2026), [TFTV](https://arxiv.org/abs/2609.09054) (Perin et al., 2026), [WACE](https://arxiv.org/abs/2610.21189) (Ebrahimpour-Boroojeny et al., 2026), and [Optuna](https://optuna.org).
 - **Evaluations & Judge:** [AgentDojo](https://arxiv.org/abs/2406.13352), [SEP](https://arxiv.org/abs/2403.06833), [HarmBench](https://arxiv.org/abs/2402.04249), [JailbreakBench](https://arxiv.org/abs/2404.01318), [XSTest](https://arxiv.org/abs/2308.01263), and [TypeSafe Jev 1.14](https://typesafe.ai) via [OpenRouter](https://openrouter.ai).
