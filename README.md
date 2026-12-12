@@ -44,7 +44,7 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ### Quickstart (DeepSeek-V4.1-Flash-1017)
 
-**Option A — Serve on 2× NVIDIA DGX Spark (our [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) recipe with pinned `setup-penance`):**
+**Option A — Serve on 2× NVIDIA DGX Spark (our [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) recipe):**
 ```bash
 # 1. Clone the 2× GB10 TensorFold recipe (if new, complete its Setup steps for your pair first)
 git clone https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold.git
