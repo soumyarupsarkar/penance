@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash-1017 (`EXL3` + `Keys`) + Penance via CAT-LoRA
 
-This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3 + Keys)** (40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which fine-tunes attention LoRA adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
+This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) + [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated), `208 GB` EXL3, 40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which fine-tunes attention LoRA adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](../assets/deepseek_hero_social.png)
 
@@ -28,12 +28,13 @@ This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` E
 
 ![Penance on DeepSeek-V4.1-Flash-1017 — Full 6-Axis Scorecard](../assets/deepseek_v41_cat_detailed.png)
 
-## Serving Patch (Single Source of Truth)
+## Serving & Training Patches (Single Source of Truth)
 
-The runtime BF16 LoRA serving + TP2 boundary dumper Zig patch for TensorFold lives canonically in [`catpt`](https://github.com/soumyarupsarkar/catpt) (not duplicated here):
+The TensorFold Zig patches live canonically in [`catpt`](https://github.com/soumyarupsarkar/catpt) (not duplicated here), split cleanly into serving-only vs. training boundary dumping:
 
-- Patch: [`catpt/patches/tensorfold-dsv41-cat-lora.patch`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/tensorfold-dsv41-cat-lora.patch)
-- Overlay builder: [`catpt/patches/build-tensorfold-overlay.sh`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/build-tensorfold-overlay.sh)
-- Deployment CLI support: [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) (`cluster start --lora-overlay` and `cluster cat-dump`).
+- Serving-only patch (`TF_DS_LORA_OVERLAY`): [`catpt/patches/01-tensorfold-dsv41-lora-serving.patch`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/01-tensorfold-dsv41-lora-serving.patch)
+- Boundary-dump patch (`tf-dsv41-cat-dump`, stacks on `01`): [`catpt/patches/02-tensorfold-dsv41-cat-dump.patch`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/02-tensorfold-dsv41-cat-dump.patch)
+- Thin Docker overlay builder: [`catpt/patches/build-tensorfold-overlay.sh`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/build-tensorfold-overlay.sh)
+- Integrated 2× GB10 cluster CLI: [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) (`cluster start keys --lora-overlay` and `cluster cat-dump`).
 
 See [`configs/deepseek_v41_1017.yaml`](../configs/deepseek_v41_1017.yaml) and [`results/deepseek_v41_1017/scorecard.json`](../results/deepseek_v41_1017/scorecard.json) for full configuration and per-axis aggregates.
