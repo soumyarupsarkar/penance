@@ -997,3 +997,56 @@ def test_device_resolution_and_non_cuda_setup(monkeypatch):
         {"devices": [torch.device("mps")], "device_type": "mps"},
         {"devices": [torch.device("xpu", 0)], "device_type": "xpu"},
     ]
+
+
+def test_find_decoder_layers_peft_wrapped_and_tail_error():
+    """Regression: consolidated _find_decoder_layers unwraps PEFT models, keeps fallbacks, and returns None."""
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    from penance.train.trainer import _find_decoder_layers, _install_frozen_trunk
+
+    base = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=32,
+            hidden_size=16,
+            intermediate_size=32,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            max_position_embeddings=64,
+            use_cache=False,
+        )
+    )
+    wrapped = get_peft_model(
+        base,
+        LoraConfig(task_type=TaskType.CAUSAL_LM, r=2, lora_alpha=4, target_modules=["q_proj", "v_proj"]),
+    )
+
+    layers = _find_decoder_layers(wrapped)
+    assert isinstance(layers, nn.ModuleList)
+    assert len(layers) == 2
+
+    # Preserves gpt_neox.layers and top-level layers fallbacks even behind get_base_model()
+    class _NeoxHolder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gpt_neox = nn.Module()
+            self.gpt_neox.layers = nn.ModuleList([nn.Linear(4, 4), nn.Linear(4, 4)])
+
+        def get_base_model(self):
+            return self
+
+    class _TopLevelHolder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList([nn.Linear(4, 4)])
+
+    assert len(_find_decoder_layers(_NeoxHolder())) == 2
+    assert len(_find_decoder_layers(_TopLevelHolder())) == 1
+
+    # Preserves None return for non-decoder modules; tail caller raises RuntimeError
+    plain = nn.Linear(4, 4)
+    assert _find_decoder_layers(plain) is None
+    with pytest.raises(RuntimeError, match="Could not locate decoder layers ModuleList for tail_start_layer"):
+        _install_frozen_trunk(plain, 1)

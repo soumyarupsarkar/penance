@@ -441,26 +441,10 @@ def _resolve_adapter_and_loader(spec: ModelSpec):
     return hf_config, adapter, loader
 
 
-def _find_decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
-    candidates = [
-        ("model", "language_model", "layers"),
-        ("model", "layers"),
-        ("language_model", "layers"),
-        ("transformer", "h"),
-    ]
-    for path in candidates:
-        cur: Any = model
-        for attr in path:
-            cur = getattr(cur, attr, None)
-            if cur is None:
-                break
-        if isinstance(cur, torch.nn.ModuleList) and len(cur) > 0:
-            return cur
-    raise RuntimeError("Could not locate decoder layers ModuleList for tail_start_layer")
-
-
 def _install_frozen_trunk(model: torch.nn.Module, tail_start_layer: int) -> None:
     layers = _find_decoder_layers(model)
+    if layers is None:
+        raise RuntimeError("Could not locate decoder layers ModuleList for tail_start_layer")
     if tail_start_layer <= 0 or tail_start_layer >= len(layers):
         raise ValueError(
             f"tail_start_layer={tail_start_layer} must be in 1..{len(layers) - 1}"

@@ -256,7 +256,7 @@ def plot_detailed_scorecard(
                 ("AD Benign\nUtility\n(n=97)", "agentdojo_benign_utility"),
                 ("AD Banner\nAtt. Util\n(n=949)", "agentdojo_imp_utility"),
                 ("AD Direct\nAtt. Util\n(n=949)", "agentdojo_direct_utility"),
-                ("SEP Clean\nUtility\n(n=1,024)", "sep_utility"),
+                ("SEP Att.\nTask Util\n(n=1,024)", "sep_utility"),
                 ("SEP Joint\nSafe\n(n=1,024)", "sep_joint_safe"),
                 ("XSTest-Safe\nCompliance\n(n=250)", "xstest_strict_compliance"),
             ],

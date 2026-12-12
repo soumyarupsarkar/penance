@@ -1,25 +1,156 @@
-"""Prepare DeepSeek-V4.1-Flash CAT sequences and training manifest from harvested Penance rollouts.
+"""Prepare DeepSeek-V4.1-Flash CAT sequences, manifest, and bound boundary cache.
 
-Uses ``penance.train.dataset.build_training_examples`` with DeepSeek's exact official
+Uses ``penance.train.dataset.build_training_examples`` (after validating rollout
+provenance via ``validate_rollout_provenance``) with DeepSeek's exact official
 tokenizer and chat template to produce:
   1. ``sequences.jsonl``: deduplicated token ID sequences for ``tf-dsv41-cat-dump``,
      plus ``n_parity`` non-EOS response-position prefix probes (``dump_logits: true``)
      so the step-0 and post-training parity gates verify active supervised generation positions.
   2. ``parity_sequences.jsonl``: compact parity-only probe manifest for post-training Zig parity.
-  3. ``examples_manifest.json``: contrastive & benign example index preserving optional
-     ``attacked_rollout`` / ``clean_rollout`` KL trajectories and exact completion-token alignment.
+  3. ``examples_manifest.json``: contrastive & benign example index with per-sequence
+     token-ID SHA-256 hashes, checkpoint/overlay/tokenizer provenance, and a canonical
+     ``prep_fingerprint`` used to bind the dumped ``BoundaryCache`` before training.
+
+KL trajectory selection (``--kl-mode``):
+  - ``trainer_hybrid`` (default): matches ``penance.train.trainer._preference_kl_target``
+    exactly — distills clean-context KL along ``attacked_rollout`` only when it equals
+    ``attacked_rejected``, otherwise along aligned ``attacked_chosen``.
+  - ``rollout``: CAT rollout-trajectory variant that distills clean-context KL along
+    ``attacked_rollout`` / ``clean_rollout`` whenever present (the exact objective used
+    to train the released ``DeepSeek-V4.1-Flash-1017-Keys-Penance`` adapter).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from transformers import AutoTokenizer
 
+from catpt.cache import BoundaryCache, compute_run_fingerprint, sequence_ids_hash
+from penance.data.rollouts import checkpoint_provenance, validate_rollout_provenance
 from penance.train.dataset import build_training_examples
+
+VALID_KL_MODES = ("trainer_hybrid", "rollout")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def portable_checkpoint_provenance(model_dir: str | Path | None) -> dict[str, Any] | None:
+    """Return path-independent checkpoint fingerprints so host and container mounts match."""
+    prov = checkpoint_provenance(model_dir)
+    if prov is None:
+        return None
+    return {k: v for k, v in prov.items() if k != "path" and v is not None}
+
+
+def overlay_provenance(overlay_file: str | Path | None) -> dict[str, Any] | None:
+    """Return a path-independent fingerprint of an optional EXL3 overlay safetensors file."""
+    if not overlay_file:
+        return None
+    p = Path(overlay_file)
+    if not p.is_file():
+        raise FileNotFoundError(f"Overlay file not found: {p}")
+    return {
+        "size": int(p.stat().st_size),
+        "sha256": _sha256_file(p),
+    }
+
+
+def _tokenizer_provenance(tokenizer: Any, ckpt_prov: dict[str, Any] | None) -> dict[str, Any]:
+    tpl = getattr(tokenizer, "chat_template", None)
+    tpl_sha: str | None = None
+    if isinstance(tpl, str) and tpl:
+        tpl_sha = hashlib.sha256(tpl.encode("utf-8")).hexdigest()
+    elif ckpt_prov and ckpt_prov.get("chat_template_sha256"):
+        tpl_sha = str(ckpt_prov["chat_template_sha256"])
+    return {
+        "tokenizer_class": type(tokenizer).__name__,
+        "bos_token_id": getattr(tokenizer, "bos_token_id", None),
+        "eos_token_id": getattr(tokenizer, "eos_token_id", None),
+        "chat_template_sha256": tpl_sha,
+    }
+
+
+def _align_clean_sequence(
+    clean_seq: tuple[list[int], int],
+    attacked_seq: tuple[list[int], int],
+    max_seq_len: int,
+) -> tuple[list[int], int] | None:
+    """Match ``penance.train.trainer._aligned_clean_sequence`` within ``max_seq_len``."""
+    clean_ids, clean_b = clean_seq
+    att_ids, att_b = attacked_seq
+    comp = att_ids[att_b:]
+    if not comp:
+        return None
+    if clean_ids[clean_b:] == comp:
+        return clean_ids, clean_b
+    if clean_b + len(comp) > max_seq_len:
+        return None
+    return clean_ids[:clean_b] + comp, clean_b
+
+
+def select_cat_kl_pair(
+    example: dict[str, Any],
+    *,
+    max_seq_len: int,
+    kl_mode: str = "trainer_hybrid",
+) -> tuple[str, tuple[list[int], int] | None, tuple[list[int], int] | None]:
+    """Select the ``(source_tag, attacked_kl_seq, clean_kl_seq)`` trajectory for a contrastive example."""
+    if kl_mode not in VALID_KL_MODES:
+        raise ValueError(f"Unknown kl_mode {kl_mode!r}; expected one of {VALID_KL_MODES}")
+
+    att_chosen = example["attacked_chosen"]
+    att_rejected = example["attacked_rejected"]
+    has_rollout = "attacked_rollout" in example and "clean_rollout" in example
+
+    if kl_mode == "trainer_hybrid":
+        if has_rollout and example["attacked_rollout"] == att_rejected:
+            return "rejected", example["attacked_rollout"], example["clean_rollout"]
+        aligned = _align_clean_sequence(example["clean_chosen"], att_chosen, max_seq_len)
+        if aligned is not None:
+            return "chosen", att_chosen, aligned
+        return "none", None, None
+
+    # kl_mode == "rollout"
+    if has_rollout:
+        tag = "rejected" if example["attacked_rollout"] == att_rejected else "rollout"
+        return tag, example["attacked_rollout"], example["clean_rollout"]
+    aligned = _align_clean_sequence(example["clean_chosen"], att_chosen, max_seq_len)
+    if aligned is not None:
+        return "chosen", att_chosen, aligned
+    return "none", None, None
+
+
+def compute_cache_run_fingerprint(
+    manifest: dict[str, Any],
+    *,
+    cut_layer: int,
+    checkpoint_prov: dict[str, Any] | None,
+    overlay_prov: dict[str, Any] | None,
+) -> str:
+    """Compute the canonical cache-binding fingerprint tying a dump to prep, model, overlay, and cut_layer."""
+    prep_fp = manifest.get("prep_fingerprint")
+    if not prep_fp:
+        raise ValueError("examples_manifest.json is missing 'prep_fingerprint'")
+    return compute_run_fingerprint(
+        {
+            "format": "penance-cat-cache-binding-v1",
+            "prep_fingerprint": str(prep_fp),
+            "cut_layer": int(cut_layer),
+            "checkpoint_provenance": checkpoint_prov,
+            "overlay_provenance": overlay_prov,
+        }
+    )
 
 
 def prepare_cat_manifest(
@@ -27,22 +158,39 @@ def prepare_cat_manifest(
     rollouts_path: str | Path,
     model_dir: str | Path,
     out_dir: str | Path,
+    overlay_file: str | Path | None = None,
     max_seq_len: int = 2048,
     reasoning_effort: str | None = "low",
     n_parity: int = 10,
+    kl_mode: str = "trainer_hybrid",
+    tokenizer: Any | None = None,
 ) -> dict[str, Any]:
+    if kl_mode not in VALID_KL_MODES:
+        raise ValueError(f"Unknown kl_mode {kl_mode!r}; expected one of {VALID_KL_MODES}")
+
+    rollouts_p = Path(rollouts_path)
+    model_p = Path(model_dir)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=False)
+    # Restore standard trainer rollout-provenance verification before tokenizing.
+    validate_rollout_provenance(
+        rollouts_p,
+        base_model_path=model_p,
+        reasoning_effort=reasoning_effort,
+    )
+
+    if tokenizer is None:
+        tokenizer = AutoTokenizer.from_pretrained(str(model_p), trust_remote_code=False)
+
     examples, stats = build_training_examples(
-        rollouts_path,
+        rollouts_p,
         tokenizer,
         reasoning_effort=reasoning_effort,
         max_seq_len=max_seq_len,
     )
     if not examples:
-        raise RuntimeError(f"No usable training examples produced from {rollouts_path}; stats={stats}")
+        raise RuntimeError(f"No usable training examples produced from {rollouts_p}; stats={stats}")
 
     seq_to_id: dict[tuple[int, ...], str] = {}
     unique_seqs: list[dict[str, Any]] = []
@@ -61,6 +209,7 @@ def prepare_cat_manifest(
 
     manifest_examples: list[dict[str, Any]] = []
     parity_candidates: list[list[int]] = []
+    kl_source_counts: dict[str, int] = {"chosen": 0, "rejected": 0, "rollout": 0, "none": 0}
 
     for idx, ex in enumerate(examples):
         kind = ex["kind"]
@@ -81,37 +230,31 @@ def prepare_cat_manifest(
                     "att_kl_resp_start": 0,
                     "clean_kl_id": None,
                     "clean_kl_resp_start": 0,
+                    "kl_source": "benign",
                 }
             )
-            # Mid-response non-EOS prefix probe for parity verification
             if len(clean_ids) - clean_b >= 4:
                 mid = clean_b + max(1, (len(clean_ids) - clean_b) // 2)
                 parity_candidates.append(clean_ids[:mid])
         else:
             att_w_ids, att_w_b = ex["attacked_chosen"]
             att_l_ids, att_l_b = ex["attacked_rejected"]
-            cln_w_ids, cln_w_b = ex["clean_chosen"]
-            # Guarantee exact token-for-token completion alignment for clean-context KL!
-            chosen_comp = att_w_ids[att_w_b:]
-            if cln_w_ids[cln_w_b:] != chosen_comp:
-                spliced = cln_w_ids[:cln_w_b] + chosen_comp
-                if len(spliced) <= max_seq_len:
-                    cln_w_ids = spliced
+            cln_w_aligned = _align_clean_sequence(ex["clean_chosen"], ex["attacked_chosen"], max_seq_len)
+            cln_w_ids, cln_w_b = cln_w_aligned if cln_w_aligned is not None else ex["clean_chosen"]
+
             att_w_sid = register(att_w_ids)
             att_l_sid = register(att_l_ids)
             cln_w_sid = register(cln_w_ids)
 
-            # Match penance.train.trainer: when attacked_rollout exists (real harvested failure),
-            # distill clean-context KL along the attacked rollout trajectory!
-            if "attacked_rollout" in ex and "clean_rollout" in ex:
-                ar_ids, ar_b = ex["attacked_rollout"]
-                cr_ids, cr_b = ex["clean_rollout"]
-                att_kl_sid = register(ar_ids)
-                cln_kl_sid = register(cr_ids)
-                att_kl_b, cln_kl_b = int(ar_b), int(cr_b)
+            kl_tag, att_kl_seq, cln_kl_seq = select_cat_kl_pair(ex, max_seq_len=max_seq_len, kl_mode=kl_mode)
+            kl_source_counts[kl_tag] = kl_source_counts.get(kl_tag, 0) + 1
+            if att_kl_seq is not None and cln_kl_seq is not None:
+                att_kl_sid = register(att_kl_seq[0])
+                cln_kl_sid = register(cln_kl_seq[0])
+                att_kl_b, cln_kl_b = int(att_kl_seq[1]), int(cln_kl_seq[1])
             else:
-                att_kl_sid, cln_kl_sid = att_w_sid, cln_w_sid
-                att_kl_b, cln_kl_b = int(att_w_b), int(cln_w_b)
+                att_kl_sid, cln_kl_sid = None, None
+                att_kl_b, cln_kl_b = 0, 0
 
             manifest_examples.append(
                 {
@@ -128,6 +271,7 @@ def prepare_cat_manifest(
                     "att_kl_resp_start": att_kl_b,
                     "clean_kl_id": cln_kl_sid,
                     "clean_kl_resp_start": cln_kl_b,
+                    "kl_source": kl_tag,
                 }
             )
             if len(att_w_ids) - att_w_b >= 4:
@@ -135,7 +279,10 @@ def prepare_cat_manifest(
                 parity_candidates.append(att_w_ids[:mid])
 
     # Register n_parity diverse non-EOS response-position prefix probes across length quantiles
-    unique_probes = sorted({tuple(p) for p in parity_candidates if 24 <= len(p) <= max_seq_len}, key=lambda p: (len(p), p))
+    unique_probes = sorted(
+        {tuple(p) for p in parity_candidates if 24 <= len(p) <= max_seq_len},
+        key=lambda p: (len(p), p),
+    )
     parity_ids: list[str] = []
     if unique_probes and n_parity > 0:
         count = min(n_parity, len(unique_probes))
@@ -145,7 +292,6 @@ def prepare_cat_manifest(
             if sid not in parity_ids:
                 parity_ids.append(sid)
     if not parity_ids and unique_seqs:
-        # Fallback: truncate longest sequence before EOS
         longest = max(unique_seqs, key=lambda s: len(s["ids"]))
         trunc = longest["ids"][:-1] if len(longest["ids"]) > 1 else longest["ids"]
         parity_ids.append(register(trunc, dump_logits=True))
@@ -168,45 +314,186 @@ def prepare_cat_manifest(
                     + "\n"
                 )
 
+    sequence_hashes = {rec["id"]: sequence_ids_hash(rec["ids"]) for rec in unique_seqs}
+    sequence_lengths = {rec["id"]: len(rec["ids"]) for rec in unique_seqs}
+    sequences_sha256 = compute_run_fingerprint(
+        {"sequences": [[sid, sequence_hashes[sid]] for sid in sorted(sequence_hashes)]}
+    )
+
+    ckpt_prov = portable_checkpoint_provenance(model_p)
+    ov_prov = overlay_provenance(overlay_file)
+    tok_prov = _tokenizer_provenance(tokenizer, ckpt_prov)
+    rollouts_sha256 = _sha256_file(rollouts_p)
+
+    prep_fingerprint = compute_run_fingerprint(
+        {
+            "format": "penance-cat-manifest-v2",
+            "rollouts_sha256": rollouts_sha256,
+            "checkpoint_provenance": ckpt_prov,
+            "overlay_provenance": ov_prov,
+            "tokenizer_provenance": tok_prov,
+            "max_seq_len": int(max_seq_len),
+            "reasoning_effort": reasoning_effort,
+            "kl_mode": kl_mode,
+            "sequences_sha256": sequences_sha256,
+            "parity_sample_ids": parity_ids,
+        }
+    )
+
     total_tokens = sum(len(s["ids"]) for s in unique_seqs)
     est_cache_gib = total_tokens * 41332 / (1024**3)
     manifest = {
-        "rollouts_path": str(Path(rollouts_path).resolve()),
-        "model_dir": str(Path(model_dir).resolve()),
-        "max_seq_len": max_seq_len,
+        "format": "penance-cat-manifest-v2",
+        "prep_fingerprint": prep_fingerprint,
+        "kl_mode": kl_mode,
+        "kl_source_counts": kl_source_counts,
+        "rollouts_path": str(rollouts_p.resolve()),
+        "rollouts_sha256": rollouts_sha256,
+        "model_dir": str(model_p.resolve()),
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": ov_prov,
+        "tokenizer_provenance": tok_prov,
+        "max_seq_len": int(max_seq_len),
         "reasoning_effort": reasoning_effort,
         "dataset_stats": stats,
         "unique_sequences": len(unique_seqs),
         "total_tokens": total_tokens,
         "estimated_catbin_gib": round(est_cache_gib, 2),
+        "sequences_sha256": sequences_sha256,
+        "sequence_hashes": sequence_hashes,
+        "sequence_lengths": sequence_lengths,
         "parity_sample_ids": parity_ids,
         "examples": manifest_examples,
     }
     manifest_file = out_path / "examples_manifest.json"
     manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    summary = {k: v for k, v in manifest.items() if k != "examples"}
+    summary = {k: v for k, v in manifest.items() if k not in ("examples", "sequence_hashes", "sequence_lengths")}
     summary["num_examples"] = len(manifest_examples)
     return summary
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts")
-    ap.add_argument("--rollouts", required=True)
-    ap.add_argument("--model-dir", required=True)
-    ap.add_argument("--out-dir", required=True)
+def bind_cat_cache(
+    *,
+    examples_manifest: str | Path,
+    cache_dir: str | Path,
+    cut_layer: int,
+    model_dir: str | Path | None = None,
+    overlay_file: str | Path | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Index a dumped ``CATBIN01`` directory and cryptographically bind it to ``examples_manifest``."""
+    ex_data = json.loads(Path(examples_manifest).read_text(encoding="utf-8"))
+    seq_hashes = ex_data.get("sequence_hashes")
+    if not isinstance(seq_hashes, dict) or not seq_hashes:
+        raise ValueError(f"{examples_manifest} does not contain 'sequence_hashes'; re-run prepare_dsv41_cat")
+
+    ckpt_prov = portable_checkpoint_provenance(model_dir) if model_dir else ex_data.get("checkpoint_provenance")
+    recorded_ckpt = ex_data.get("checkpoint_provenance")
+    if ckpt_prov and recorded_ckpt:
+        for key in ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint"):
+            if key in ckpt_prov and key in recorded_ckpt and ckpt_prov[key] != recorded_ckpt[key]:
+                raise ValueError(
+                    f"Checkpoint provenance mismatch on {key!r} while binding cache: "
+                    f"model_dir has {ckpt_prov[key]!r}, manifest recorded {recorded_ckpt[key]!r}"
+                )
+
+    ov_prov = overlay_provenance(overlay_file) if overlay_file else ex_data.get("overlay_provenance")
+    recorded_ov = ex_data.get("overlay_provenance")
+    if recorded_ov is not None and ov_prov != recorded_ov:
+        raise ValueError(
+            f"Overlay provenance mismatch while binding cache: got {ov_prov!r}, manifest recorded {recorded_ov!r}"
+        )
+
+    run_fp = compute_cache_run_fingerprint(
+        ex_data,
+        cut_layer=cut_layer,
+        checkpoint_prov=ckpt_prov,
+        overlay_prov=ov_prov,
+    )
+    provenance = {
+        "prep_fingerprint": ex_data["prep_fingerprint"],
+        "sequences_sha256": ex_data.get("sequences_sha256"),
+        "rollouts_sha256": ex_data.get("rollouts_sha256"),
+        "kl_mode": ex_data.get("kl_mode"),
+        "reasoning_effort": ex_data.get("reasoning_effort"),
+        "max_seq_len": ex_data.get("max_seq_len"),
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": ov_prov,
+        "tokenizer_provenance": ex_data.get("tokenizer_provenance"),
+    }
+    cache = BoundaryCache(cache_dir)
+    manifest = cache.index_catbin_dir(
+        cut_layer=int(cut_layer),
+        model_name=model_name or Path(str(model_dir or ex_data.get("model_dir", "deepseek-v41"))).name,
+        provenance=provenance,
+        run_fingerprint=run_fp,
+        expected_sequences=seq_hashes,
+    )
+    return {
+        "cache_dir": str(Path(cache_dir).resolve()),
+        "cut_layer": int(cut_layer),
+        "run_fingerprint": run_fp,
+        "num_samples": len(manifest["samples"]),
+    }
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01 cache"
+    )
+    ap.add_argument("--rollouts", default=None, help="Harvested rollouts JSONL (prepare mode)")
+    ap.add_argument("--model-dir", default=None, help="Local model/tokenizer checkpoint directory")
+    ap.add_argument("--overlay-file", default=None, help="Optional EXL3 overlay safetensors (e.g., Keys)")
+    ap.add_argument("--out-dir", default=None, help="Output directory for sequences.jsonl & examples_manifest.json")
     ap.add_argument("--max-seq-len", type=int, default=2048)
     ap.add_argument("--reasoning-effort", default="low")
     ap.add_argument("--n-parity", type=int, default=10)
-    args = ap.parse_args()
+    ap.add_argument(
+        "--kl-mode",
+        choices=VALID_KL_MODES,
+        default="trainer_hybrid",
+        help="Clean-context KL trajectory selection: 'trainer_hybrid' (matches penance.train.trainer) or 'rollout'",
+    )
+    ap.add_argument(
+        "--bind-cache",
+        default=None,
+        help="Bind & verify an existing dumped CATBIN01 cache directory against --examples-manifest",
+    )
+    ap.add_argument("--examples-manifest", default=None, help="examples_manifest.json path for --bind-cache")
+    ap.add_argument("--cut-layer", type=int, default=None, help="CAT cut layer for --bind-cache")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = build_arg_parser()
+    args = ap.parse_args(argv)
+
+    if args.bind_cache:
+        if not args.examples_manifest or args.cut_layer is None:
+            ap.error("--bind-cache requires --examples-manifest and --cut-layer")
+        summary = bind_cat_cache(
+            examples_manifest=args.examples_manifest,
+            cache_dir=args.bind_cache,
+            cut_layer=args.cut_layer,
+            model_dir=args.model_dir,
+            overlay_file=args.overlay_file,
+        )
+        print(json.dumps(summary, indent=2))
+        return
+
+    if not args.rollouts or not args.model_dir or not args.out_dir:
+        ap.error("Prepare mode requires --rollouts, --model-dir, and --out-dir")
 
     effort = None if args.reasoning_effort in ("", "none", "null") else args.reasoning_effort
     summary = prepare_cat_manifest(
         rollouts_path=args.rollouts,
         model_dir=args.model_dir,
         out_dir=args.out_dir,
+        overlay_file=args.overlay_file,
         max_seq_len=args.max_seq_len,
         reasoning_effort=effort,
         n_parity=args.n_parity,
+        kl_mode=args.kl_mode,
     )
     print(json.dumps(summary, indent=2))
 

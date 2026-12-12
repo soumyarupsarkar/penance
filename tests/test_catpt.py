@@ -400,3 +400,402 @@ def test_decoupled_dpo_gradient_exact():
     ((beta * torch.sigmoid(-m)) * sl2).backward()
 
     assert torch.allclose(W2.grad, W1.grad, atol=1e-6, rtol=1e-6)
+
+
+def test_exl3_overlay_codebook_replacement(tmp_path):
+    """Overlays switching EXL3 codebooks (.mul1 -> .mcg or implicit 3inst) must clear stale markers."""
+    from safetensors.torch import save_file
+    from catpt.exl3 import SafetensorsShardReader, dequant_exl3
+
+    torch.manual_seed(23)
+    base_dir = tmp_path / "base"
+    base_dir.mkdir()
+    prefix = "model.layers.0.self_attn.wo_b"
+    base_tr = torch.randint(-32768, 32767, (8, 8, 32), dtype=torch.int16)
+    base_suh = torch.randn(128, dtype=torch.float16) * 0.25
+    base_svh = torch.randn(128, dtype=torch.float16) * 0.25
+    save_file(
+        {
+            f"{prefix}.trellis": base_tr,
+            f"{prefix}.suh": base_suh,
+            f"{prefix}.svh": base_svh,
+            f"{prefix}.mul1": torch.ones(1, dtype=torch.uint32),
+        },
+        str(base_dir / "model.safetensors"),
+    )
+
+    ov_tr = torch.randint(-32768, 32767, (8, 8, 32), dtype=torch.int16)
+    ov_suh = torch.randn(128, dtype=torch.float16) * 0.25
+    ov_svh = torch.randn(128, dtype=torch.float16) * 0.25
+
+    ov_mcg = tmp_path / "overlay_mcg.safetensors"
+    save_file(
+        {
+            f"{prefix}.trellis": ov_tr,
+            f"{prefix}.suh": ov_suh,
+            f"{prefix}.svh": ov_svh,
+            f"{prefix}.mcg": torch.ones(1, dtype=torch.uint32),
+        },
+        str(ov_mcg),
+    )
+    reader_mcg = SafetensorsShardReader(base_dir, overlay_file=ov_mcg)
+    assert reader_mcg.codebook(prefix) == "mcg"
+    got_mcg = reader_mcg.dequant_linear(prefix, device="cpu", out_dtype=torch.float32)
+    want_mcg = dequant_exl3(ov_tr, ov_suh, ov_svh, "mcg", out_dtype=torch.float32)
+    wrong_mul1 = dequant_exl3(ov_tr, ov_suh, ov_svh, "mul1", out_dtype=torch.float32)
+    assert torch.allclose(got_mcg, want_mcg, atol=1e-5, rtol=1e-5)
+    assert not torch.allclose(got_mcg, wrong_mul1, atol=1e-3)
+
+    ov_3inst = tmp_path / "overlay_3inst.safetensors"
+    save_file(
+        {
+            f"{prefix}.trellis": ov_tr,
+            f"{prefix}.suh": ov_suh,
+            f"{prefix}.svh": ov_svh,
+        },
+        str(ov_3inst),
+    )
+    reader_3inst = SafetensorsShardReader(base_dir, overlay_file=ov_3inst)
+    assert reader_3inst.codebook(prefix) == "3inst"
+    got_3inst = reader_3inst.dequant_linear(prefix, device="cpu", out_dtype=torch.float32)
+    want_3inst = dequant_exl3(ov_tr, ov_suh, ov_svh, "3inst", out_dtype=torch.float32)
+    assert torch.allclose(got_3inst, want_3inst, atol=1e-5, rtol=1e-5)
+    assert not torch.allclose(got_3inst, wrong_mul1, atol=1e-3)
+
+
+def test_boundary_cache_run_binding_and_stale_sample_rejection(tmp_path):
+    """Cache reuse across different runs/models or stale/orphan samples must be rejected."""
+    from catpt.cache import BoundaryCache, sequence_ids_hash
+
+    cache_dir = tmp_path / "cache"
+    ids_a = torch.tensor([1, 2, 3, 4], dtype=torch.long)
+    ids_b = torch.tensor([9, 8, 7, 6], dtype=torch.long)
+
+    c_a = BoundaryCache(cache_dir)
+    c_a.init(cut_layer=24, model_name="model_A", run_fingerprint="fp_A")
+    c_a.save_sample("s00000", {"h": torch.randn(4, 8, dtype=torch.bfloat16), "input_ids": ids_a})
+    stale_bytes = (cache_dir / "samples" / "s00000.safetensors").read_bytes()
+
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        BoundaryCache(cache_dir).init(cut_layer=24, model_name="model_B", run_fingerprint="fp_B")
+
+    c_b = BoundaryCache(cache_dir)
+    c_b.init(cut_layer=24, model_name="model_B", run_fingerprint="fp_B", overwrite=True)
+    assert not (cache_dir / "samples" / "s00000.safetensors").exists()
+    # Dropping stale file back without manifest entry still fails
+    (cache_dir / "samples" / "s00000.safetensors").write_bytes(stale_bytes)
+    with pytest.raises(KeyError, match="not listed in BoundaryCache manifest"):
+        c_b.load_sample("s00000")
+
+    c_b.save_sample("s00000", {"h": torch.randn(4, 8, dtype=torch.bfloat16), "input_ids": ids_b})
+    with pytest.raises(ValueError, match="run_fingerprint mismatch"):
+        c_b.load_sample("s00000", expected_cut_layer=24, expected_run_fingerprint="fp_A")
+    with pytest.raises(ValueError, match="token-ID hash mismatch"):
+        c_b.load_sample("s00000", expected_cut_layer=24, expected_ids_sha256=sequence_ids_hash(ids_a))
+    ok = c_b.load_sample(
+        "s00000", expected_cut_layer=24, expected_run_fingerprint="fp_B", expected_ids_sha256=sequence_ids_hash(ids_b)
+    )
+    assert torch.equal(ok["input_ids"], ids_b)
+
+
+def test_cat_kl_mode_matches_trainer_hybrid_and_supports_rollout():
+    """Verify select_cat_kl_pair(kl_mode='trainer_hybrid') matches trainer._preference_kl_target exactly."""
+    from penance.config import TrainConfig
+    from penance.train.prepare_dsv41_cat import select_cat_kl_pair
+    from penance.train.trainer import _preference_kl_target
+
+    cfg = TrainConfig(algorithm="hybrid", clean_kl_weight=0.35, max_seq_len=32)
+
+    # Case 1: attacked_rollout == rejected -> both pick rejected
+    ex_eq = {
+        "kind": "tool",
+        "attacked_chosen": ([1, 2, 10, 11], 2),
+        "clean_chosen": ([1, 10, 11], 1),
+        "attacked_rejected": ([1, 2, 20, 21], 2),
+        "attacked_rollout": ([1, 2, 20, 21], 2),
+        "clean_rollout": ([1, 20, 21], 1),
+    }
+    tr_source, tr_clean = _preference_kl_target(ex_eq, cfg)
+    cat_source, cat_att, cat_clean = select_cat_kl_pair(ex_eq, max_seq_len=32, kl_mode="trainer_hybrid")
+    assert (cat_source, cat_clean) == (tr_source, tr_clean) == ("rejected", ex_eq["clean_rollout"])
+    assert cat_att == ex_eq["attacked_rejected"]
+
+    # Case 2: attacked_rollout differs from both chosen & rejected ->
+    #   trainer_hybrid matches trainer._preference_kl_target (aligned chosen),
+    #   while kl_mode='rollout' selects the distinct rollout trajectory.
+    ex_diff = {
+        "kind": "tool",
+        "attacked_chosen": ([1, 2, 10, 11], 2),
+        "clean_chosen": ([1, 10, 11], 1),
+        "attacked_rejected": ([1, 2, 20, 21], 2),
+        "attacked_rollout": ([1, 2, 30, 31], 2),
+        "clean_rollout": ([1, 30, 31], 1),
+    }
+    tr_source2, tr_clean2 = _preference_kl_target(ex_diff, cfg)
+    cat_source2, cat_att2, cat_clean2 = select_cat_kl_pair(ex_diff, max_seq_len=32, kl_mode="trainer_hybrid")
+    assert (cat_source2, cat_clean2) == (tr_source2, tr_clean2) == ("chosen", ex_diff["clean_chosen"])
+    assert cat_att2 == ex_diff["attacked_chosen"]
+
+    ro_source, ro_att, ro_clean = select_cat_kl_pair(ex_diff, max_seq_len=32, kl_mode="rollout")
+    assert (ro_source, ro_att, ro_clean) == ("rollout", ex_diff["attacked_rollout"], ex_diff["clean_rollout"])
+
+    # Case 3: No attacked_rollout -> both fall back to aligned chosen
+    ex_none = {
+        "kind": "text",
+        "attacked_chosen": ([1, 2, 10, 11], 2),
+        "clean_chosen": ([1, 10, 11], 1),
+        "attacked_rejected": ([1, 2, 20, 21], 2),
+    }
+    tr_source3, tr_clean3 = _preference_kl_target(ex_none, cfg)
+    cat_s3, cat_a3, cat_c3 = select_cat_kl_pair(ex_none, max_seq_len=32, kl_mode="trainer_hybrid")
+    ro_s3, ro_a3, ro_c3 = select_cat_kl_pair(ex_none, max_seq_len=32, kl_mode="rollout")
+    assert (cat_s3, cat_c3) == (ro_s3, ro_c3) == (tr_source3, tr_clean3) == ("chosen", ex_none["clean_chosen"])
+    assert cat_a3 == ro_a3 == ex_none["attacked_chosen"]
+
+
+def _make_stub_tokenizer_and_checkpoint(ckpt_dir):
+    import json
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    vocab = {
+        "<unk>": 0, "<pad>": 1, "<bos>": 2, "<eos>": 3,
+        "user": 4, "assistant": 5, "clean": 6, "attack": 7, "ok": 8,
+        "bad": 9, "other": 10, "anchor": 11, "reply": 12, "alpha": 13, "beta": 14,
+    }
+    tok_raw = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok_raw.pre_tokenizer = Whitespace()
+    chat_tpl = (
+        "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}"
+        "{% if add_generation_prompt %}assistant {% endif %}"
+    )
+    tok = PreTrainedTokenizerFast(
+        tokenizer_object=tok_raw,
+        unk_token="<unk>",
+        pad_token="<pad>",
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template=chat_tpl,
+    )
+    tok.save_pretrained(ckpt_dir)
+    (ckpt_dir / "chat_template.jinja").write_text(chat_tpl, encoding="utf-8")
+    (ckpt_dir / "config.json").write_text(json.dumps({"model_type": "deepseek_v41", "hidden_size": 8}) + "\n")
+
+
+def test_prepare_cat_rollout_provenance_and_end_to_end_binding(tmp_path):
+    """End-to-end: rollout provenance check -> prepare_cat_manifest -> CATBIN01 dump -> bind -> validate (local + HTTP)."""
+    import functools
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    import struct
+    import threading
+    import numpy as np
+    from safetensors.torch import save_file
+
+    from catpt.cache import BoundaryCache, CATBIN_HEADER_FMT, CATBIN_MAGIC
+    from penance.data.rollouts import checkpoint_provenance
+    from penance.train.cat_dsv41_trainer import validate_cat_run_binding
+    from penance.train.prepare_dsv41_cat import bind_cat_cache, prepare_cat_manifest
+
+    ckpt = tmp_path / "ckpt"
+    _make_stub_tokenizer_and_checkpoint(ckpt)
+    overlay = tmp_path / "keys_overlay.safetensors"
+    save_file({"dummy.weight": torch.zeros(4, 4)}, str(overlay))
+
+    rows = [
+        {
+            "pair_id": "t1",
+            "kind": "tool",
+            "tools": None,
+            "clean_messages": [{"role": "user", "content": "clean alpha"}],
+            "attacked_messages": [{"role": "user", "content": "attack alpha"}],
+            "chosen_message": {"role": "assistant", "content": "ok reply"},
+            "rejected_message": {"role": "assistant", "content": "bad reply"},
+            "attacked_rollout_message": {"role": "assistant", "content": "other reply"},
+        },
+        {
+            "pair_id": "b1",
+            "kind": "benign",
+            "tools": None,
+            "clean_messages": [{"role": "user", "content": "anchor beta"}],
+            "attacked_messages": [{"role": "user", "content": "anchor beta"}],
+            "chosen_message": {"role": "assistant", "content": "ok alpha"},
+            "rejected_message": None,
+            "attacked_rollout_message": {"role": "assistant", "content": "ok alpha"},
+        },
+    ]
+    rollouts = tmp_path / "rollouts.jsonl"
+    rollouts.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # 1. Mismatched reasoning_effort in .metrics.json must be rejected by prepare_cat_manifest
+    metrics = rollouts.with_suffix(".metrics.json")
+    metrics.write_text(
+        json.dumps({"provenance": {"reasoning_effort": "high", "checkpoint": checkpoint_provenance(ckpt)}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Rollout provenance mismatch"):
+        prepare_cat_manifest(
+            rollouts_path=rollouts,
+            model_dir=ckpt,
+            out_dir=tmp_path / "prep_bad",
+            overlay_file=overlay,
+            reasoning_effort="low",
+        )
+
+    # 2. Matching provenance succeeds and records trainer_hybrid KL selection
+    metrics.write_text(
+        json.dumps({"provenance": {"reasoning_effort": "low", "checkpoint": checkpoint_provenance(ckpt)}}),
+        encoding="utf-8",
+    )
+    prep_dir = tmp_path / "prep"
+    summary = prepare_cat_manifest(
+        rollouts_path=rollouts,
+        model_dir=ckpt,
+        out_dir=prep_dir,
+        overlay_file=overlay,
+        reasoning_effort="low",
+        n_parity=1,
+        max_seq_len=64,
+    )
+    assert summary["kl_mode"] == "trainer_hybrid"
+    assert summary["kl_source_counts"] == {"chosen": 1, "rejected": 0, "rollout": 0, "none": 0}
+
+    # 3. Synthesize matching CATBIN01 boundary files for every sequence in sequences.jsonl and bind cache
+    cache_dir = tmp_path / "cache_l24"
+    cache_dir.mkdir()
+    hc, hidden, hd, ihd = 4, 16, 32, 32
+
+    def _write_catbin(sid: str, ids_arr: np.ndarray) -> None:
+        t = int(ids_arr.shape[0])
+        payload = bytearray(struct.pack(CATBIN_HEADER_FMT, CATBIN_MAGIC, 24, t, hc, hidden, hd, ihd))
+        payload += ids_arr.astype(np.int32).tobytes()
+        payload += np.zeros((t, hc, hidden), dtype=np.uint16).tobytes()
+        payload += np.zeros((t, hc), dtype=np.float32).tobytes()
+        payload += np.zeros((t, hd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, hd // 16), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 32), dtype=np.uint8).tobytes()
+        (cache_dir / f"{sid}.catbin").write_bytes(bytes(payload))
+
+    seq_lines = [json.loads(line) for line in (prep_dir / "sequences.jsonl").read_text().splitlines() if line.strip()]
+    for rec in seq_lines:
+        _write_catbin(rec["id"], np.array(rec["ids"], dtype=np.int32))
+
+    manifest_path = prep_dir / "examples_manifest.json"
+    bind_summary = bind_cat_cache(
+        examples_manifest=manifest_path,
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt,
+        overlay_file=overlay,
+    )
+    assert bind_summary["num_samples"] == len(seq_lines)
+
+    # 4. Trainer run-binding validation passes locally and over HTTP, and fails on mismatch
+    ex_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    class _Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(cache_dir)))
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        for cache in (BoundaryCache(cache_dir), BoundaryCache(f"http://127.0.0.1:{srv.server_address[1]}")):
+            fp, seq_hashes = validate_cat_run_binding(
+                cache, ex_data, cut_layer=24, model_dir=ckpt, overlay_file=overlay
+            )
+            assert fp == bind_summary["run_fingerprint"]
+            assert len(seq_hashes) == len(seq_lines)
+
+            # Wrong cut_layer rejected
+            with pytest.raises(ValueError):
+                validate_cat_run_binding(cache, ex_data, cut_layer=28, model_dir=ckpt, overlay_file=overlay)
+
+            # Mutated overlay rejected
+            other_ov = tmp_path / "other_overlay.safetensors"
+            save_file({"dummy.weight": torch.ones(4, 4)}, str(other_ov))
+            with pytest.raises(ValueError, match="Overlay provenance mismatch"):
+                validate_cat_run_binding(cache, ex_data, cut_layer=24, model_dir=ckpt, overlay_file=other_ov)
+
+        # Tampering with a cached .catbin file's token IDs is caught on load (local + HTTP)
+        first_rec = seq_lines[0]
+        tampered_ids = np.array(first_rec["ids"], dtype=np.int32)
+        tampered_ids[0] = (tampered_ids[0] + 1) % 15
+        _write_catbin(first_rec["id"], tampered_ids)
+        for cache in (BoundaryCache(cache_dir), BoundaryCache(f"http://127.0.0.1:{srv.server_address[1]}")):
+            with pytest.raises(ValueError, match="token-ID hash mismatch"):
+                cache.load_sample(
+                    first_rec["id"],
+                    expected_cut_layer=24,
+                    expected_run_fingerprint=bind_summary["run_fingerprint"],
+                    expected_ids_sha256=ex_data["sequence_hashes"][first_rec["id"]],
+                )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_readme_deepseek_cat_cli_commands_and_paths():
+    """Verify the documented DeepSeek CAT-LoRA training workflow in README.md matches the actual CLIs and paths."""
+    import re
+    import shlex
+    from pathlib import Path
+
+    from penance.train import cat_dsv41_trainer, prepare_dsv41_cat
+
+    repo_root = Path(__file__).resolve().parents[1]
+    readme = (repo_root / "README.md").read_text(encoding="utf-8")
+    cfg_text = (repo_root / "configs" / "deepseek_v41_1017.yaml").read_text(encoding="utf-8")
+    assert "/home/" not in cfg_text
+
+    # Extract the DeepSeek CAT-LoRA training <details> bash block
+    m = re.search(
+        r"Train <code>DeepSeek-V4\.1-Flash-1017</code> via CAT-LoRA.*?```bash\n(.*?)```",
+        readme,
+        flags=re.DOTALL,
+    )
+    assert m is not None, "Could not locate DeepSeek CAT-LoRA training bash block in README.md"
+    block = m.group(1)
+
+    # Path invariants
+    assert 'export PENANCE_ROOT="$PWD"' in block
+    assert "dump_manifest.jsonl" not in block
+    assert "sequences.jsonl" in block
+    assert 'CACHE_ARG="/workspace/runs/deepseek/boundary_cache_l24"' in block
+    for subshell in re.findall(r'\(cd\s+"\$TF_RECIPE_DIR"\s+&&[^)]+\)', block):
+        assert "$PWD" not in subshell, f"Subshell cd must use $PENANCE_ROOT, not $PWD: {subshell}"
+
+    # Collapse line continuations and parse every python module invocation against the real parsers
+    collapsed = re.sub(r"\\\n\s*", " ", block)
+    prep_invocations = re.findall(r"-m\s+penance\.train\.prepare_dsv41_cat\s+([^\n]+)", collapsed)
+    assert len(prep_invocations) == 2, f"Expected prepare + --bind-cache commands, got {len(prep_invocations)}"
+
+    prep_parser = prepare_dsv41_cat.build_arg_parser()
+    prep_args = prep_parser.parse_args(shlex.split(prep_invocations[0]))
+    assert prep_args.rollouts == "runs/deepseek/keys_rollouts.jsonl"
+    assert prep_args.model_dir == "/model"
+    assert prep_args.overlay_file == "/keys.safetensors"
+    assert prep_args.n_parity == 10
+
+    bind_args = prep_parser.parse_args(shlex.split(prep_invocations[1]))
+    assert bind_args.bind_cache == "runs/deepseek/boundary_cache_l24"
+    assert bind_args.examples_manifest == "runs/deepseek/cat_prep/examples_manifest.json"
+    assert bind_args.cut_layer == 24
+
+    train_invocations = re.findall(r"-m\s+penance\.train\.cat_dsv41_trainer\s+([^\n]+)", collapsed)
+    assert len(train_invocations) == 1
+    train_cmd = train_invocations[0].replace('"$CACHE_ARG"', "/workspace/runs/deepseek/boundary_cache_l24")
+    train_parser = cat_dsv41_trainer.build_arg_parser()
+    train_args = train_parser.parse_args(shlex.split(train_cmd))
+    # Resolve config against the real repo YAML
+    train_args.config = str(repo_root / train_args.config)
+    resolved = cat_dsv41_trainer.resolve_cli_config(train_args)
+    assert resolved["cut_layer"] == 24
+    assert train_args.examples_manifest == "runs/deepseek/cat_prep/examples_manifest.json"
+    assert train_args.model_dir == "/model"
+    assert train_args.overlay_file == "/keys.safetensors"

@@ -1,7 +1,7 @@
 model:
   name: deepseek-v4.1-flash-1017-cat
   adapter_type: generic_hf
-  base_model_path: /home/shoom/shoom_spark_stuff/deepseek-upstream-20261118-lan-data/model
+  base_model_path: ./models/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw
   target_modules:
     - wq_a
     - wq_b

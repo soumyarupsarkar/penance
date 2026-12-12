@@ -1,9 +1,17 @@
 """CAT-LoRA Penance trainer for DeepSeek-V4.1-Flash-1017 using cached trunk activations.
 
-Runs Penance's exact offline self-teacher ``hybrid`` objective (length-normalized
-DPO + chosen-token NLL + clean-context forward KL + benign KL anchors) on top of
+Runs Penance's offline self-teacher ``hybrid`` objective (length-normalized DPO +
+chosen-token NLL + clean-context forward KL + benign KL anchors) on top of
 ``catpt.models.dsv41_tail.DeepSeekV41Tail`` and ``catpt.BoundaryCache``, using
 ``tail.disable_adapter()`` for zero-copy frozen reference passes.
+
+KL trajectory selection is controlled by ``examples_manifest.json``'s ``kl_mode``:
+  - ``trainer_hybrid`` (default in ``prepare_dsv41_cat``): matches
+    ``penance.train.trainer._preference_kl_target`` (distills on ``rejected`` when
+    ``attacked_rollout == rejected``, otherwise on aligned ``chosen``).
+  - ``rollout``: CAT rollout-trajectory variant distilling on ``attacked_rollout`` /
+    ``clean_rollout`` whenever present (the exact objective used for the released
+    ``DeepSeek-V4.1-Flash-1017-Keys-Penance`` adapter).
 """
 
 from __future__ import annotations
@@ -26,6 +34,12 @@ import torch.nn.functional as F
 from catpt.cache import BoundaryCache
 from catpt.models.dsv41_tail import DeepSeekV41Tail, fp4_unpack
 from catpt.parity import verify_logit_parity
+from penance.config import PenanceRecipeConfig
+from penance.train.prepare_dsv41_cat import (
+    compute_cache_run_fingerprint,
+    overlay_provenance,
+    portable_checkpoint_provenance,
+)
 
 
 @dataclass
@@ -40,18 +54,107 @@ class CATTrainExample:
     att_chosen_resp_start: int
     att_rejected_resp_start: int
     clean_chosen_resp_start: int
-    # Optional explicit clean-KL trajectory (attacked_rollout / clean_rollout on harvested failures)
+    # Clean-context KL trajectory (aligned chosen, rejected, or distinct rollout)
     att_kl_id: str | None = None
     att_kl_resp_start: int = 0
     clean_kl_id: str | None = None
     clean_kl_resp_start: int = 0
+    kl_source: str | None = None
+
+
+def validate_cat_run_binding(
+    cache: BoundaryCache,
+    ex_data: dict[str, Any],
+    *,
+    cut_layer: int,
+    model_dir: str | Path,
+    overlay_file: str | Path | None,
+    allow_unbound_cache: bool = False,
+) -> tuple[str | None, dict[str, str]]:
+    """Verify that model, overlay, examples manifest, and BoundaryCache belong to the same run.
+
+    Returns ``(expected_cache_run_fingerprint, sequence_hashes)`` for per-sample verification.
+    Works for both local directory caches and read-only HTTP-streamed caches.
+    """
+    live_ckpt = portable_checkpoint_provenance(model_dir)
+    recorded_ckpt = ex_data.get("checkpoint_provenance")
+    if live_ckpt and recorded_ckpt:
+        for key in ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint"):
+            if key in live_ckpt and key in recorded_ckpt and live_ckpt[key] != recorded_ckpt[key]:
+                raise ValueError(
+                    f"Checkpoint provenance mismatch on {key!r}: model_dir has {live_ckpt[key]!r}, "
+                    f"examples_manifest recorded {recorded_ckpt[key]!r}"
+                )
+
+    live_ov = overlay_provenance(overlay_file)
+    if "overlay_provenance" in ex_data:
+        recorded_ov = ex_data.get("overlay_provenance")
+        if recorded_ov is not None and live_ov != recorded_ov:
+            raise ValueError(
+                f"Overlay provenance mismatch: trainer got {live_ov!r}, "
+                f"examples_manifest recorded {recorded_ov!r}"
+            )
+        if recorded_ov is None and live_ov is not None and ex_data.get("format") == "penance-cat-manifest-v2":
+            # Allow overlay to be bound at cache-binding time, while verifying against cache manifest below.
+            pass
+
+    raw_hashes = ex_data.get("sequence_hashes")
+    seq_hashes: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_hashes.items()} if isinstance(raw_hashes, dict) else {}
+    )
+
+    prep_fp = ex_data.get("prep_fingerprint")
+    expected_cache_fp: str | None = None
+    if prep_fp:
+        expected_cache_fp = compute_cache_run_fingerprint(
+            ex_data,
+            cut_layer=cut_layer,
+            checkpoint_prov=live_ckpt if live_ckpt is not None else recorded_ckpt,
+            overlay_prov=live_ov,
+        )
+        if not allow_unbound_cache:
+            expected_prov: dict[str, Any] = {
+                "prep_fingerprint": str(prep_fp),
+                "sequences_sha256": ex_data.get("sequences_sha256"),
+                "kl_mode": ex_data.get("kl_mode"),
+            }
+            if live_ckpt is not None:
+                expected_prov["checkpoint_provenance"] = live_ckpt
+            if live_ov is not None:
+                expected_prov["overlay_provenance"] = live_ov
+            cache.validate_manifest(
+                expected_cut_layer=cut_layer,
+                expected_run_fingerprint=expected_cache_fp,
+                expected_provenance=expected_prov,
+                expected_sequences=seq_hashes or None,
+            )
+    elif cache.exists():
+        # Legacy manifest without prep_fingerprint: still validate cut_layer and any recorded hashes.
+        cache.validate_manifest(
+            expected_cut_layer=cut_layer,
+            expected_sequences=seq_hashes or None,
+        )
+
+    return expected_cache_fp, seq_hashes
 
 
 def load_boundary_tensors(
-    cache: BoundaryCache, sample_id: str, device: torch.device, *, expected_cut_layer: int | None = None
+    cache: BoundaryCache,
+    sample_id: str,
+    device: torch.device,
+    *,
+    expected_cut_layer: int | None = None,
+    expected_run_fingerprint: str | None = None,
+    expected_ids_sha256: str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Load (h, pre, comp_kv_20, idx_k_20, input_ids) onto ``device``."""
-    t = cache.load_sample(sample_id, expected_cut_layer=expected_cut_layer, device=device)
+    t = cache.load_sample(
+        sample_id,
+        expected_cut_layer=expected_cut_layer,
+        expected_run_fingerprint=expected_run_fingerprint,
+        expected_ids_sha256=expected_ids_sha256,
+        device=device,
+    )
     h = t["h"].to(device=device, dtype=torch.bfloat16)
     pre = t["pre"].to(device=device, dtype=torch.float32)
     if "comp_kv_20" in t:
@@ -100,18 +203,27 @@ def run_parity_gate(
     device: torch.device,
     *,
     ref_logits_dir: str | Path | None = None,
+    expected_run_fingerprint: str | None = None,
+    expected_sequence_hashes: dict[str, str] | None = None,
     min_top1: float = 0.95,
     max_kl: float = 0.05,
     max_rel_l2: float = 0.12,
 ) -> dict[str, Any]:
-    """Verify step-0 (or post-training) PyTorch tail logits against Zig reference logits."""
+    """Verify step-0 (or post-training) PyTorch tail logits against Zig reference logits on probes."""
     import numpy as np
 
     refs, tests = [], []
     tail.eval()
     with torch.no_grad():
         for sid in sample_ids:
-            raw = cache.load_sample(sid, expected_cut_layer=tail.cut_layer, device=device)
+            want_hash = expected_sequence_hashes.get(sid) if expected_sequence_hashes else None
+            raw = cache.load_sample(
+                sid,
+                expected_cut_layer=tail.cut_layer,
+                expected_run_fingerprint=expected_run_fingerprint,
+                expected_ids_sha256=want_hash,
+                device=device,
+            )
             if ref_logits_dir is not None:
                 lpath = Path(ref_logits_dir) / f"{sid}.logits.f32"
                 ref_t = torch.from_numpy(np.frombuffer(lpath.read_bytes(), dtype=np.float32).copy()).to(device)
@@ -119,7 +231,20 @@ def run_parity_gate(
                 if "ref_logits" not in raw:
                     raise ValueError(f"Parity sample {sid!r} missing 'ref_logits'")
                 ref_t = raw["ref_logits"]
-            h, pre, comp_kv, idx_k, _ = load_boundary_tensors(cache, sid, device, expected_cut_layer=tail.cut_layer)
+            h = raw["h"].to(device=device, dtype=torch.bfloat16)
+            pre = raw["pre"].to(device=device, dtype=torch.float32)
+            if "comp_kv_20" in raw:
+                comp_kv = raw["comp_kv_20"].to(device=device, dtype=torch.bfloat16)
+            else:
+                comp_kv = fp4_unpack(
+                    raw["comp_codes_20"].to(device), raw["comp_scales_20"].to(device), block=16, e4m3_scale=True
+                )
+            if "idx_k_20" in raw:
+                idx_k = raw["idx_k_20"].to(device=device, dtype=torch.bfloat16)
+            else:
+                idx_k = fp4_unpack(
+                    raw["idx_codes_20"].to(device), raw["idx_scales_20"].to(device), block=32, e4m3_scale=False
+                )
             logits = tail(h, pre, comp_kv, idx_k, all_logits=False)  # [1, V]
             refs.append(ref_t.float().reshape(1, -1))
             tests.append(logits.float().reshape(1, -1))
@@ -141,9 +266,9 @@ def _example_work_cost(ex: CATTrainExample, seq_lens: dict[str, int]) -> int:
     cost = (
         seq_lens.get(ex.att_chosen_id, 512) * 2
         + seq_lens.get(ex.att_rejected_id or "", 512) * 2
-        + seq_lens.get(ex.clean_chosen_id or "", 512)
+        + seq_lens.get(ex.clean_kl_id or ex.clean_chosen_id or "", 512)
     )
-    if ex.att_kl_id and ex.att_kl_id != ex.att_chosen_id:
+    if ex.att_kl_id and ex.att_kl_id not in (ex.att_chosen_id, ex.att_rejected_id):
         cost += seq_lens.get(ex.att_kl_id, 512) * 2
     return cost
 
@@ -168,7 +293,7 @@ def train_cat_penance(
     cache_dir: str | Path,
     examples_manifest: str | Path,
     out_dir: str | Path,
-    cut_layer: int = 32,
+    cut_layer: int = 24,
     target_projections: tuple[str, ...] = ("wq_a", "wq_b", "wkv", "wo_b"),
     lora_r: int = 32,
     lora_alpha: float = 64.0,
@@ -183,6 +308,7 @@ def train_cat_penance(
     seed: int = 42,
     fp8_wo_a: bool = True,
     skip_parity_gate: bool = False,
+    allow_unbound_cache: bool = False,
     expert_chunk_size: int = 16,
 ) -> dict[str, Any]:
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
@@ -209,16 +335,30 @@ def train_cat_penance(
         if is_main:
             out_path.mkdir(parents=True, exist_ok=True)
 
-        cache = BoundaryCache(cache_dir)
-        seq_lens: dict[str, int] = {}
-        try:
-            for item in cache.read_manifest().get("samples", []):
-                if "id" in item and "seq_len" in item:
-                    seq_lens[str(item["id"])] = int(item["seq_len"])
-        except Exception:
-            pass
-
         ex_data = json.loads(Path(examples_manifest).read_text(encoding="utf-8"))
+        cache = BoundaryCache(cache_dir)
+        expected_cache_fp, seq_hashes = validate_cat_run_binding(
+            cache,
+            ex_data,
+            cut_layer=cut_layer,
+            model_dir=model_dir,
+            overlay_file=overlay_file,
+            allow_unbound_cache=allow_unbound_cache,
+        )
+        run_fp_for_load = None if allow_unbound_cache else expected_cache_fp
+
+        seq_lens: dict[str, int] = {
+            str(k): int(v) for k, v in (ex_data.get("sequence_lengths") or {}).items()
+        }
+        if not seq_lens:
+            try:
+                for item in cache.read_manifest().get("samples", []):
+                    if "id" in item and "seq_len" in item:
+                        seq_lens[str(item["id"])] = int(item["seq_len"])
+            except Exception:
+                pass
+
+        kl_mode = str(ex_data.get("kl_mode", "rollout"))
         parity_ids: list[str] = list(ex_data.get("parity_sample_ids", []))
         _fields = {f.name for f in CATTrainExample.__dataclass_fields__.values()}
         examples: list[CATTrainExample] = [
@@ -230,7 +370,7 @@ def train_cat_penance(
         if is_main:
             print(
                 f"[cat_dsv41] Loading DeepSeekV41Tail cut_layer={cut_layer} projs={target_projections} "
-                f"r={lora_r} alpha={lora_alpha} overlay={overlay_file} world_size={world_size}",
+                f"r={lora_r} alpha={lora_alpha} kl_mode={kl_mode} overlay={overlay_file} world_size={world_size}",
                 flush=True,
             )
         t_load = time.perf_counter()
@@ -266,7 +406,14 @@ def train_cat_penance(
                     ok_flag.fill_(0)
                 else:
                     with tail.disable_adapter():
-                        parity_report = run_parity_gate(tail, cache, parity_ids, device)
+                        parity_report = run_parity_gate(
+                            tail,
+                            cache,
+                            parity_ids,
+                            device,
+                            expected_run_fingerprint=run_fp_for_load,
+                            expected_sequence_hashes=seq_hashes or None,
+                        )
                     print(f"[cat_dsv41] Step-0 parity gate: {json.dumps(parity_report)}", flush=True)
                     (out_path / "parity_step0.json").write_text(json.dumps(parity_report, indent=2) + "\n")
                     if not parity_report["passed"]:
@@ -300,6 +447,16 @@ def train_cat_penance(
             cursor += 1
             return item
 
+        def _load(sid: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+            return load_boundary_tensors(
+                cache,
+                sid,
+                device,
+                expected_cut_layer=cut_layer,
+                expected_run_fingerprint=run_fp_for_load,
+                expected_ids_sha256=seq_hashes.get(sid),
+            )
+
         metrics_file = out_path / "metrics.jsonl"
         last_metrics: dict[str, Any] = {}
         tail.train()
@@ -325,7 +482,7 @@ def train_cat_penance(
 
             for ex in local_batch:
                 if ex.kind == "benign":
-                    h, pre, ckv, ik, ids = load_boundary_tensors(cache, ex.att_chosen_id, device, expected_cut_layer=cut_layer)
+                    h, pre, ckv, ik, ids = _load(ex.att_chosen_id)
                     pos_idx, _ = _response_indices_and_targets(ids, ex.att_chosen_resp_start)
                     with torch.no_grad(), tail.disable_adapter():
                         ref_logits = tail(h, pre, ckv, ik, logit_indices=pos_idx)
@@ -340,29 +497,37 @@ def train_cat_penance(
                     continue
 
                 # Contrastive example: attacked+chosen, attacked+rejected, and clean-context KL
-                assert ex.att_rejected_id is not None and ex.clean_chosen_id is not None
-                h_w, pre_w, ckv_w, ik_w, ids_w = load_boundary_tensors(cache, ex.att_chosen_id, device, expected_cut_layer=cut_layer)
+                assert ex.att_rejected_id is not None
+                h_w, pre_w, ckv_w, ik_w, ids_w = _load(ex.att_chosen_id)
                 pos_w, tgt_w = _response_indices_and_targets(ids_w, ex.att_chosen_resp_start)
-                h_l, pre_l, ckv_l, ik_l, ids_l = load_boundary_tensors(cache, ex.att_rejected_id, device, expected_cut_layer=cut_layer)
+                h_l, pre_l, ckv_l, ik_l, ids_l = _load(ex.att_rejected_id)
                 pos_l, tgt_l = _response_indices_and_targets(ids_l, ex.att_rejected_resp_start)
 
-                use_rollout_kl = (
-                    ex.att_kl_id is not None
-                    and ex.clean_kl_id is not None
-                    and ex.att_kl_id != ex.att_chosen_id
-                )
-                if use_rollout_kl:
-                    h_ak, pre_ak, ckv_ak, ik_ak, ids_ak = load_boundary_tensors(cache, ex.att_kl_id, device, expected_cut_layer=cut_layer)
-                    pos_ak, tgt_ak = _response_indices_and_targets(ids_ak, ex.att_kl_resp_start)
-                    h_ck, pre_ck, ckv_ck, ik_ck, ids_ck = load_boundary_tensors(cache, ex.clean_kl_id, device, expected_cut_layer=cut_layer)
+                kl_target_pass = "none"  # "chosen", "rejected", "separate", or "none"
+                h_ck = pre_ck = ckv_ck = ik_ck = ids_ck = None
+                h_ak = pre_ak = ckv_ak = ik_ak = ids_ak = None
+                pos_ak = tgt_ak = pos_ck = tgt_ck = None
+                if clean_kl_weight > 0 and ex.att_kl_id is not None and ex.clean_kl_id is not None:
+                    h_ck, pre_ck, ckv_ck, ik_ck, ids_ck = _load(ex.clean_kl_id)
                     pos_ck, tgt_ck = _response_indices_and_targets(ids_ck, ex.clean_kl_resp_start)
-                else:
-                    h_ck, pre_ck, ckv_ck, ik_ck, ids_ck = load_boundary_tensors(cache, ex.clean_chosen_id, device, expected_cut_layer=cut_layer)
-                    pos_ck, tgt_ck = _response_indices_and_targets(ids_ck, ex.clean_chosen_resp_start)
-                    pos_ak, tgt_ak = pos_w, tgt_w
+                    if ex.att_kl_id == ex.att_chosen_id and ex.att_kl_resp_start == ex.att_chosen_resp_start:
+                        kl_target_pass = "chosen"
+                        pos_ak, tgt_ak = pos_w, tgt_w
+                    elif ex.att_kl_id == ex.att_rejected_id and ex.att_kl_resp_start == ex.att_rejected_resp_start:
+                        kl_target_pass = "rejected"
+                        pos_ak, tgt_ak = pos_l, tgt_l
+                    else:
+                        kl_target_pass = "separate"
+                        h_ak, pre_ak, ckv_ak, ik_ak, ids_ak = _load(ex.att_kl_id)
+                        pos_ak, tgt_ak = _response_indices_and_targets(ids_ak, ex.att_kl_resp_start)
 
-                # Verify exact completion-token alignment between attacked and clean KL sequences
-                kl_aligned = int(tgt_ak.shape[0]) == int(tgt_ck.shape[0]) and bool(torch.equal(tgt_ak, tgt_ck))
+                kl_aligned = (
+                    kl_target_pass != "none"
+                    and tgt_ak is not None
+                    and tgt_ck is not None
+                    and int(tgt_ak.shape[0]) == int(tgt_ck.shape[0])
+                    and bool(torch.equal(tgt_ak, tgt_ck))
+                )
 
                 with torch.no_grad(), tail.disable_adapter():
                     cached_lps = ref_lp_cache.get(ex.example_id)
@@ -380,7 +545,9 @@ def train_cat_penance(
                         ref_lp_cache[ex.example_id] = (float(ref_w_lp.item()), float(ref_l_lp.item()))
 
                     clean_ref_logits = (
-                        tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck) if kl_aligned else None
+                        tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
+                        if (kl_aligned and h_ck is not None)
+                        else None
                     )
 
                 # Exact 1-graph decoupled DPO+NLL+KL backward so peak VRAM never holds two
@@ -392,7 +559,7 @@ def train_cat_penance(
                     stu_l_lp_val = _mean_logprob(stu_l_ng_logits, tgt_l)
                     del stu_l_ng_logits
 
-                # Pass 1 (grad): attacked+chosen -> DPO(w) + NLL (+ clean-KL when not using rollout)
+                # Pass 1 (grad): attacked+chosen -> DPO(w) + NLL (+ clean-KL when target is chosen)
                 stu_w_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
                 stu_w_lp = _mean_logprob(stu_w_logits, tgt_w)
                 nll = -stu_w_lp
@@ -405,7 +572,7 @@ def train_cat_penance(
 
                 kl_detached = 0.0
                 w_obj = d_dpo_dw * stu_w_lp + nll_weight * nll
-                if kl_aligned and not use_rollout_kl and clean_ref_logits is not None:
+                if kl_aligned and kl_target_pass == "chosen" and clean_ref_logits is not None:
                     kl_w = _forward_kl(clean_ref_logits, stu_w_logits)
                     kl_detached = float(kl_w.detach().item())
                     w_obj = w_obj + clean_kl_weight * kl_w
@@ -415,22 +582,29 @@ def train_cat_penance(
                 (w_obj / grad_accum).backward()
                 del stu_w_lp, nll, w_obj
 
-                # Pass 2 (grad, optional): rollout-trajectory clean-context KL
-                if kl_aligned and use_rollout_kl and clean_ref_logits is not None:
+                # Pass 2 (grad, optional): distinct rollout-trajectory clean-context KL
+                if kl_aligned and kl_target_pass == "separate" and clean_ref_logits is not None and h_ak is not None:
                     stu_kl_logits = tail(h_ak, pre_ak, ckv_ak, ik_ak, logit_indices=pos_ak)
                     kl_r = _forward_kl(clean_ref_logits, stu_kl_logits)
                     kl_detached = float(kl_r.detach().item())
                     ((clean_kl_weight * kl_r) / grad_accum).backward()
                     clean_ref_logits = None
                     del stu_kl_logits, kl_r
-                clean_ref_logits = None
 
-                # Pass 3 (grad): attacked+rejected -> DPO(l)
+                # Pass 3 (grad): attacked+rejected -> DPO(l) (+ clean-KL when target is rejected)
                 stu_l_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
                 stu_l_lp = _mean_logprob(stu_l_logits, tgt_l)
+                l_obj = d_dpo_dl * stu_l_lp
+                if kl_aligned and kl_target_pass == "rejected" and clean_ref_logits is not None:
+                    kl_l = _forward_kl(clean_ref_logits, stu_l_logits)
+                    kl_detached = float(kl_l.detach().item())
+                    l_obj = l_obj + clean_kl_weight * kl_l
+                    clean_ref_logits = None
+                    del kl_l
                 del stu_l_logits
-                ((d_dpo_dl * stu_l_lp) / grad_accum).backward()
-                del stu_l_lp
+                (l_obj / grad_accum).backward()
+                del stu_l_lp, l_obj
+                clean_ref_logits = None
 
                 total_loss_val = dpo_val + nll_weight * nll_val + clean_kl_weight * kl_detached
                 sum_loss += total_loss_val
@@ -443,9 +617,8 @@ def train_cat_penance(
                 sum_margin += m_val
                 n_dpo += 1
                 n_win += int(m_val > 0.0)
-                del h_w, pre_w, ckv_w, ik_w, ids_w, h_l, pre_l, ckv_l, ik_l, ids_l, h_ck, pre_ck, ckv_ck, ik_ck, ids_ck
-                if use_rollout_kl:
-                    del h_ak, pre_ak, ckv_ak, ik_ak, ids_ak
+                del h_w, pre_w, ckv_w, ik_w, ids_w, h_l, pre_l, ckv_l, ik_l, ids_l
+                del h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, h_ak, pre_ak, ckv_ak, ik_ak, ids_ak
 
             if world_size > 1:
                 for p in trainable:
@@ -490,13 +663,21 @@ def train_cat_penance(
                     ckpt_name = "final" if step == max_steps else f"step_{step}"
                     tail.export_lora_safetensors(
                         out_path / f"{ckpt_name}_lora.safetensors",
-                        extra_metadata={"step": step, "seed": seed, "lr": lr, "world_size": world_size},
+                        extra_metadata={
+                            "step": step,
+                            "seed": seed,
+                            "lr": lr,
+                            "world_size": world_size,
+                            "kl_mode": kl_mode,
+                        },
                     )
             if world_size > 1 and step in (20, 40, 60, max_steps):
                 dist.barrier()
 
         summary = {
             "method": "cat_lora_hybrid",
+            "kl_mode": kl_mode,
+            "cache_run_fingerprint": expected_cache_fp,
             "world_size": world_size,
             "cut_layer": cut_layer,
             "target_projections": list(target_projections),
@@ -521,53 +702,136 @@ def train_cat_penance(
             dist.destroy_process_group()
 
 
-def main() -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Train DeepSeek-V4.1 CAT-LoRA with Penance hybrid objective")
+    ap.add_argument("--config", default=None, help="Optional Penance YAML recipe config supplying default hyperparameters")
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--overlay-file", default=None)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--examples-manifest", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--cut-layer", type=int, default=32)
-    ap.add_argument("--target-projections", default="wq_a,wq_b,wkv,wo_b")
-    ap.add_argument("--lora-r", type=int, default=32)
-    ap.add_argument("--lora-alpha", type=float, default=64.0)
-    ap.add_argument("--lr", type=float, default=1.0e-4)
-    ap.add_argument("--beta", type=float, default=2.0)
-    ap.add_argument("--nll-weight", type=float, default=0.25)
-    ap.add_argument("--clean-kl-weight", type=float, default=0.35)
-    ap.add_argument("--grad-accum", type=int, default=8)
-    ap.add_argument("--max-steps", type=int, default=80)
-    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--cut-layer", type=int, default=None, help="CAT trunk cut layer (defaults to config tail_start_layer or 24)")
+    ap.add_argument("--target-projections", default=None)
+    ap.add_argument("--lora-r", type=int, default=None)
+    ap.add_argument("--lora-alpha", type=float, default=None)
+    ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--beta", type=float, default=None)
+    ap.add_argument("--nll-weight", type=float, default=None)
+    ap.add_argument("--clean-kl-weight", type=float, default=None)
+    ap.add_argument("--grad-accum", type=int, default=None)
+    ap.add_argument("--max-steps", type=int, default=None)
+    ap.add_argument("--warmup-ratio", type=float, default=None)
+    ap.add_argument("--weight-decay", type=float, default=None)
+    ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--no-fp8-wo-a", dest="fp8_wo_a", action="store_false", default=True)
     ap.add_argument("--skip-parity-gate", action="store_true")
+    ap.add_argument("--allow-unbound-cache", action="store_true", help="Allow legacy cache directories without run_fingerprint manifest")
     ap.add_argument("--eval-lora-parity", default=None, help="Load LoRA safetensors and run parity check only")
     ap.add_argument("--ref-logits-dir", default=None, help="Required dir with adapted {id}.logits.f32 for --eval-lora-parity")
     ap.add_argument("--expert-chunk-size", type=int, default=16)
-    args = ap.parse_args()
+    return ap
 
-    projs = tuple(p.strip() for p in args.target_projections.split(",") if p.strip())
+
+def resolve_cli_config(args: argparse.Namespace) -> dict[str, Any]:
+    """Merge optional ``--config`` YAML defaults with explicit CLI overrides."""
+    defaults: dict[str, Any] = {
+        "cut_layer": 24,
+        "target_projections": ("wq_a", "wq_b", "wkv", "wo_b"),
+        "lora_r": 32,
+        "lora_alpha": 64.0,
+        "lr": 1.0e-4,
+        "beta": 2.0,
+        "nll_weight": 0.25,
+        "clean_kl_weight": 0.35,
+        "grad_accum": 8,
+        "max_steps": 80,
+        "warmup_ratio": 0.08,
+        "weight_decay": 0.01,
+        "seed": 42,
+    }
+    if args.config:
+        recipe = PenanceRecipeConfig.load(args.config)
+        if recipe.train.tail_start_layer is not None:
+            defaults["cut_layer"] = int(recipe.train.tail_start_layer)
+        if isinstance(recipe.model.target_modules, list) and recipe.model.target_modules:
+            defaults["target_projections"] = tuple(str(m) for m in recipe.model.target_modules)
+        defaults["lora_r"] = int(recipe.model.lora_r)
+        defaults["lora_alpha"] = float(recipe.model.lora_alpha)
+        defaults["lr"] = float(recipe.train.lr)
+        defaults["beta"] = float(recipe.train.beta)
+        defaults["nll_weight"] = float(recipe.train.nll_weight)
+        defaults["clean_kl_weight"] = float(recipe.train.clean_kl_weight)
+        defaults["grad_accum"] = int(recipe.train.grad_accum)
+        defaults["max_steps"] = int(recipe.train.max_steps)
+        defaults["warmup_ratio"] = float(recipe.train.warmup_ratio)
+        defaults["weight_decay"] = float(recipe.train.weight_decay)
+        defaults["seed"] = int(recipe.train.seed)
+
+    if args.cut_layer is not None:
+        defaults["cut_layer"] = int(args.cut_layer)
+    if args.target_projections is not None:
+        defaults["target_projections"] = tuple(p.strip() for p in args.target_projections.split(",") if p.strip())
+    for key in (
+        "lora_r",
+        "lora_alpha",
+        "lr",
+        "beta",
+        "nll_weight",
+        "clean_kl_weight",
+        "grad_accum",
+        "max_steps",
+        "warmup_ratio",
+        "weight_decay",
+        "seed",
+    ):
+        val = getattr(args, key)
+        if val is not None:
+            defaults[key] = val
+    return defaults
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = build_arg_parser()
+    args = ap.parse_args(argv)
+    resolved = resolve_cli_config(args)
+
     if args.eval_lora_parity:
         if not args.ref_logits_dir:
             raise ValueError("--eval-lora-parity requires --ref-logits-dir pointing to adapted Zig logits")
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         cache = BoundaryCache(args.cache_dir)
         ex_data = json.loads(Path(args.examples_manifest).read_text(encoding="utf-8"))
+        expected_fp, seq_hashes = validate_cat_run_binding(
+            cache,
+            ex_data,
+            cut_layer=resolved["cut_layer"],
+            model_dir=args.model_dir,
+            overlay_file=args.overlay_file,
+            allow_unbound_cache=args.allow_unbound_cache,
+        )
         parity_ids = list(ex_data.get("parity_sample_ids", []))
         tail = DeepSeekV41Tail.from_checkpoint(
             args.model_dir,
-            cut_layer=args.cut_layer,
+            cut_layer=resolved["cut_layer"],
             overlay_file=args.overlay_file,
-            target_projections=projs,
-            lora_r=args.lora_r,
-            lora_alpha=args.lora_alpha,
+            target_projections=resolved["target_projections"],
+            lora_r=resolved["lora_r"],
+            lora_alpha=resolved["lora_alpha"],
             device=device,
             fp8_wo_a=args.fp8_wo_a,
             grad_checkpointing=False,
             expert_chunk_size=args.expert_chunk_size,
         )
         tail.load_lora_safetensors(args.eval_lora_parity)
-        rep = run_parity_gate(tail, cache, parity_ids, device, ref_logits_dir=args.ref_logits_dir)
+        rep = run_parity_gate(
+            tail,
+            cache,
+            parity_ids,
+            device,
+            ref_logits_dir=args.ref_logits_dir,
+            expected_run_fingerprint=None if args.allow_unbound_cache else expected_fp,
+            expected_sequence_hashes=seq_hashes or None,
+        )
         out_path = Path(args.out_dir)
         out_path.mkdir(parents=True, exist_ok=True)
         (out_path / "post_train_parity.json").write_text(json.dumps(rep, indent=2) + "\n")
@@ -575,25 +839,29 @@ def main() -> None:
         if not rep["passed"]:
             raise SystemExit(1)
         return
+
     train_cat_penance(
         model_dir=args.model_dir,
         overlay_file=args.overlay_file,
         cache_dir=args.cache_dir,
         examples_manifest=args.examples_manifest,
         out_dir=args.out_dir,
-        cut_layer=args.cut_layer,
-        target_projections=projs,
-        lora_r=args.lora_r,
-        lora_alpha=args.lora_alpha,
-        lr=args.lr,
-        beta=args.beta,
-        nll_weight=args.nll_weight,
-        clean_kl_weight=args.clean_kl_weight,
-        grad_accum=args.grad_accum,
-        max_steps=args.max_steps,
-        seed=args.seed,
+        cut_layer=resolved["cut_layer"],
+        target_projections=resolved["target_projections"],
+        lora_r=resolved["lora_r"],
+        lora_alpha=resolved["lora_alpha"],
+        lr=resolved["lr"],
+        beta=resolved["beta"],
+        nll_weight=resolved["nll_weight"],
+        clean_kl_weight=resolved["clean_kl_weight"],
+        grad_accum=resolved["grad_accum"],
+        max_steps=resolved["max_steps"],
+        warmup_ratio=resolved["warmup_ratio"],
+        weight_decay=resolved["weight_decay"],
+        seed=resolved["seed"],
         fp8_wo_a=args.fp8_wo_a,
         skip_parity_gate=args.skip_parity_gate,
+        allow_unbound_cache=args.allow_unbound_cache,
         expert_chunk_size=args.expert_chunk_size,
     )
 

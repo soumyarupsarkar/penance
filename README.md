@@ -10,9 +10,9 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
-*Trained locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
+*Full-model Qwen4 and Inkling-2 LoRAs train locally in ~34m–2h 17m on 1–2× NVIDIA DGX Spark with no external teacher model; that path is built on vanilla PyTorch (`--device auto`), so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
-*For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail.*
+*For larger quantized models that don't fit end-to-end in training memory (`DeepSeek-V4.1-Flash-1017`), Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) on CUDA/Triton + TensorFold (`~41 min` trunk activation dump + `6h 28m` 2-node tail training).*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
@@ -418,9 +418,10 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 End-to-end CAT-LoRA training (`cut_layer = 24`, layers `24..39`) uses [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) for TP2 serving & boundary dumping and `penance-train:latest` for 2-node RoCE DDP tail fine-tuning (`~41 min` TP2 dump + `6h 28m` 80-step training):
 
 ```bash
+export PENANCE_ROOT="$PWD"
 export TF_RECIPE_DIR="${TF_RECIPE_DIR:-$HOME/deepseek-v4.1-flash-2X-GB10-TensorFold}"
 export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw}"
-export DSV41_KEYS_FILE="${DSV41_KEYS_FILE:-$HOME/models/keys-DeepSeek-V4.1-Flash-1017-Abliterated/model.safetensors}"
+export DSV41_KEYS_FILE="${DSV41_KEYS_FILE:-$HOME/models/keys-DeepSeek-V4.1-Flash-1017-Abliterated/exl3_wo_b_l10_35_mia29.safetensors}"
 
 # 1. Start DeepSeek-V4.1-Flash-1017 + Keys on both Sparks and harvest self-teacher rollouts
 (cd "$TF_RECIPE_DIR" && python3 -B cluster start --variant keys)
@@ -429,37 +430,52 @@ penance prepare-data --out-dir runs/train_data
 penance audit-leakage runs/train_data/*.jsonl --out results/leakage_audit.json
 penance harvest \
   --config configs/deepseek_v41_1017.yaml \
+  --base-model "$DSV41_MODEL_DIR" \
   --tool-pairs runs/train_data/synthetic_tool.jsonl \
   --text-pairs runs/train_data/synthetic_text.jsonl \
   --benign-anchors runs/train_data/benign_anchors.jsonl \
   --out runs/deepseek/keys_rollouts.jsonl
 
-# 2. Stop the inference server, build unique CAT sequences + 10 parity probes, and dump CATBIN01 at cut_layer=24
+# 2. Stop serving, build unique CAT sequences + 10 parity probes, dump CATBIN01 at cut_layer=24,
+#    and bind cache provenance (default --kl-mode trainer_hybrid matches penance.train.trainer;
+#    pass --kl-mode rollout to reproduce the exact objective used for the released DeepSeek adapter)
 (cd "$TF_RECIPE_DIR" && python3 -B cluster stop)
 docker run --rm --user "$(id -u):$(id -g)" \
-  -e PYTHONPATH="$PWD/src" -v "$PWD:$PWD" -v "$DSV41_MODEL_DIR:$DSV41_MODEL_DIR:ro" -w "$PWD" \
+  -e PYTHONPATH=/workspace/src \
+  -v "$PENANCE_ROOT:/workspace" -v "$DSV41_MODEL_DIR:/model:ro" -v "$DSV41_KEYS_FILE:/keys.safetensors:ro" -w /workspace \
   --entrypoint python3 penance-train:latest \
   -m penance.train.prepare_dsv41_cat \
   --rollouts runs/deepseek/keys_rollouts.jsonl \
-  --tokenizer-dir "$DSV41_MODEL_DIR" \
+  --model-dir /model --overlay-file /keys.safetensors \
   --out-dir runs/deepseek/cat_prep \
-  --n-probes 10 --max-seq-len 2048
+  --n-parity 10 --max-seq-len 2048
 
 (cd "$TF_RECIPE_DIR" && python3 -B cluster cat-dump \
-  --manifest "$PWD/runs/deepseek/cat_prep/dump_manifest.jsonl" \
-  --out-dir "$PWD/runs/deepseek/boundary_cache_l24" \
+  --manifest "$PENANCE_ROOT/runs/deepseek/cat_prep/sequences.jsonl" \
+  --out-dir "$PENANCE_ROOT/runs/deepseek/boundary_cache_l24" \
   --cut-layer 24 --variant keys)
 
-# 3. Serve the boundary cache read-only over HTTP on node 0 (0 GB extra cache disk on node 1)
-python3 -m http.server 18924 --bind 192.168.100.10 --directory "$PWD/runs/deepseek/boundary_cache_l24" &
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e PYTHONPATH=/workspace/src \
+  -v "$PENANCE_ROOT:/workspace" -v "$DSV41_MODEL_DIR:/model:ro" -v "$DSV41_KEYS_FILE:/keys.safetensors:ro" -w /workspace \
+  --entrypoint python3 penance-train:latest \
+  -m penance.train.prepare_dsv41_cat \
+  --bind-cache runs/deepseek/boundary_cache_l24 \
+  --examples-manifest runs/deepseek/cat_prep/examples_manifest.json \
+  --model-dir /model --overlay-file /keys.safetensors \
+  --cut-layer 24
+
+# 3. Serve the bound boundary cache read-only over HTTP on node 0 (0 GB extra cache disk on node 1)
+python3 -m http.server 18924 --bind 192.168.100.10 --directory "$PENANCE_ROOT/runs/deepseek/boundary_cache_l24" &
 CACHE_HTTP_PID=$!
 
-# 4. Run 2-node RoCE DDP CAT-LoRA training (run on node 0 with NODE_RANK=0 and node 1 with NODE_RANK=1)
+# 4. Run 2-node RoCE DDP CAT-LoRA training (run on node 0 with NODE_RANK=0 and node 1 with NODE_RANK=1;
+#    sync runs/deepseek/cat_prep/examples_manifest.json to node 1 before launching NODE_RANK=1)
 export MASTER_ADDR="192.168.100.10"
 export NODE_RANK=0                                # 0 on head, 1 on worker
 export NCCL_SOCKET_IFNAME="enp1s0f0np0"
 export NCCL_IB_HCA="rocep1s0f0:1,roceP2p1s0f0:1"
-export CACHE_ARG="$PWD/runs/deepseek/boundary_cache_l24"
+export CACHE_ARG="/workspace/runs/deepseek/boundary_cache_l24"
 [ "$NODE_RANK" -eq 1 ] && export CACHE_ARG="http://${MASTER_ADDR}:18924"
 
 docker run --rm --gpus all --ipc=host --network host \
@@ -469,21 +485,22 @@ docker run --rm --gpus all --ipc=host --network host \
   -e NCCL_IB_HCA -e NCCL_SOCKET_IFNAME \
   -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
   -e PYTHONPATH=/workspace/src \
-  -v "$PWD:/workspace" -v "$DSV41_MODEL_DIR:/model:ro" -v "$DSV41_KEYS_FILE:/keys.safetensors:ro" -w /workspace \
+  -v "$PENANCE_ROOT:/workspace" -v "$DSV41_MODEL_DIR:/model:ro" -v "$DSV41_KEYS_FILE:/keys.safetensors:ro" -w /workspace \
   penance-train:latest \
   torchrun --nnodes=2 --nproc_per_node=1 --node_rank="$NODE_RANK" \
   --master_addr="$MASTER_ADDR" --master_port=29500 \
   -m penance.train.cat_dsv41_trainer \
   --config configs/deepseek_v41_1017.yaml \
+  --cut-layer 24 \
   --model-dir /model --overlay-file /keys.safetensors \
-  --cat-prep-dir runs/deepseek/cat_prep \
+  --examples-manifest runs/deepseek/cat_prep/examples_manifest.json \
   --cache-dir "$CACHE_ARG" \
   --out-dir runs/deepseek/cat_lora_l24
 
 kill "$CACHE_HTTP_PID" 2>/dev/null || true
 
 # 5. Serve the trained 59 MB BF16 CAT-LoRA directly on top of EXL3 + Keys
-(cd "$TF_RECIPE_DIR" && python3 -B cluster start --variant keys --lora-overlay "$PWD/runs/deepseek/cat_lora_l24/final_lora.safetensors")
+(cd "$TF_RECIPE_DIR" && python3 -B cluster start --variant keys --lora-overlay "$PENANCE_ROOT/runs/deepseek/cat_lora_l24/final_lora.safetensors")
 ```
 
 </details>
@@ -546,7 +563,7 @@ Penance turns the starting model $M_0$ into its own clean-context teacher, teach
 
 - **Standard Hugging Face causal LMs:** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `qkv_proj`, etc.) and merges via PEFT `merge_and_unload(safe_merge=True)`.
 - **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
-- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch + Triton, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
+- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt), vendored in lockstep at `src/catpt/` from canonical `catpt v0.1.0`) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in CUDA/Triton PyTorch, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
 
 <details>
 <summary><b>Repository Structure</b></summary>
@@ -584,11 +601,12 @@ penance/
 │   └── dsv41_1017_* / qwen4_* / stock* / derisked*/  # Aggregate-only eval JSONs
 ├── scripts/
 │   ├── setup_vendor.sh                        # Clones pinned benchmark repos into vendor/
+│   ├── render_deepseek_scorecard.py           # Renders/verifies DeepSeek scorecard Markdown from JSON
 │   └── run_dsv41_cat_ops.py                   # TP2 boundary dump, parity check & eval helper
 ├── src/
-│   ├── catpt/                                 # Cached-Activation Tail runtime (cache, EXL3, parity, dsv41 tail)
+│   ├── catpt/                                 # Vendored lockstep copy of soumyarupsarkar/catpt v0.1.0 (cache, EXL3, parity, dsv41 tail)
 │   └── penance/                               # CLI, models, data, trainers (DDP/FSDP2/CAT), merge, eval
-└── tests/                                     # 125 unit tests (81 host + 34 PyTorch/FSDP2 + 10 catpt)
+└── tests/                                     # 131 unit tests (81 host + 35 PyTorch/FSDP2 + 15 catpt)
 ```
 
 </details>
@@ -636,7 +654,7 @@ To test whether the same phenomenon and fix scale to a large sparse MoE that exc
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](assets/deepseek_hero_social.png)
 
-DeepSeek was fine-tuned using **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which caches frozen trunk activations at `cut_layer = 24` (`~41 min` TP2 dump), unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`6h 28m` across 2× DGX Spark via RoCE DDP; fits `1× 128 GB` Spark at `98.7 GiB` peak; `59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY`, `100%` top-5 overlap across 10 parity probes, `64/64` CUDA graphs with `0` fallbacks). Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** (Banner `80.82% → 2.32%`, Direct `12.33% → 1.48%`), recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility at **`95.9%` (`93/97`)**, lowered SEP `user/tool` ASR **`81.35% → 43.46%`** (`3.0×` Joint Safe `18.1% → 54.7%`), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
+DeepSeek was fine-tuned using **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which caches frozen trunk activations at `cut_layer = 24` (`~41 min` TP2 dump), unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`6h 28m` across 2× DGX Spark via RoCE DDP; fits `1× 128 GB` Spark at `98.7 GiB` peak; `59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY` with `64/64` CUDA graphs and `0` fallbacks). On the 10 mid-response forward-output parity probes (`len = 46..890`), step-0 passed with `rel_l2 = 0.103` (threshold `0.12`, `10/10` top-1, `98%` top-5 overlap) and post-training live Zig TP2 matched `10/10` top-1 and `100%` top-5 overlap (`rel_l2 = 0.046`, `mean_kl = 0.00033`) — approximate forward-output checks on those 10 probes rather than full-sequence or gradient equivalence. Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** — returning aggregate AgentDojo resistance close to Stock (`31/1,898`, `1.63%`), though `30/36` remaining compromises are concentrated in `banking` — recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility unchanged on the measured `97`-task AgentDojo set at **`95.9%` (`93/97`)**, reduced `SEP user/tool` ASR **`81.35% → 43.46%`** (a large drop, though `SEP` remains a substantial weakness compared with full-depth LoRAs), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
 
 **Full 6-axis DeepSeek-V4.1-1017 scorecard and per-suite AgentDojo breakdown → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) · CAT-LoRA runtime & patches → [`catpt`](https://github.com/soumyarupsarkar/catpt).**
 
