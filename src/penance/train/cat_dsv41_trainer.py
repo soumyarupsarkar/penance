@@ -253,7 +253,15 @@ def run_parity_gate(
             )
             if ref_logits_dir is not None:
                 lpath = Path(ref_logits_dir) / f"{sid}.logits.f32"
-                ref_t = torch.from_numpy(np.frombuffer(lpath.read_bytes(), dtype=np.float32).copy()).to(device)
+                reused_verified = False
+                if cache._base_url is None and "ref_logits" in raw and cache._manifest_index:
+                    entry = cache._manifest_index.get(sid)
+                    _, rel_logits, _ = cache._resolve_manifest_paths(sid, entry)
+                    if rel_logits is not None and (cache.root / rel_logits).resolve() == lpath.resolve():
+                        ref_t = raw["ref_logits"]
+                        reused_verified = True
+                if not reused_verified:
+                    ref_t = torch.from_numpy(np.frombuffer(lpath.read_bytes(), dtype=np.float32).copy()).to(device)
             else:
                 if "ref_logits" not in raw:
                     raise ValueError(f"Parity sample {sid!r} missing 'ref_logits'")

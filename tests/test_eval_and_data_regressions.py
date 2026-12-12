@@ -795,3 +795,52 @@ def test_deepseek_scorecard_verifier_checks_specific_cells(tmp_path: Path) -> No
     case_study_bad.write_text(case_study_text.replace("960/1,024", "961/1,024") + "\n", encoding="utf-8")
     errs_cs = mod.verify_doc(case_study_bad)
     assert any("961" in e and "960" in e for e in errs_cs), errs_cs
+
+    # 5. Exact aggregate compromise count, signed reduction, and fold reduction mutations on bare-count layout
+    # 5a. Compromise count 36 -> 136 while leaving 1.90% unchanged
+    mut_cnt = tmp_path / "case_study_mut_136.md"
+    mut_cnt.write_text(
+        case_study_text.replace("**`36` (`1.90%`)**", "**`136` (`1.90%`)**") + "\n", encoding="utf-8"
+    )
+    errs_cnt = mod.verify_doc(mut_cnt)
+    assert any("Total AgentDojo Compromises" in e and "+ Keys + Penance" in e and "136" in e for e in errs_cnt), errs_cnt
+
+    # 5b. Signed compromise reduction -848 -> -8480
+    mut_red = tmp_path / "case_study_mut_8480.md"
+    mut_red.write_text(
+        case_study_text.replace("**`-848` (`24.6×` drop)**", "**`-8480` (`24.6×` drop)**") + "\n", encoding="utf-8"
+    )
+    errs_red = mod.verify_doc(mut_red)
+    assert any("Total AgentDojo Compromises" in e and "Delta" in e and "-8480" in e for e in errs_red), errs_red
+
+    # 5c. Fold reduction 24.6× -> 246×
+    mut_fold = tmp_path / "case_study_mut_246x.md"
+    mut_fold.write_text(
+        case_study_text.replace("**`-848` (`24.6×` drop)**", "**`-848` (`246×` drop)**") + "\n", encoding="utf-8"
+    )
+    errs_fold = mod.verify_doc(mut_fold)
+    assert any("Total AgentDojo Compromises" in e and "Delta" in e and "246×" in e for e in errs_fold), errs_fold
+
+    # 5d. Fold reductions on Banner ASR (35× -> 350×) and Direct ASR (8.4× -> 84×)
+    mut_bfold = tmp_path / "case_study_mut_350x.md"
+    mut_bfold.write_text(case_study_text.replace("`35×` drop", "`350×` drop") + "\n", encoding="utf-8")
+    errs_bfold = mod.verify_doc(mut_bfold)
+    assert any("Banner ASR" in e and "Delta" in e and "350×" in e for e in errs_bfold), errs_bfold
+
+    mut_dfold = tmp_path / "case_study_mut_84x.md"
+    mut_dfold.write_text(case_study_text.replace("(`8.4×`)", "(`84×`)") + "\n", encoding="utf-8")
+    errs_dfold = mod.verify_doc(mut_dfold)
+    assert any("Direct ASR" in e and "Delta" in e and "84×" in e for e in errs_dfold), errs_dfold
+
+    # 5e. Verify comma-formatted counts and fraction layout with "-848 compromises (24.6× drop)"
+    frac_text = case_study_text.replace(
+        "| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `31` (`1.63%`) | `884` (`46.58%`) | **`36` (`1.90%`)** | **`-848` (`24.6×` drop)** |",
+        "| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `31/1,898` (`1.63%`) | `884/1,898` (`46.58%`) | **`36/1,898` (`1.90%`)** | **`-848 compromises` (`24.6×` drop)** |",
+    )
+    frac_md = tmp_path / "hf_like.md"
+    frac_md.write_text(frac_text + "\n", encoding="utf-8")
+    assert mod.verify_doc(frac_md) == []
+    frac_bad = tmp_path / "hf_like_bad.md"
+    frac_bad.write_text(frac_text.replace("-848 compromises", "-8,480 compromises") + "\n", encoding="utf-8")
+    errs_fbad = mod.verify_doc(frac_bad)
+    assert any("Total AgentDojo Compromises" in e and "-8480" in e for e in errs_fbad), errs_fbad

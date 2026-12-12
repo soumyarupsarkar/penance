@@ -136,11 +136,45 @@ def common_docker_flags(
     return args, env
 
 
+def _prepare_dump_output_dir(out_local: Path, *, overwrite: bool = False) -> None:
+    """Ensure ``out_local`` does not retain stale bound cache metadata or samples before dumping.
+
+    By default, refuses to dump into a directory that already contains ``manifest.json``,
+    ``producer.json``, or cached boundary/logit files so a failed re-dump cannot partially
+    overwrite samples underneath an existing bound manifest. When ``overwrite=True``,
+    removes existing binding/producer metadata and stale sample files before launching
+    the dumper so an interrupted replacement dump cannot leave stale metadata behind.
+    """
+    existing_meta = [
+        p for p in (out_local / "manifest.json", out_local / "producer.json")
+        if p.exists()
+    ]
+    existing_samples: list[Path] = []
+    for scan_dir in (out_local, out_local / "samples"):
+        if scan_dir.is_dir():
+            for pat in ("*.catbin", "*.logits.f32", "*.safetensors"):
+                existing_samples.extend(sorted(scan_dir.glob(pat)))
+    if (existing_meta or existing_samples) and not overwrite:
+        raise FileExistsError(
+            f"Dump output directory {out_local} already contains cache metadata or "
+            f"{len(existing_samples)} sample file(s); pass --overwrite to clear the directory "
+            "before dumping or use a fresh --out-dir"
+        )
+    if overwrite:
+        for p in existing_meta:
+            p.unlink(missing_ok=True)
+        for p in existing_samples:
+            p.unlink(missing_ok=True)
+    out_local.mkdir(parents=True, exist_ok=True)
+
+
 def cmd_dump(args: argparse.Namespace) -> None:
     cfg, prof = load_cfg()
     manifest_local = Path(args.manifest).resolve()
+    if not manifest_local.is_file():
+        raise FileNotFoundError(f"Dump manifest not found: {manifest_local}")
     out_local = Path(args.out_dir).resolve()
-    out_local.mkdir(parents=True, exist_ok=True)
+    _prepare_dump_output_dir(out_local, overwrite=bool(getattr(args, "overwrite", False)))
 
     # Sync manifest (and optional LoRA safetensors) to worker temporary staging dir
     worker_stage = "/tmp/dsv41_cat_stage"
@@ -243,7 +277,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
                 overlay_provenance=ov_prov,
                 lora_overlay_provenance=lora_prov,
                 manifest_sha256=_sha256_file(manifest_local),
-                overwrite=True,
+                overwrite=False,
             )
             print(f"[dump] Wrote dump-time producer metadata to {out_local / 'producer.json'}", flush=True)
         except Exception as exc:
@@ -552,6 +586,11 @@ def main() -> None:
     p_dump.add_argument("--lora-overlay", default=None)
     p_dump.add_argument("--stock", action="store_true")
     p_dump.add_argument("--aio", action="store_true")
+    p_dump.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Clear existing manifest.json, producer.json, and sample files in --out-dir before dumping",
+    )
     p_dump.add_argument("--image", default=IMAGE_DEFAULT)
 
     p_serve = sub.add_parser("serve")

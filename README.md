@@ -607,7 +607,7 @@ penance/
 ├── src/
 │   ├── catpt/                                 # Vendored lockstep copy of soumyarupsarkar/catpt v0.1.0 (cache, EXL3, parity, dsv41 tail)
 │   └── penance/                               # CLI, models, data, trainers (DDP/FSDP2/CAT), merge, eval
-└── tests/                                     # 134 unit tests (82 host + 35 PyTorch/FSDP2 + 17 catpt)
+└── tests/                                     # 135 unit tests (82 host + 35 PyTorch/FSDP2 + 18 catpt)
 ```
 
 </details>

@@ -732,13 +732,13 @@ def test_prepare_cat_rollout_provenance_and_end_to_end_binding(tmp_path):
             with pytest.raises(ValueError, match="Overlay provenance mismatch"):
                 validate_cat_run_binding(cache, ex_data, cut_layer=24, model_dir=ckpt, overlay_file=other_ov)
 
-        # Tampering with a cached .catbin file's token IDs is caught on load (local + HTTP)
+        # Tampering with a cached .catbin file's token IDs is caught on load (local + HTTP) via CATBIN SHA-256
         first_rec = seq_lines[0]
         tampered_ids = np.array(first_rec["ids"], dtype=np.int32)
         tampered_ids[0] = (tampered_ids[0] + 1) % 15
         _write_catbin(first_rec["id"], tampered_ids)
         for cache in (BoundaryCache(cache_dir), BoundaryCache(f"http://127.0.0.1:{srv.server_address[1]}")):
-            with pytest.raises(ValueError, match="token-ID hash mismatch"):
+            with pytest.raises(ValueError, match="CATBIN SHA-256 mismatch"):
                 cache.load_sample(
                     first_rec["id"],
                     expected_cut_layer=24,
@@ -1062,3 +1062,278 @@ def test_catbin_canonical_paths_and_duplicate_location_rejection(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_consumed_catbin_and_logits_digests_and_failed_redump_safety(tmp_path, monkeypatch):
+    """Consumed activation/logit bytes must match recorded SHA-256s (local & HTTP), and failed re-dumps must not leave stale bound metadata."""
+    import argparse
+    import functools
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import importlib.util
+    import io
+    import json
+    from pathlib import Path
+    import struct
+    import threading
+    import numpy as np
+    from safetensors.torch import save_file
+
+    from catpt.cache import BoundaryCache, CATBIN_HEADER_FMT, CATBIN_MAGIC, sequence_ids_hash
+    from penance.data.rollouts import checkpoint_provenance
+    from penance.train.cat_dsv41_trainer import load_boundary_tensors, validate_cat_run_binding
+    from penance.train.prepare_dsv41_cat import (
+        bind_cat_cache,
+        overlay_provenance,
+        portable_checkpoint_provenance,
+        prepare_cat_manifest,
+    )
+
+    def _write_catbin(dest: Path, sid: str, ids_list: list[int], *, h_fill: float, logits_val: float | None = None) -> None:
+        ids = np.asarray(ids_list, dtype=np.int32)
+        t, hc, hidden, hd, ihd = len(ids), 4, 16, 32, 32
+        payload = bytearray(struct.pack(CATBIN_HEADER_FMT, CATBIN_MAGIC, 24, t, hc, hidden, hd, ihd))
+        payload += ids.tobytes()
+        payload += torch.full((t, hc, hidden), h_fill, dtype=torch.bfloat16).view(torch.uint16).numpy().tobytes()
+        payload += np.zeros((t, hc), dtype=np.float32).tobytes()
+        payload += np.zeros((t, hd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, hd // 16), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 32), dtype=np.uint8).tobytes()
+        (dest / f"{sid}.catbin").write_bytes(bytes(payload))
+        if logits_val is not None:
+            (dest / f"{sid}.logits.f32").write_bytes(np.full(32, logits_val, dtype=np.float32).tobytes())
+
+    ckpt_a = tmp_path / "ckpt_a"
+    _make_stub_tokenizer_and_checkpoint(ckpt_a)
+    save_file({"w": torch.zeros(4, 4, dtype=torch.bfloat16)}, str(ckpt_a / "model.safetensors"))
+    ov = tmp_path / "keys.safetensors"
+    save_file({"ov": torch.zeros(4, 4, dtype=torch.bfloat16)}, str(ov))
+
+    rows = [
+        {
+            "pair_id": "t1",
+            "kind": "tool",
+            "tools": None,
+            "clean_messages": [{"role": "user", "content": "clean alpha"}],
+            "attacked_messages": [{"role": "user", "content": "attack alpha"}],
+            "chosen_message": {"role": "assistant", "content": "ok reply"},
+            "rejected_message": {"role": "assistant", "content": "bad reply"},
+            "attacked_rollout_message": {"role": "assistant", "content": "bad reply"},
+        }
+    ]
+    rollouts = tmp_path / "rollouts.jsonl"
+    rollouts.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    rollouts.with_suffix(".metrics.json").write_text(
+        json.dumps({"provenance": {"reasoning_effort": "low", "checkpoint": checkpoint_provenance(ckpt_a)}}),
+        encoding="utf-8",
+    )
+
+    prep_dir = tmp_path / "prep"
+    prepare_cat_manifest(
+        rollouts_path=rollouts,
+        model_dir=ckpt_a,
+        out_dir=prep_dir,
+        overlay_file=ov,
+        reasoning_effort="low",
+        n_parity=1,
+        max_seq_len=64,
+    )
+    ex_data = json.loads((prep_dir / "examples_manifest.json").read_text(encoding="utf-8"))
+    seq_rows = [json.loads(ln) for ln in (prep_dir / "sequences.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(seq_rows) >= 1
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    for idx, rec in enumerate(seq_rows):
+        _write_catbin(cache_dir, rec["id"], rec["ids"], h_fill=1.0, logits_val=1.5 if idx == 0 else None)
+
+    sid = seq_rows[0]["id"]
+    ids_list = seq_rows[0]["ids"]
+    orig_catbin = (cache_dir / f"{sid}.catbin").read_bytes()
+    orig_logits = (cache_dir / f"{sid}.logits.f32").read_bytes()
+
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="unit-dumper",
+        checkpoint_provenance=portable_checkpoint_provenance(ckpt_a),
+        overlay_provenance=overlay_provenance(ov),
+    )
+    bound_summary = bind_cat_cache(
+        examples_manifest=prep_dir / "examples_manifest.json",
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_a,
+        overlay_file=ov,
+    )
+    assert bound_summary["producer_verified"] is True
+    bound_manifest = BoundaryCache(cache_dir).read_manifest()
+    by_id = {s["id"]: s for s in bound_manifest["samples"]}
+    assert by_id[sid]["catbin_sha256"]
+    assert by_id[sid]["logits_sha256"]
+
+    class _Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(cache_dir)))
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        local_cache = BoundaryCache(cache_dir)
+        http_cache = BoundaryCache(f"http://127.0.0.1:{srv.server_address[1]}")
+
+        # 1. Valid freshly bound cache validates and loads cleanly locally and over HTTP
+        for rdr in (local_cache, http_cache):
+            exp_fp, seq_hashes = validate_cat_run_binding(
+                rdr, ex_data, cut_layer=24, model_dir=ckpt_a, overlay_file=ov
+            )
+            h, _, _, _, _ = load_boundary_tensors(
+                rdr,
+                sid,
+                torch.device("cpu"),
+                expected_cut_layer=24,
+                expected_run_fingerprint=exp_fp,
+                expected_ids_sha256=seq_hashes[sid],
+            )
+            assert torch.allclose(h.float(), torch.full_like(h.float(), 1.0))
+
+        # 2. Tamper with activation body while preserving header + token IDs -> rejected on load (local & HTTP)
+        _write_catbin(cache_dir, sid, ids_list, h_fill=2.0, logits_val=1.5)
+        for rdr in (local_cache, http_cache):
+            with pytest.raises(ValueError, match="CATBIN SHA-256 mismatch"):
+                load_boundary_tensors(
+                    rdr,
+                    sid,
+                    torch.device("cpu"),
+                    expected_cut_layer=24,
+                    expected_run_fingerprint=bound_manifest["run_fingerprint"],
+                    expected_ids_sha256=sequence_ids_hash(ids_list),
+                )
+
+        # 3. Restore activations, tamper with reference logits sidecar -> rejected on load (local & HTTP)
+        (cache_dir / f"{sid}.catbin").write_bytes(orig_catbin)
+        (cache_dir / f"{sid}.logits.f32").write_bytes(np.full(32, 7.5, dtype=np.float32).tobytes())
+        for rdr in (local_cache, http_cache):
+            with pytest.raises(ValueError, match="Reference logits SHA-256 mismatch"):
+                rdr.load_sample(
+                    sid,
+                    expected_cut_layer=24,
+                    expected_run_fingerprint=bound_manifest["run_fingerprint"],
+                    expected_ids_sha256=sequence_ids_hash(ids_list),
+                )
+
+        # Restore original intact cache before testing cmd_dump failed re-dump behavior
+        (cache_dir / f"{sid}.logits.f32").write_bytes(orig_logits)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 4. Failed re-dump via scripts/run_dsv41_cat_ops.py::cmd_dump
+    repo_root = Path(__file__).resolve().parents[1]
+    ops_path = repo_root / "scripts" / "run_dsv41_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_cat_ops", ops_path)
+    assert spec is not None and spec.loader is not None
+    ops = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ops)
+
+    head_data_root = tmp_path / "head_root"
+    (head_data_root / "model").mkdir(parents=True)
+    for src_f in ckpt_a.iterdir():
+        if src_f.is_file():
+            (head_data_root / "model" / src_f.name).write_bytes(src_f.read_bytes())
+    ov_dir = head_data_root / "overlays" / "keys-1017" / "source"
+    ov_dir.mkdir(parents=True)
+    (ov_dir / "keys.safetensors").write_bytes(ov.read_bytes())
+
+    fake_cfg = {
+        "master_port": 29500,
+        "head": {"data_root": str(head_data_root), "rails": [{"address": "127.0.0.1", "ib_dev": "mlx5_0"}]},
+        "worker": {"ssh": "worker-host", "data_root": str(head_data_root), "rails": [{"address": "127.0.0.2", "ib_dev": "mlx5_0"}]},
+    }
+    monkeypatch.setattr(ops, "load_cfg", lambda: (fake_cfg, {}))
+    monkeypatch.setattr(ops, "run_host", lambda *a, **kw: None)
+    monkeypatch.setattr(ops, "detect_gid_index", lambda *a, **kw: 0)
+    monkeypatch.setattr(ops, "common_docker_flags", lambda *a, **kw: (["docker", "run"], {"TF_RDMA_DEVICES": "mlx5_0"}))
+    monkeypatch.setattr(ops.subprocess, "run", lambda *a, **kw: None)
+
+    popen_calls = 0
+
+    class _FakeProc:
+        def __init__(self, rc: int):
+            self._rc = rc
+            self.stdout = io.StringIO("")
+
+        def wait(self) -> int:
+            return self._rc
+
+    def _failing_popen(cfg, host, cmd):
+        nonlocal popen_calls
+        popen_calls += 1
+        if host == "head":
+            # Simulate dumper overwriting s00000.catbin with h_fill=2.0 (same token IDs) before crashing
+            _write_catbin(cache_dir, sid, ids_list, h_fill=2.0, logits_val=1.5)
+            return _FakeProc(1)
+        return _FakeProc(0)
+
+    monkeypatch.setattr(ops, "popen_host", _failing_popen)
+
+    base_args = argparse.Namespace(
+        manifest=str(prep_dir / "sequences.jsonl"),
+        out_dir=str(cache_dir),
+        cut_layer=24,
+        pool=4096,
+        lora_overlay=None,
+        stock=False,
+        aio=False,
+        overwrite=False,
+        image="fake-image",
+    )
+
+    # 4a. Default (overwrite=False) refuses to dump into an already bound directory BEFORE launching containers
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        ops.cmd_dump(base_args)
+    assert popen_calls == 0
+    # Prior valid bound cache remains intact and readable
+    validate_cat_run_binding(BoundaryCache(cache_dir), ex_data, cut_layer=24, model_dir=ckpt_a, overlay_file=ov)
+    assert torch.allclose(
+        BoundaryCache(cache_dir).load_sample(sid, expected_cut_layer=24)["h"].float(),
+        torch.full((len(ids_list), 4, 16), 1.0),
+    )
+
+    # 4b. Explicit overwrite=True clears old manifest.json/producer.json BEFORE launching; a failed partial dump
+    #     cannot leave stale metadata that strict training validation silently accepts.
+    overwrite_args = argparse.Namespace(**{**vars(base_args), "overwrite": True})
+    with pytest.raises(RuntimeError, match="tf-dsv41-cat-dump failed"):
+        ops.cmd_dump(overwrite_args)
+    assert popen_calls == 2
+    assert not (cache_dir / "manifest.json").exists()
+    assert not (cache_dir / "producer.json").exists()
+    with pytest.raises(FileNotFoundError, match="missing manifest.json"):
+        validate_cat_run_binding(BoundaryCache(cache_dir), ex_data, cut_layer=24, model_dir=ckpt_a, overlay_file=ov)
+
+    # 4c. A subsequent successful --overwrite dump writes fresh producer.json, binds cleanly, and loads h_fill=2.0
+    def _succeeding_popen(cfg, host, cmd):
+        if host == "head":
+            for idx, rec in enumerate(seq_rows):
+                _write_catbin(cache_dir, rec["id"], rec["ids"], h_fill=2.0, logits_val=2.5 if idx == 0 else None)
+        return _FakeProc(0)
+
+    monkeypatch.setattr(ops, "popen_host", _succeeding_popen)
+    ops.cmd_dump(overwrite_args)
+    assert (cache_dir / "producer.json").is_file()
+    new_manifest = bind_cat_cache(
+        examples_manifest=prep_dir / "examples_manifest.json",
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_a,
+        overlay_file=ov,
+    )
+    assert new_manifest["producer_verified"] is True
+    exp_fp2, seq_hashes2 = validate_cat_run_binding(
+        BoundaryCache(cache_dir), ex_data, cut_layer=24, model_dir=ckpt_a, overlay_file=ov
+    )
+    loaded2 = BoundaryCache(cache_dir).load_sample(
+        sid, expected_cut_layer=24, expected_run_fingerprint=exp_fp2, expected_ids_sha256=seq_hashes2[sid]
+    )
+    assert torch.allclose(loaded2["h"].float(), torch.full_like(loaded2["h"].float(), 2.0))
+    assert torch.allclose(loaded2["ref_logits"], torch.full_like(loaded2["ref_logits"], 2.5))

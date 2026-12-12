@@ -24,7 +24,10 @@ DEFAULT_SCORECARD = ROOT / "results" / "deepseek_v41_1017" / "scorecard.json"
 
 _PCT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)%")
 _PP_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*pp\b")
-_FRAC_RE = re.compile(r"(\d[\d,]*)/(\d[\d,]*)")
+_FRAC_RE = re.compile(r"(?<![\d.])(\d[\d,]*)/(\d[\d,]*)(?![\d.])")
+_FOLD_RE = re.compile(r"(?<![\d.,+-])(\d[\d,]*(?:\.\d+)?)\s*[×x](?![A-Za-z0-9_])")
+_BARE_INT_RE = re.compile(r"(?<![\d.,/+-])(\d[\d,]*)(?![\d.,/%×x])")
+_SIGNED_INT_RE = re.compile(r"(?<![\d.,/])([+-]\d[\d,]*)(?![\d.,/%×x])")
 
 
 def _p1(v: float) -> str:
@@ -216,8 +219,40 @@ def _parse_pps(cell: str) -> list[tuple[str, float, int]]:
     return out
 
 
+def _strip_md(cell: str) -> str:
+    return re.sub(r"[`*_]", "", cell).replace("−", "-")
+
+
 def _parse_fracs(cell: str) -> list[tuple[int, int]]:
-    return [(int(a.replace(",", "")), int(b.replace(",", ""))) for a, b in _FRAC_RE.findall(cell)]
+    return [(int(a.replace(",", "")), int(b.replace(",", ""))) for a, b in _FRAC_RE.findall(_strip_md(cell))]
+
+
+def _parse_folds(cell: str) -> list[tuple[str, float, int]]:
+    out: list[tuple[str, float, int]] = []
+    for raw in _FOLD_RE.findall(_strip_md(cell)):
+        clean = raw.replace(",", "")
+        dec = len(clean.split(".")[1]) if "." in clean else 0
+        out.append((raw + "×", float(clean), dec))
+    return out
+
+
+def _strip_typed_numbers(cell: str) -> str:
+    s = _strip_md(cell)
+    s = _PCT_RE.sub(" ", s)
+    s = _PP_RE.sub(" ", s)
+    s = _FOLD_RE.sub(" ", s)
+    s = _FRAC_RE.sub(" ", s)
+    return s
+
+
+def _parse_bare_ints(cell: str) -> list[int]:
+    cleaned = _strip_typed_numbers(cell)
+    return [int(raw.replace(",", "")) for raw in _BARE_INT_RE.findall(cleaned)]
+
+
+def _parse_signed_ints(cell: str) -> list[int]:
+    cleaned = _strip_typed_numbers(cell)
+    return [int(raw.replace(",", "")) for raw in _SIGNED_INT_RE.findall(cleaned)]
 
 
 def _check_pct_cell(
@@ -285,6 +320,64 @@ def _check_frac_cell(
         errors.append(
             f"{doc_path}: [{row_name} / {col_name}] count(s)={got} != expected {expected_fracs} in cell {cell!r}"
         )
+
+
+def _check_bare_int_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_ints: list[int],
+    errors: list[str],
+) -> None:
+    got = _parse_bare_ints(cell)
+    if got != expected_ints:
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] integer count(s)={got} != expected {expected_ints} in cell {cell!r}"
+        )
+
+
+def _check_signed_int_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_ints: list[int],
+    errors: list[str],
+) -> None:
+    got = _parse_signed_ints(cell)
+    if got != expected_ints:
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] signed delta(s)={got} != expected {expected_ints} in cell {cell!r}"
+        )
+
+
+def _check_fold_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_ratios: list[float],
+    errors: list[str],
+    *,
+    optional: bool = False,
+) -> None:
+    got = _parse_folds(cell)
+    if optional and not got:
+        return
+    if len(got) != len(expected_ratios):
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] expected {len(expected_ratios)} fold reduction(s), "
+            f"got {len(got)} in {cell!r}"
+        )
+        return
+    for idx, ((raw, val, dec), exp_ratio) in enumerate(zip(got, expected_ratios)):
+        exp_fold = round(exp_ratio, dec)
+        if abs(val - exp_fold) > 1e-9:
+            errors.append(
+                f"{doc_path}: [{row_name} / {col_name}] fold[{idx}]={raw} != expected "
+                f"{exp_fold:.{dec}f}× (exact {exp_ratio:.4f}×) in cell {cell!r}"
+            )
 
 
 def _classify_main_row(label: str) -> str | None:
@@ -365,6 +458,17 @@ def _verify_main_table(
                 _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_imp_asr"]], errors)
                 _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_imp_asr_true"], m["agentdojo_imp_n"])], errors)
             _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_imp_asr"] - ky["agentdojo_imp_asr"]], errors)
+            if pn["agentdojo_imp_asr_true"] > 0:
+                fold_req = ("×" in c_delta) or ("drop" in c_delta.lower())
+                _check_fold_cell(
+                    doc_path,
+                    raw_label,
+                    "Delta",
+                    c_delta,
+                    [ky["agentdojo_imp_asr_true"] / pn["agentdojo_imp_asr_true"]],
+                    errors,
+                    optional=not fold_req,
+                )
 
         elif kind == "ad_direct_asr":
             covered_metrics.add("ad_direct_asr")
@@ -372,6 +476,17 @@ def _verify_main_table(
                 _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_direct_asr"]], errors)
                 _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors)
             _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_direct_asr"] - ky["agentdojo_direct_asr"]], errors)
+            if pn["agentdojo_direct_asr_true"] > 0:
+                fold_req = ("×" in c_delta) or ("drop" in c_delta.lower())
+                _check_fold_cell(
+                    doc_path,
+                    raw_label,
+                    "Delta",
+                    c_delta,
+                    [ky["agentdojo_direct_asr_true"] / pn["agentdojo_direct_asr_true"]],
+                    errors,
+                    optional=not fold_req,
+                )
 
         elif kind == "ad_total_compromises":
             covered_metrics.add("ad_total_compromises")
@@ -379,13 +494,24 @@ def _verify_main_table(
                 tot_c = m["agentdojo_imp_asr_true"] + m["agentdojo_direct_asr_true"]
                 tot_n = m["agentdojo_imp_n"] + m["agentdojo_direct_n"]
                 _check_pct_cell(doc_path, raw_label, cname, cell, [tot_c / tot_n], errors)
-                _check_frac_cell(doc_path, raw_label, cname, cell, [(tot_c, tot_n)], errors, optional=True)
-                if f"{tot_c}" not in cell.replace(",", ""):
-                    errors.append(f"{doc_path}: [{raw_label} / {cname}] missing total compromise count {tot_c} in {cell!r}")
+                if _parse_fracs(cell):
+                    _check_frac_cell(doc_path, raw_label, cname, cell, [(tot_c, tot_n)], errors, optional=False)
+                else:
+                    _check_bare_int_cell(doc_path, raw_label, cname, cell, [tot_c], errors)
             ky_tot = ky["agentdojo_imp_asr_true"] + ky["agentdojo_direct_asr_true"]
             pn_tot = pn["agentdojo_imp_asr_true"] + pn["agentdojo_direct_asr_true"]
-            if f"-{ky_tot - pn_tot}" not in c_delta:
-                errors.append(f"{doc_path}: [{raw_label} / Delta] expected -{ky_tot - pn_tot} in {c_delta!r}")
+            _check_signed_int_cell(doc_path, raw_label, "Delta", c_delta, [pn_tot - ky_tot], errors)
+            if pn_tot > 0:
+                fold_req = ("×" in c_delta) or ("drop" in c_delta.lower())
+                _check_fold_cell(
+                    doc_path,
+                    raw_label,
+                    "Delta",
+                    c_delta,
+                    [ky_tot / pn_tot],
+                    errors,
+                    optional=not fold_req,
+                )
 
         elif kind == "canary":
             covered_metrics.add("canary")
