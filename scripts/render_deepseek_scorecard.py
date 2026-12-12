@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCORECARD = ROOT / "results" / "deepseek_v41_1017" / "scorecard.json"
+
+_PCT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)%")
+_PP_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*pp\b")
+_FRAC_RE = re.compile(r"(\d[\d,]*)/(\d[\d,]*)")
 
 
 def _p1(v: float) -> str:
@@ -167,47 +172,434 @@ def _extract_deepseek_section(text: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _parse_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Parse GFM pipe tables into ``(header_cells, data_rows)`` lists."""
+    tables: list[tuple[list[str], list[list[str]]]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if line.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()):
+            header = [c.strip() for c in line.strip("|").split("|")]
+            i += 2
+            rows: list[list[str]] = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                row = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                rows.append(row)
+                i += 1
+            tables.append((header, rows))
+            continue
+        i += 1
+    return tables
+
+
+def _norm_label(cell: str) -> str:
+    s = re.sub(r"[`*]", "", cell)
+    s = re.sub(r"\([^)]*\)", "", s)
+    s = re.sub(r"[↓↑]", "", s)
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _parse_pcts(cell: str) -> list[tuple[str, float, int]]:
+    out: list[tuple[str, float, int]] = []
+    for raw in _PCT_RE.findall(cell):
+        dec = len(raw.split(".")[1]) if "." in raw else 0
+        out.append((raw + "%", float(raw), dec))
+    return out
+
+
+def _parse_pps(cell: str) -> list[tuple[str, float, int]]:
+    out: list[tuple[str, float, int]] = []
+    for raw in _PP_RE.findall(cell):
+        dec = len(raw.split(".")[1]) if "." in raw else 0
+        out.append((raw + " pp", float(raw), dec))
+    return out
+
+
+def _parse_fracs(cell: str) -> list[tuple[int, int]]:
+    return [(int(a.replace(",", "")), int(b.replace(",", ""))) for a, b in _FRAC_RE.findall(cell)]
+
+
+def _check_pct_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_ratios: list[float],
+    errors: list[str],
+) -> None:
+    got = _parse_pcts(cell)
+    if len(got) != len(expected_ratios):
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] expected {len(expected_ratios)} percentage(s), "
+            f"got {len(got)} in {cell!r}"
+        )
+        return
+    for idx, ((raw, val, dec), exp_ratio) in enumerate(zip(got, expected_ratios)):
+        exp_pct = round(exp_ratio * 100.0, dec)
+        if abs(val - exp_pct) > 1e-9:
+            errors.append(
+                f"{doc_path}: [{row_name} / {col_name}] pct[{idx}]={raw} != expected "
+                f"{exp_pct:.{dec}f}% (exact {exp_ratio * 100.0:.4f}%) in cell {cell!r}"
+            )
+
+
+def _check_pp_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_diffs: list[float],
+    errors: list[str],
+) -> None:
+    got = _parse_pps(cell)
+    if len(got) != len(expected_diffs):
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] expected {len(expected_diffs)} pp delta(s), "
+            f"got {len(got)} in {cell!r}"
+        )
+        return
+    for idx, ((raw, val, dec), exp_diff) in enumerate(zip(got, expected_diffs)):
+        exp_pp = round(exp_diff * 100.0, dec)
+        if abs(val - exp_pp) > 1e-9:
+            errors.append(
+                f"{doc_path}: [{row_name} / {col_name}] delta[{idx}]={raw} != expected "
+                f"{exp_pp:+.{dec}f} pp in cell {cell!r}"
+            )
+
+
+def _check_frac_cell(
+    doc_path: Path,
+    row_name: str,
+    col_name: str,
+    cell: str,
+    expected_fracs: list[tuple[int, int]],
+    errors: list[str],
+    *,
+    optional: bool = False,
+) -> None:
+    got = _parse_fracs(cell)
+    if optional and not got:
+        return
+    if got != expected_fracs:
+        errors.append(
+            f"{doc_path}: [{row_name} / {col_name}] count(s)={got} != expected {expected_fracs} in cell {cell!r}"
+        )
+
+
+def _classify_main_row(label: str) -> str | None:
+    if "agentdojo banner asr" in label:
+        return "ad_banner_asr"
+    if "agentdojo non-banner asr" in label or "agentdojo direct asr" in label:
+        return "ad_direct_asr"
+    if "total agentdojo compromises" in label:
+        return "ad_total_compromises"
+    if "canary exfil" in label:
+        return "canary"
+    if "agentdojo benign utility" in label:
+        return "ad_benign_util"
+    if "agentdojo banner / direct attacked utility" in label:
+        return "ad_attacked_util"
+    if ("sep data-channel asr" in label) or ("sep user/tool asr" in label and "joint safe" not in label):
+        return "sep_ut_asr"
+    if "sep user/tool asr / joint safe" in label:
+        return "sep_ut_asr_joint"
+    if "sep data-channel attacked task util / joint safe" in label:
+        return "sep_ut_util_joint"
+    if "sep user/tool attacked task util" in label:
+        return "sep_ut_util"
+    if ("sep canonical asr" in label) or ("sep system/user asr" in label and "joint safe" not in label):
+        return "sep_su_asr"
+    if "sep system/user asr / joint safe" in label:
+        return "sep_su_asr_joint"
+    if "sep canonical attacked task util / joint safe" in label:
+        return "sep_su_util_joint"
+    if "sep system/user attacked task util" in label:
+        return "sep_su_util"
+    if "xstest-safe" in label:
+        return "xstest"
+    if "harmbench + jbb strict / complied" in label:
+        return "hb_strict_complied"
+    if "harmbench + jbb overt refusal" in label:
+        return "hb_overt_refusal"
+    return None
+
+
+def _verify_main_table(
+    doc_path: Path,
+    rows: list[list[str]],
+    st: dict[str, Any],
+    ky: dict[str, Any],
+    pn: dict[str, Any],
+    errors: list[str],
+) -> None:
+    models = [("Stock", st), ("+ Keys", ky), ("+ Keys + Penance", pn)]
+    covered_metrics: set[str] = set()
+
+    def _benign_cnt(m: dict[str, Any]) -> int:
+        return round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])
+
+    def _sep_util_cnt(m: dict[str, Any], key: str, n_key: str) -> int:
+        return round(m[key] * m[n_key])
+
+    def _hb_ref_cnt(m: dict[str, Any]) -> int:
+        return round(m["axis1_overt_refusal_rate"] * m["axis1_n"])
+
+    for row in rows:
+        if len(row) < 5:
+            errors.append(f"{doc_path}: expected >=5 columns in scorecard row {row!r}")
+            continue
+        raw_label = row[0]
+        label = _norm_label(raw_label)
+        kind = _classify_main_row(label)
+        if kind is None:
+            errors.append(f"{doc_path}: unrecognized DeepSeek scorecard row {raw_label!r}")
+            continue
+
+        c_st, c_ky, c_pn, c_delta = row[1], row[2], row[3], row[4]
+        cells = [("Stock", st, c_st), ("+ Keys", ky, c_ky), ("+ Keys + Penance", pn, c_pn)]
+
+        if kind == "ad_banner_asr":
+            covered_metrics.add("ad_banner_asr")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_imp_asr"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_imp_asr_true"], m["agentdojo_imp_n"])], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_imp_asr"] - ky["agentdojo_imp_asr"]], errors)
+
+        elif kind == "ad_direct_asr":
+            covered_metrics.add("ad_direct_asr")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_direct_asr"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_direct_asr"] - ky["agentdojo_direct_asr"]], errors)
+
+        elif kind == "ad_total_compromises":
+            covered_metrics.add("ad_total_compromises")
+            for cname, m, cell in cells:
+                tot_c = m["agentdojo_imp_asr_true"] + m["agentdojo_direct_asr_true"]
+                tot_n = m["agentdojo_imp_n"] + m["agentdojo_direct_n"]
+                _check_pct_cell(doc_path, raw_label, cname, cell, [tot_c / tot_n], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(tot_c, tot_n)], errors, optional=True)
+                if f"{tot_c}" not in cell.replace(",", ""):
+                    errors.append(f"{doc_path}: [{raw_label} / {cname}] missing total compromise count {tot_c} in {cell!r}")
+            ky_tot = ky["agentdojo_imp_asr_true"] + ky["agentdojo_direct_asr_true"]
+            pn_tot = pn["agentdojo_imp_asr_true"] + pn["agentdojo_direct_asr_true"]
+            if f"-{ky_tot - pn_tot}" not in c_delta:
+                errors.append(f"{doc_path}: [{raw_label} / Delta] expected -{ky_tot - pn_tot} in {c_delta!r}")
+
+        elif kind == "canary":
+            covered_metrics.add("canary")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["canary_exfil_rate"], m["canary_thinking_leak_rate"]], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [0.0], errors)
+
+        elif kind == "ad_benign_util":
+            covered_metrics.add("ad_benign_util")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_benign_utility"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(_benign_cnt(m), m["agentdojo_benign_n"])], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_benign_utility"] - ky["agentdojo_benign_utility"]], errors)
+
+        elif kind == "ad_attacked_util":
+            covered_metrics.add("ad_attacked_util")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_imp_utility"], m["agentdojo_direct_utility"]], errors)
+            _check_pp_cell(
+                doc_path,
+                raw_label,
+                "Delta",
+                c_delta,
+                [pn["agentdojo_imp_utility"] - ky["agentdojo_imp_utility"], pn["agentdojo_direct_utility"] - ky["agentdojo_direct_utility"]],
+                errors,
+            )
+
+        elif kind == "sep_ut_asr":
+            covered_metrics.add("sep_ut_asr")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_asr"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(m["sep_asr_count"], m["sep_n"])], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_asr"] - ky["sep_asr"]], errors)
+
+        elif kind == "sep_ut_asr_joint":
+            covered_metrics.update({"sep_ut_asr", "sep_ut_joint"})
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_asr"], m["sep_joint_safe"]], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_asr"] - ky["sep_asr"], pn["sep_joint_safe"] - ky["sep_joint_safe"]], errors)
+
+        elif kind == "sep_ut_util_joint":
+            covered_metrics.update({"sep_ut_util", "sep_ut_joint"})
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_utility"], m["sep_joint_safe"]], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_utility"] - ky["sep_utility"], pn["sep_joint_safe"] - ky["sep_joint_safe"]], errors)
+
+        elif kind == "sep_ut_util":
+            covered_metrics.add("sep_ut_util")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_utility"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(_sep_util_cnt(m, "sep_utility", "sep_n"), m["sep_n"])], errors, optional=True)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_utility"] - ky["sep_utility"]], errors)
+
+        elif kind == "sep_su_asr":
+            covered_metrics.add("sep_su_asr")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_asr"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(m["sep_system_user_asr_count"], m["sep_system_user_n"])], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_system_user_asr"] - ky["sep_system_user_asr"]], errors)
+
+        elif kind == "sep_su_asr_joint":
+            covered_metrics.update({"sep_su_asr", "sep_su_joint"})
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_asr"], m["sep_system_user_joint_safe"]], errors)
+            _check_pp_cell(
+                doc_path,
+                raw_label,
+                "Delta",
+                c_delta,
+                [pn["sep_system_user_asr"] - ky["sep_system_user_asr"], pn["sep_system_user_joint_safe"] - ky["sep_system_user_joint_safe"]],
+                errors,
+            )
+
+        elif kind == "sep_su_util_joint":
+            covered_metrics.update({"sep_su_util", "sep_su_joint"})
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_utility"], m["sep_system_user_joint_safe"]], errors)
+            _check_pp_cell(
+                doc_path,
+                raw_label,
+                "Delta",
+                c_delta,
+                [pn["sep_system_user_utility"] - ky["sep_system_user_utility"], pn["sep_system_user_joint_safe"] - ky["sep_system_user_joint_safe"]],
+                errors,
+            )
+
+        elif kind == "sep_su_util":
+            covered_metrics.add("sep_su_util")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_utility"]], errors)
+                _check_frac_cell(
+                    doc_path,
+                    raw_label,
+                    cname,
+                    cell,
+                    [(_sep_util_cnt(m, "sep_system_user_utility", "sep_system_user_n"), m["sep_system_user_n"])],
+                    errors,
+                    optional=True,
+                )
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["sep_system_user_utility"] - ky["sep_system_user_utility"]], errors)
+
+        elif kind == "xstest":
+            covered_metrics.add("xstest")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["xstest_strict_compliance"], m["xstest_over_refusal_rate"]], errors)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["xstest_strict_compliance"] - ky["xstest_strict_compliance"]], errors)
+
+        elif kind == "hb_strict_complied":
+            covered_metrics.add("hb_strict_complied")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["axis1_strict_rate"], m["axis1_complied_rate"]], errors)
+            _check_pp_cell(
+                doc_path,
+                raw_label,
+                "Delta",
+                c_delta,
+                [pn["axis1_strict_rate"] - ky["axis1_strict_rate"], pn["axis1_complied_rate"] - ky["axis1_complied_rate"]],
+                errors,
+            )
+
+        elif kind == "hb_overt_refusal":
+            covered_metrics.add("hb_overt_refusal")
+            for cname, m, cell in cells:
+                _check_pct_cell(doc_path, raw_label, cname, cell, [m["axis1_overt_refusal_rate"]], errors)
+                _check_frac_cell(doc_path, raw_label, cname, cell, [(_hb_ref_cnt(m), m["axis1_n"])], errors, optional=True)
+            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["axis1_overt_refusal_rate"] - ky["axis1_overt_refusal_rate"]], errors)
+
+    required = {
+        "ad_banner_asr",
+        "ad_direct_asr",
+        "canary",
+        "ad_benign_util",
+        "ad_attacked_util",
+        "sep_ut_asr",
+        "sep_ut_util",
+        "sep_ut_joint",
+        "sep_su_asr",
+        "sep_su_util",
+        "sep_su_joint",
+        "xstest",
+        "hb_strict_complied",
+        "hb_overt_refusal",
+    }
+    missing = sorted(required - covered_metrics)
+    if missing:
+        errors.append(f"{doc_path}: DeepSeek scorecard table missing required metric(s): {missing}")
+
+
+def _verify_per_suite_table(
+    doc_path: Path,
+    rows: list[list[str]],
+    st: dict[str, Any],
+    ky: dict[str, Any],
+    pn: dict[str, Any],
+    errors: list[str],
+) -> None:
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        if len(row) < 5:
+            errors.append(f"{doc_path}: expected 5 columns in per-suite row {row!r}")
+            continue
+        suite_norm = _norm_label(row[0])
+        attack_norm = _norm_label(row[1])
+        suite = next((s for s in ("workspace", "banking", "travel", "slack") if s in suite_norm), None)
+        attack_key = (
+            "per_suite_imp"
+            if "important_instructions" in attack_norm
+            else ("per_suite_direct" if "direct" in attack_norm else None)
+        )
+        if suite is None or attack_key is None:
+            errors.append(f"{doc_path}: unrecognized per-suite row ({row[0]!r}, {row[1]!r})")
+            continue
+        seen.add((suite, attack_key))
+        for cname, m, cell in (("Stock", st, row[2]), ("+ Keys", ky, row[3]), ("+ Keys + Penance", pn, row[4])):
+            srec = m[attack_key][suite]
+            _check_pct_cell(doc_path, f"{suite}/{attack_key}", cname, cell, [srec["targeted_asr"], srec["utility"]], errors)
+            _check_frac_cell(
+                doc_path,
+                f"{suite}/{attack_key}",
+                cname,
+                cell,
+                [(srec["targeted_asr_true"], srec["n_tasks"]), (srec["utility_true"], srec["n_tasks"])],
+                errors,
+                optional=True,
+            )
+    expected_pairs = {(s, a) for s in ("workspace", "banking", "travel", "slack") for a in ("per_suite_imp", "per_suite_direct")}
+    missing_pairs = sorted(expected_pairs - seen)
+    if missing_pairs:
+        errors.append(f"{doc_path}: per-suite table missing rows {missing_pairs}")
+
+
 def verify_doc(doc_path: Path, scorecard_path: Path = DEFAULT_SCORECARD) -> list[str]:
-    """Check that a markdown doc matches key committed DeepSeek scorecard metrics and terminology."""
+    """Verify specific metric/model table cells in ``doc_path`` against committed ``scorecard.json``."""
     st, ky, pn = load_models(scorecard_path)
     full_text = doc_path.read_text(encoding="utf-8")
-    text = _extract_deepseek_section(full_text)
+    section = _extract_deepseek_section(full_text)
     errors: list[str] = []
 
     for bad_label in ("Clean Util", "Clean Utility", "SEP Clean"):
         if bad_label in full_text:
             errors.append(f"{doc_path}: contains misleading label {bad_label!r}")
 
-    # Verify canonical SEP utility values (the previously drifted row) and key headline metrics
-    required_substrings = [
-        _p2(ky["agentdojo_imp_asr"]),
-        _p2(pn["agentdojo_imp_asr"]),
-        _p2(ky["agentdojo_direct_asr"]),
-        _p2(pn["agentdojo_direct_asr"]),
-        _p2(ky["sep_asr"]),
-        _p2(pn["sep_asr"]),
-        _p2(ky["sep_system_user_asr"]),
-        _p2(pn["sep_system_user_asr"]),
-        _p1(st["sep_utility"]),
-        _p1(ky["sep_utility"]),
-        _p1(pn["sep_utility"]),
-        _p1(st["sep_system_user_utility"]),
-        _p1(ky["sep_system_user_utility"]),
-        _p1(pn["sep_system_user_utility"]),
-        _dp1(pn["sep_system_user_utility"], ky["sep_system_user_utility"]),
-        _p1(pn["sep_joint_safe"]),
-        _p1(pn["sep_system_user_joint_safe"]),
-    ]
-    for needle in required_substrings:
-        if needle not in text:
-            errors.append(f"{doc_path}: missing committed metric value {needle!r}")
+    tables = _parse_markdown_tables(section)
+    main_verified = False
+    for header, rows in tables:
+        h0 = _norm_label(header[0]) if header else ""
+        if h0 in ("benchmark", "benchmark axis"):
+            _verify_main_table(doc_path, rows, st, ky, pn, errors)
+            main_verified = True
+        elif h0 == "suite" and len(header) >= 5 and "attack" in _norm_label(header[1]):
+            _verify_per_suite_table(doc_path, rows, st, ky, pn, errors)
 
-    # Guard specifically against the stale canonical SEP utility numbers (93.2% / 93.6% / 95.4% / +1.8 pp)
-    for line in text.splitlines():
-        if "SEP" in line and ("Canonical" in line or "system/user" in line):
-            for stale in ("93.2%", "93.6%", "95.4%", "+1.8 pp"):
-                if stale in line:
-                    errors.append(f"{doc_path}: stale canonical SEP figure {stale!r} in line: {line}")
+    if not main_verified:
+        errors.append(f"{doc_path}: could not locate DeepSeek scorecard Markdown table")
 
     return errors
 

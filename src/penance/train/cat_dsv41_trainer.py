@@ -70,8 +70,23 @@ def validate_cat_run_binding(
     model_dir: str | Path,
     overlay_file: str | Path | None,
     allow_unbound_cache: bool = False,
+    allow_unverified_producer: bool = False,
 ) -> tuple[str | None, dict[str, str]]:
     """Verify that model, overlay, examples manifest, and BoundaryCache belong to the same run.
+
+    Strict default (``allow_unbound_cache=False, allow_unverified_producer=False``):
+      - Requires ``prep_fingerprint`` and ``sequence_hashes`` in ``examples_manifest.json``.
+      - Requires ``manifest.json`` in ``cache`` matching ``cut_layer``, ``run_fingerprint``,
+        checkpoint/overlay provenance, and all sequence hashes.
+      - Requires dump-time verified producer provenance (``producer_verified=True``).
+
+    Explicit compatibility escapes:
+      - ``allow_unverified_producer=True``: allows post-hoc bound caches lacking dump-time
+        ``producer.json`` while still enforcing ``prep_fingerprint``, ``run_fingerprint``,
+        and all sequence hashes.
+      - ``allow_unbound_cache=True``: allows legacy v1 manifests (without ``prep_fingerprint``)
+        and/or unindexed caches; still verifies ``cut_layer`` and any present sequence hashes
+        if ``manifest.json`` exists.
 
     Returns ``(expected_cache_run_fingerprint, sequence_hashes)`` for per-sample verification.
     Works for both local directory caches and read-only HTTP-streamed caches.
@@ -80,10 +95,10 @@ def validate_cat_run_binding(
     recorded_ckpt = ex_data.get("checkpoint_provenance")
     if live_ckpt and recorded_ckpt:
         for key in ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint"):
-            if key in live_ckpt and key in recorded_ckpt and live_ckpt[key] != recorded_ckpt[key]:
+            if (key in live_ckpt or key in recorded_ckpt) and live_ckpt.get(key) != recorded_ckpt.get(key):
                 raise ValueError(
-                    f"Checkpoint provenance mismatch on {key!r}: model_dir has {live_ckpt[key]!r}, "
-                    f"examples_manifest recorded {recorded_ckpt[key]!r}"
+                    f"Checkpoint provenance mismatch on {key!r}: model_dir has {live_ckpt.get(key)!r}, "
+                    f"examples_manifest recorded {recorded_ckpt.get(key)!r}"
                 )
 
     live_ov = overlay_provenance(overlay_file)
@@ -104,37 +119,49 @@ def validate_cat_run_binding(
     )
 
     prep_fp = ex_data.get("prep_fingerprint")
-    expected_cache_fp: str | None = None
-    if prep_fp:
-        expected_cache_fp = compute_cache_run_fingerprint(
-            ex_data,
-            cut_layer=cut_layer,
-            checkpoint_prov=live_ckpt if live_ckpt is not None else recorded_ckpt,
-            overlay_prov=live_ov,
-        )
+    if not prep_fp or not seq_hashes:
         if not allow_unbound_cache:
-            expected_prov: dict[str, Any] = {
-                "prep_fingerprint": str(prep_fp),
-                "sequences_sha256": ex_data.get("sequences_sha256"),
-                "kl_mode": ex_data.get("kl_mode"),
-            }
-            if live_ckpt is not None:
-                expected_prov["checkpoint_provenance"] = live_ckpt
-            if live_ov is not None:
-                expected_prov["overlay_provenance"] = live_ov
+            raise ValueError(
+                "examples_manifest.json is missing 'prep_fingerprint' or 'sequence_hashes' "
+                "(legacy unbound manifest); re-run prepare_dsv41_cat and --bind-cache, or "
+                "explicitly pass --allow-unbound-cache for legacy compatibility"
+            )
+        if cache.exists():
             cache.validate_manifest(
                 expected_cut_layer=cut_layer,
-                expected_run_fingerprint=expected_cache_fp,
-                expected_provenance=expected_prov,
                 expected_sequences=seq_hashes or None,
             )
-    elif cache.exists():
-        # Legacy manifest without prep_fingerprint: still validate cut_layer and any recorded hashes.
-        cache.validate_manifest(
-            expected_cut_layer=cut_layer,
-            expected_sequences=seq_hashes or None,
-        )
+        return None, seq_hashes
 
+    expected_cache_fp = compute_cache_run_fingerprint(
+        ex_data,
+        cut_layer=cut_layer,
+        checkpoint_prov=live_ckpt if live_ckpt is not None else recorded_ckpt,
+        overlay_prov=live_ov,
+    )
+    if allow_unbound_cache:
+        if cache.exists():
+            cache.validate_manifest(
+                expected_cut_layer=cut_layer,
+                expected_sequences=seq_hashes or None,
+            )
+        return None, seq_hashes
+
+    expected_prov: dict[str, Any] = {
+        "prep_fingerprint": str(prep_fp),
+        "sequences_sha256": ex_data.get("sequences_sha256"),
+        "kl_mode": ex_data.get("kl_mode"),
+        "overlay_provenance": live_ov,
+    }
+    if live_ckpt is not None:
+        expected_prov["checkpoint_provenance"] = live_ckpt
+    cache.validate_manifest(
+        expected_cut_layer=cut_layer,
+        expected_run_fingerprint=expected_cache_fp,
+        expected_provenance=expected_prov,
+        expected_sequences=seq_hashes,
+        require_producer_verified=not allow_unverified_producer,
+    )
     return expected_cache_fp, seq_hashes
 
 
@@ -309,6 +336,7 @@ def train_cat_penance(
     fp8_wo_a: bool = True,
     skip_parity_gate: bool = False,
     allow_unbound_cache: bool = False,
+    allow_unverified_producer: bool = False,
     expert_chunk_size: int = 16,
 ) -> dict[str, Any]:
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
@@ -344,8 +372,14 @@ def train_cat_penance(
             model_dir=model_dir,
             overlay_file=overlay_file,
             allow_unbound_cache=allow_unbound_cache,
+            allow_unverified_producer=allow_unverified_producer,
         )
-        run_fp_for_load = None if allow_unbound_cache else expected_cache_fp
+        run_fp_for_load = expected_cache_fp
+        cache_binding_mode = "legacy_unbound" if allow_unbound_cache else (
+            "producer_verified"
+            if (cache.exists() and cache.read_manifest().get("producer_verified") is True)
+            else "post_hoc_unverified"
+        )
 
         seq_lens: dict[str, int] = {
             str(k): int(v) for k, v in (ex_data.get("sequence_lengths") or {}).items()
@@ -678,6 +712,7 @@ def train_cat_penance(
             "method": "cat_lora_hybrid",
             "kl_mode": kl_mode,
             "cache_run_fingerprint": expected_cache_fp,
+            "cache_binding_mode": cache_binding_mode,
             "world_size": world_size,
             "cut_layer": cut_layer,
             "target_projections": list(target_projections),
@@ -725,7 +760,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--no-fp8-wo-a", dest="fp8_wo_a", action="store_false", default=True)
     ap.add_argument("--skip-parity-gate", action="store_true")
-    ap.add_argument("--allow-unbound-cache", action="store_true", help="Allow legacy cache directories without run_fingerprint manifest")
+    ap.add_argument("--allow-unbound-cache", action="store_true", help="Allow legacy manifests/caches without run_fingerprint binding")
+    ap.add_argument(
+        "--allow-unverified-producer",
+        action="store_true",
+        help="Allow post-hoc bound caches lacking dump-time producer.json (while still enforcing run_fingerprint and sequence hashes)",
+    )
     ap.add_argument("--eval-lora-parity", default=None, help="Load LoRA safetensors and run parity check only")
     ap.add_argument("--ref-logits-dir", default=None, help="Required dir with adapted {id}.logits.f32 for --eval-lora-parity")
     ap.add_argument("--expert-chunk-size", type=int, default=16)
@@ -808,6 +848,7 @@ def main(argv: list[str] | None = None) -> None:
             model_dir=args.model_dir,
             overlay_file=args.overlay_file,
             allow_unbound_cache=args.allow_unbound_cache,
+            allow_unverified_producer=args.allow_unverified_producer,
         )
         parity_ids = list(ex_data.get("parity_sample_ids", []))
         tail = DeepSeekV41Tail.from_checkpoint(
@@ -862,6 +903,7 @@ def main(argv: list[str] | None = None) -> None:
         fp8_wo_a=args.fp8_wo_a,
         skip_parity_gate=args.skip_parity_gate,
         allow_unbound_cache=args.allow_unbound_cache,
+        allow_unverified_producer=args.allow_unverified_producer,
         expert_chunk_size=args.expert_chunk_size,
     )
 

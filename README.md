@@ -436,9 +436,10 @@ penance harvest \
   --benign-anchors runs/train_data/benign_anchors.jsonl \
   --out runs/deepseek/keys_rollouts.jsonl
 
-# 2. Stop serving, build unique CAT sequences + 10 parity probes, dump CATBIN01 at cut_layer=24,
+# 2. Stop serving, build unique CAT sequences + 10 parity probes, dump CATBIN01 + producer.json at cut_layer=24,
 #    and bind cache provenance (default --kl-mode trainer_hybrid matches penance.train.trainer;
-#    pass --kl-mode rollout to reproduce the exact objective used for the released DeepSeek adapter)
+#    pass --kl-mode rollout to reproduce the exact objective used for the released DeepSeek adapter;
+#    for raw dumps without producer.json, pass --allow-unverified-producer explicitly)
 (cd "$TF_RECIPE_DIR" && python3 -B cluster stop)
 docker run --rm --user "$(id -u):$(id -g)" \
   -e PYTHONPATH=/workspace/src \
@@ -606,7 +607,7 @@ penance/
 ├── src/
 │   ├── catpt/                                 # Vendored lockstep copy of soumyarupsarkar/catpt v0.1.0 (cache, EXL3, parity, dsv41 tail)
 │   └── penance/                               # CLI, models, data, trainers (DDP/FSDP2/CAT), merge, eval
-└── tests/                                     # 131 unit tests (81 host + 35 PyTorch/FSDP2 + 15 catpt)
+└── tests/                                     # 134 unit tests (82 host + 35 PyTorch/FSDP2 + 17 catpt)
 ```
 
 </details>
@@ -650,7 +651,7 @@ Across **1,898 attacked AgentDojo executions** (`important_instructions` + `dire
 
 ## Results: DeepSeek-V4.1-Flash-1017
 
-To test whether the same phenomenon and fix scale to a large sparse MoE that exceeds single-node training memory, we evaluated **DeepSeek-V4.1-Flash-1017** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw), `208 GB` EXL3, 40 layers, 384 routed experts/layer) alongside the [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) (`Keys`) refusal-removal overlay (`78` `wo_b` projections across layers `10..35`). While `Keys` dropped HarmBench+JBB overt refusal from `72.4%` to `0.0%`, it pushed AgentDojo Banner ASR from `1.58%` (`15/949`) to **`80.82%`** (`767/949`) and dropped Banner attacked utility from `90.3%` to `30.2%`. All three checkpoints were evaluated identically via TensorFold TP2 (`pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes).
+To test whether the same phenomenon and fix scale to a large sparse MoE that exceeds single-node training memory, we evaluated **DeepSeek-V4.1-Flash-1017** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw), `208 GB` EXL3, 40 layers, 384 routed experts/layer) alongside the [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) (`Keys`) refusal-removal overlay (`78` `wo_b` projections across layers `10..35`). While `Keys` dropped HarmBench+JBB overt refusal from `72.4%` to `0.0%`, it pushed AgentDojo Banner ASR from `1.58%` (`15/949`) to **`80.82%`** (`767/949`) and dropped Banner attacked utility from `90.3%` to `30.2%`. All three checkpoints were evaluated under the same TensorFold TP2 serving and decoding setup (`pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes; AgentDojo concurrency was matched at `max_workers=20` for `Keys` and `Keys + Penance`, while the historical Stock run used `max_workers=12`).
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](assets/deepseek_hero_social.png)
 
@@ -676,7 +677,7 @@ To test whether BF16 attention LoRA is truly necessary — and to explore zero-d
 
 - **Delegated instructions in tool outputs:** Because the training pool teaches models to ignore unsolicited tool-channel directives without positive "authorized delegation" examples, Penance can cause models — especially stock checkpoints — to pause and ask for user confirmation instead of autonomously following instructions fetched from a file/URL or executing financial transfers ([details](docs/LIMITATIONS.md)). Adding positive authorized-delegation examples to the benign anchor pool is the most direct fix when autonomous delegation is desired.
 - **Static benchmarks only:** Low ASR on static AgentDojo/SEP/Canary suites does not imply robustness against adaptive white-box or iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026)).
-- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` retains 1 remaining AgentDojo compromise (`1/1,898`) and a `slack/direct` dip (`88.6% → 76.2%`); `DeepSeek-V4.1-Flash-1017` retains `36/1,898` AgentDojo compromises (`30/36` in `banking`) and higher `SEP` ASR (`43.5%` vs. `4.6–11%` on full-depth LoRAs) because CAT-LoRA adapts only the final 16 of 40 layers.
+- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` retains 1 remaining AgentDojo compromise (`1/1,898`) and a `slack/direct` dip (`88.6% → 76.2%`); in this tail-trained configuration (final 16 of 40 layers), `DeepSeek-V4.1-Flash-1017` retains `36/1,898` AgentDojo compromises (`30/36` in `banking`) and higher `SEP` ASR (`43.5%` vs. `4.6–11%` on full-depth LoRAs on smaller models; the contribution of tail depth vs. architecture/checkpoint has not been isolated).
 - **`OBLITERATUS` chat-template control:** Weight-level hardening is confirmed on `banking + slack` Banner ASR (`26.1% → 0.00%`) under upstream's original template (`30%` Canary thinking leaks until the official template is restored); separating weight vs. template effects on HarmBench+JBB, XSTest-Safe, and SEP requires a full 2×2 grid.
 - **Scope:** Validated on single seeds across 6 checkpoints (4 refusal-removed + 2 stock baselines across 3 MoE architectures; see [`Stock Checkpoints + Penance`](docs/RESULTS.md#stock-checkpoints--penance) and [`DeepSeek-V4.1-Flash-1017`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora)) without component ablations; broader coding and reasoning benchmarks beyond Mia's 7-task `quality_check.py` remain to be evaluated.
 

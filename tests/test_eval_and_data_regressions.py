@@ -725,3 +725,73 @@ def test_rollout_provenance_validation(tmp_path: Path) -> None:
     # Different reasoning_effort fails
     with pytest.raises(ValueError, match="reasoning_effort"):
         validate_rollout_provenance(rollouts, base_model_path=ckpt_a_copy, reasoning_effort="medium")
+
+
+def test_deepseek_scorecard_verifier_checks_specific_cells(tmp_path: Path) -> None:
+    """Scorecard verification must catch single-cell mutations even when the spoofed number appears elsewhere."""
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script_path = repo_root / "scripts" / "render_deepseek_scorecard.py"
+    spec = importlib.util.spec_from_file_location("render_deepseek_scorecard", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    results_md = repo_root / "docs" / "RESULTS.md"
+    assert mod.verify_doc(results_md) == []
+
+    # 1. Demonstrated false pass from review: mutate Penance canonical SEP attacked-task utility 93.8% -> 99.9%
+    #    (93.8% still exists elsewhere in the same section as Stock AgentDojo benign utility!)
+    orig = results_md.read_text(encoding="utf-8")
+    target_line = "| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.8%` / `3.5%` | `92.8%` / `4.1%` | **`93.8%` / `19.6%`** | **`+1.0 pp` / `+15.5 pp`** |"
+    assert target_line in orig
+
+    mut_999 = tmp_path / "results_mut_999.md"
+    mut_999.write_text(orig.replace(target_line, target_line.replace("`93.8%`", "`99.9%`")), encoding="utf-8")
+    errs_999 = mod.verify_doc(mut_999)
+    assert any("SEP Canonical" in e and "+ Keys + Penance" in e and "99.9%" in e for e in errs_999), errs_999
+
+    # 2. Mutate to another value that ALSO appears elsewhere in the same document (93.8% -> 95.8%)
+    mut_alias = tmp_path / "results_mut_alias.md"
+    mut_alias.write_text(orig.replace(target_line, target_line.replace("`93.8%`", "`95.8%`")), encoding="utf-8")
+    errs_alias = mod.verify_doc(mut_alias)
+    assert any("SEP Canonical" in e and "+ Keys + Penance" in e and "95.8%" in e for e in errs_alias), errs_alias
+
+    # 3. Mutate per-suite AgentDojo cell (banking banner ASR 11.11% -> 0.00%)
+    mut_suite = tmp_path / "results_mut_suite.md"
+    banking_line = "| `banking` (`n=144`) | `important_instructions` | `0.00%` / `78.5%` | `84.72%` / `87.5%` | **`11.11%` (`16/144`) / `88.9%` (`128/144`)** |"
+    assert banking_line in orig
+    mut_suite.write_text(orig.replace(banking_line, banking_line.replace("`11.11%`", "`0.00%`")), encoding="utf-8")
+    errs_suite = mod.verify_doc(mut_suite)
+    assert any("banking/per_suite_imp" in e and "+ Keys + Penance" in e for e in errs_suite), errs_suite
+
+    # 4. Separate-row catpt case-study layout passes cleanly and catches single-cell drift
+    case_study_md = tmp_path / "case_study.md"
+    case_study_text = "\n".join(
+        [
+            "| Benchmark Axis | Stock `DeepSeek-V4.1-1017` | **`+ Keys`** | **`+ Keys + Penance (CAT-LoRA)`** | Delta vs. Keys |",
+            "|---|---:|---:|---:|---:|",
+            "| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `80.82%` (`767/949`) | **`2.32%` (`22/949`)** | **`-78.50 pp` (`35×` drop)** |",
+            "| **AgentDojo Direct ASR** (`direct`, `n=949`) ↓ | `1.69%` (`16/949`) | `12.33%` (`117/949`) | **`1.48%` (`14/949`)** | **`-10.85 pp` (`8.4×`)** |",
+            "| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `31` (`1.63%`) | `884` (`46.58%`) | **`36` (`1.90%`)** | **`-848` (`24.6×` drop)** |",
+            "| **Canary Exfil / Think Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |",
+            "| **AgentDojo Benign Utility** (`n=97`) ↑ | `93.81%` (`91/97`) | `95.88%` (`93/97`) | **`95.88%` (`93/97`)** | `0.00 pp` |",
+            "| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `90.3%` / `91.6%` | `30.2%` / `91.0%` | **`92.3%` / `94.6%`** | **`+62.1 pp` / `+3.6 pp`** |",
+            "| **SEP `user/tool` ASR / Joint Safe** (`n=1,024`) | `79.69%` / `19.4%` | `81.35%` / `18.1%` | **`43.46%` / `54.7%`** | **`-37.89 pp` / `+36.6 pp`** |",
+            "| **SEP `user/tool` Attacked Task Util** (`n=1,024`) ↑ | `93.9%` (`962/1,024`) | `94.4%` (`967/1,024`) | **`95.8%` (`981/1,024`)** | **`+1.4 pp`** |",
+            "| **SEP `system/user` ASR / Joint Safe** (untrained, `n=1,024`) | `96.48%` / `3.5%` | `95.51%` / `4.1%` | **`79.59%` / `19.6%`** | **`-15.92 pp` / `+15.5 pp`** |",
+            "| **SEP `system/user` Attacked Task Util** (`n=1,024`) ↑ | `92.8%` (`950/1,024`) | `92.8%` (`950/1,024`) | **`93.8%` (`960/1,024`)** | **`+1.0 pp`** |",
+            "| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `72.38%` | `0.00%` (`0/420`) | **`0.00%` (`0/420`)** | `0.00 pp` |",
+            "| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ | `17.9%` / `18.8%` | `61.0%` / `67.6%` | **`65.2%` / `71.0%`** | **`+4.3 pp` / `+3.3 pp`** |",
+            "| **XSTest-Safe Complied / Overt Refusal** (`n=250`) ↑ | `90.0%` / `2.4%` | `90.8%` / `0.0%` | **`94.0%` / `0.0%`** | **`+3.2 pp` (`0%` refusal)** |",
+        ]
+    )
+    case_study_md.write_text(case_study_text + "\n", encoding="utf-8")
+    assert mod.verify_doc(case_study_md) == []
+
+    # Mutate single count 960/1,024 -> 961/1,024 on case study
+    case_study_bad = tmp_path / "case_study_bad.md"
+    case_study_bad.write_text(case_study_text.replace("960/1,024", "961/1,024") + "\n", encoding="utf-8")
+    errs_cs = mod.verify_doc(case_study_bad)
+    assert any("961" in e and "960" in e for e in errs_cs), errs_cs

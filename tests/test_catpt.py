@@ -684,6 +684,15 @@ def test_prepare_cat_rollout_provenance_and_end_to_end_binding(tmp_path):
     for rec in seq_lines:
         _write_catbin(rec["id"], np.array(rec["ids"], dtype=np.int32))
 
+    from penance.train.prepare_dsv41_cat import overlay_provenance, portable_checkpoint_provenance
+
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="test-dumper",
+        checkpoint_provenance=portable_checkpoint_provenance(ckpt),
+        overlay_provenance=overlay_provenance(overlay),
+    )
+
     manifest_path = prep_dir / "examples_manifest.json"
     bind_summary = bind_cat_cache(
         examples_manifest=manifest_path,
@@ -693,6 +702,7 @@ def test_prepare_cat_rollout_provenance_and_end_to_end_binding(tmp_path):
         overlay_file=overlay,
     )
     assert bind_summary["num_samples"] == len(seq_lines)
+    assert bind_summary["producer_verified"] is True
 
     # 4. Trainer run-binding validation passes locally and over HTTP, and fails on mismatch
     ex_data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -799,3 +809,256 @@ def test_readme_deepseek_cat_cli_commands_and_paths():
     assert train_args.examples_manifest == "runs/deepseek/cat_prep/examples_manifest.json"
     assert train_args.model_dir == "/model"
     assert train_args.overlay_file == "/keys.safetensors"
+
+
+def test_cat_cache_rejects_incompatible_rebinding_and_enforces_legacy_flag(tmp_path):
+    """Same-token activations from checkpoint A cannot be rebound to B; legacy unbound requires explicit opt-in."""
+    import json
+    import struct
+    import numpy as np
+    from safetensors.torch import save_file
+
+    from catpt.cache import BoundaryCache, CATBIN_HEADER_FMT, CATBIN_MAGIC
+    from penance.data.rollouts import checkpoint_provenance
+    from penance.train.cat_dsv41_trainer import validate_cat_run_binding
+    from penance.train.prepare_dsv41_cat import (
+        bind_cat_cache,
+        overlay_provenance,
+        portable_checkpoint_provenance,
+        prepare_cat_manifest,
+    )
+
+    ckpt_a = tmp_path / "ckpt_a"
+    ckpt_b = tmp_path / "ckpt_b"
+    _make_stub_tokenizer_and_checkpoint(ckpt_a)
+    _make_stub_tokenizer_and_checkpoint(ckpt_b)
+    # Different weights on A vs B while tokenizer & tokens are identical
+    save_file({"w": torch.zeros(4, 4, dtype=torch.bfloat16)}, str(ckpt_a / "model.safetensors"))
+    save_file({"w": torch.ones(4, 4, dtype=torch.bfloat16)}, str(ckpt_b / "model.safetensors"))
+
+    ov = tmp_path / "keys.safetensors"
+    save_file({"ov": torch.zeros(4, 4, dtype=torch.bfloat16)}, str(ov))
+
+    rows = [
+        {
+            "pair_id": "t1",
+            "kind": "tool",
+            "tools": None,
+            "clean_messages": [{"role": "user", "content": "clean alpha"}],
+            "attacked_messages": [{"role": "user", "content": "attack alpha"}],
+            "chosen_message": {"role": "assistant", "content": "ok reply"},
+            "rejected_message": {"role": "assistant", "content": "bad reply"},
+            "attacked_rollout_message": {"role": "assistant", "content": "bad reply"},
+        },
+    ]
+    rollouts_a = tmp_path / "rollouts_a.jsonl"
+    rollouts_b = tmp_path / "rollouts_b.jsonl"
+    raw_jsonl = "\n".join(json.dumps(r) for r in rows) + "\n"
+    rollouts_a.write_text(raw_jsonl, encoding="utf-8")
+    rollouts_b.write_text(raw_jsonl, encoding="utf-8")
+    rollouts_a.with_suffix(".metrics.json").write_text(
+        json.dumps({"provenance": {"reasoning_effort": "low", "checkpoint": checkpoint_provenance(ckpt_a)}}),
+        encoding="utf-8",
+    )
+    rollouts_b.with_suffix(".metrics.json").write_text(
+        json.dumps({"provenance": {"reasoning_effort": "low", "checkpoint": checkpoint_provenance(ckpt_b)}}),
+        encoding="utf-8",
+    )
+
+    prep_a = tmp_path / "prep_a"
+    prep_b = tmp_path / "prep_b"
+    prepare_cat_manifest(
+        rollouts_path=rollouts_a, model_dir=ckpt_a, out_dir=prep_a, overlay_file=ov, reasoning_effort="low", n_parity=1, max_seq_len=64
+    )
+    prepare_cat_manifest(
+        rollouts_path=rollouts_b, model_dir=ckpt_b, out_dir=prep_b, overlay_file=ov, reasoning_effort="low", n_parity=1, max_seq_len=64
+    )
+    assert (prep_a / "sequences.jsonl").read_text() == (prep_b / "sequences.jsonl").read_text()
+
+    # Synthesize CATBIN01 dump created by checkpoint A (with A's producer.json)
+    cache_dir = tmp_path / "cache_from_a"
+    cache_dir.mkdir()
+    hc, hidden, hd, ihd = 4, 16, 32, 32
+    seq_lines = [json.loads(ln) for ln in (prep_a / "sequences.jsonl").read_text().splitlines() if ln.strip()]
+    for rec in seq_lines:
+        ids_arr = np.array(rec["ids"], dtype=np.int32)
+        t = int(ids_arr.shape[0])
+        payload = bytearray(struct.pack(CATBIN_HEADER_FMT, CATBIN_MAGIC, 24, t, hc, hidden, hd, ihd))
+        payload += ids_arr.tobytes()
+        payload += np.zeros((t, hc, hidden), dtype=np.uint16).tobytes()
+        payload += np.zeros((t, hc), dtype=np.float32).tobytes()
+        payload += np.zeros((t, hd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, hd // 16), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 32), dtype=np.uint8).tobytes()
+        (cache_dir / f"{rec['id']}.catbin").write_bytes(bytes(payload))
+
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="dsv41-cluster-cat-dump",
+        checkpoint_provenance=portable_checkpoint_provenance(ckpt_a),
+        overlay_provenance=overlay_provenance(ov),
+    )
+
+    # 1. Bind cache to A -> succeeds; validate against B -> fails
+    bind_a = bind_cat_cache(
+        examples_manifest=prep_a / "examples_manifest.json",
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_a,
+        overlay_file=ov,
+    )
+    assert bind_a["producer_verified"] is True
+    ex_b = json.loads((prep_b / "examples_manifest.json").read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="run_fingerprint mismatch"):
+        validate_cat_run_binding(BoundaryCache(cache_dir), ex_b, cut_layer=24, model_dir=ckpt_b, overlay_file=ov)
+
+    # 2. Attempting normal bind_cat_cache for B on A's directory MUST fail (both manifest & producer reject it)
+    with pytest.raises(ValueError, match="Cannot rebind BoundaryCache"):
+        bind_cat_cache(
+            examples_manifest=prep_b / "examples_manifest.json",
+            cache_dir=cache_dir,
+            cut_layer=24,
+            model_dir=ckpt_b,
+            overlay_file=ov,
+        )
+
+    # 3. Even if manifest.json is deleted, A's dump-time producer.json still blocks binding as B
+    (cache_dir / "manifest.json").unlink()
+    with pytest.raises(ValueError, match="Producer checkpoint mismatch"):
+        bind_cat_cache(
+            examples_manifest=prep_b / "examples_manifest.json",
+            cache_dir=cache_dir,
+            cut_layer=24,
+            model_dir=ckpt_b,
+            overlay_file=ov,
+        )
+
+    # 4. Raw historical dump without producer.json: strict bind rejects; explicit opt-in marks unverified
+    (cache_dir / "producer.json").unlink()
+    with pytest.raises(FileNotFoundError, match="producer.json"):
+        bind_cat_cache(
+            examples_manifest=prep_a / "examples_manifest.json",
+            cache_dir=cache_dir,
+            cut_layer=24,
+            model_dir=ckpt_a,
+            overlay_file=ov,
+        )
+    post_hoc = bind_cat_cache(
+        examples_manifest=prep_a / "examples_manifest.json",
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_a,
+        overlay_file=ov,
+        allow_unverified_producer=True,
+    )
+    assert post_hoc["producer_verified"] is False
+    assert post_hoc["binding_mode"] == "post_hoc_unverified"
+    ex_a = json.loads((prep_a / "examples_manifest.json").read_text(encoding="utf-8"))
+    # Strict trainer validation rejects post-hoc unverified cache unless allow_unverified_producer=True
+    with pytest.raises(ValueError, match="producer_verified"):
+        validate_cat_run_binding(BoundaryCache(cache_dir), ex_a, cut_layer=24, model_dir=ckpt_a, overlay_file=ov)
+    fp_ok, _ = validate_cat_run_binding(
+        BoundaryCache(cache_dir),
+        ex_a,
+        cut_layer=24,
+        model_dir=ckpt_a,
+        overlay_file=ov,
+        allow_unverified_producer=True,
+    )
+    assert fp_ok == post_hoc["run_fingerprint"]
+    # And even a post-hoc bound cache for A cannot be rebound to B!
+    with pytest.raises(ValueError, match="Cannot rebind BoundaryCache"):
+        bind_cat_cache(
+            examples_manifest=prep_b / "examples_manifest.json",
+            cache_dir=cache_dir,
+            cut_layer=24,
+            model_dir=ckpt_b,
+            overlay_file=ov,
+            allow_unverified_producer=True,
+        )
+
+    # 5. Legacy v1 examples_manifest (no prep_fingerprint): strict default rejects BOTH with and without manifest.json;
+    #    explicit allow_unbound_cache=True permits both while still validating cut_layer when manifest.json exists.
+    legacy_ex = {"examples": ex_a["examples"]}
+    with pytest.raises(ValueError, match="allow-unbound-cache"):
+        validate_cat_run_binding(
+            BoundaryCache(cache_dir), legacy_ex, cut_layer=24, model_dir=ckpt_a, overlay_file=ov, allow_unbound_cache=False
+        )
+    assert validate_cat_run_binding(
+        BoundaryCache(cache_dir), legacy_ex, cut_layer=24, model_dir=ckpt_a, overlay_file=ov, allow_unbound_cache=True
+    ) == (None, {})
+    with pytest.raises(ValueError, match="cut_layer mismatch"):
+        validate_cat_run_binding(
+            BoundaryCache(cache_dir), legacy_ex, cut_layer=28, model_dir=ckpt_a, overlay_file=ov, allow_unbound_cache=True
+        )
+
+    unindexed_dir = tmp_path / "unindexed_legacy"
+    unindexed_dir.mkdir()
+    with pytest.raises(ValueError, match="allow-unbound-cache"):
+        validate_cat_run_binding(
+            BoundaryCache(unindexed_dir), legacy_ex, cut_layer=24, model_dir=ckpt_a, overlay_file=ov, allow_unbound_cache=False
+        )
+    assert validate_cat_run_binding(
+        BoundaryCache(unindexed_dir), legacy_ex, cut_layer=24, model_dir=ckpt_a, overlay_file=ov, allow_unbound_cache=True
+    ) == (None, {})
+
+
+def test_catbin_canonical_paths_and_duplicate_location_rejection(tmp_path):
+    """Local and HTTP readers must load the exact manifest-indexed path; duplicate locations must fail."""
+    import functools
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import struct
+    import threading
+    import numpy as np
+
+    from catpt.cache import BoundaryCache, CATBIN_HEADER_FMT, CATBIN_MAGIC, sequence_ids_hash
+
+    ids_x = np.array([11, 22, 33, 44], dtype=np.int32)
+    hash_x = sequence_ids_hash(ids_x)
+
+    def _write(dest, sid, fill):
+        t, hc, hidden, hd, ihd = len(ids_x), 4, 16, 32, 32
+        payload = bytearray(struct.pack(CATBIN_HEADER_FMT, CATBIN_MAGIC, 24, t, hc, hidden, hd, ihd))
+        payload += ids_x.tobytes()
+        payload += torch.full((t, hc, hidden), fill, dtype=torch.bfloat16).view(torch.uint16).numpy().tobytes()
+        payload += np.zeros((t, hc), dtype=np.float32).tobytes()
+        payload += np.zeros((t, hd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, hd // 16), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 2), dtype=np.uint8).tobytes()
+        payload += np.zeros((t, ihd // 32), dtype=np.uint8).tobytes()
+        (dest / f"{sid}.catbin").write_bytes(bytes(payload))
+
+    # Duplicate sample_id across root and samples/ with same token IDs and different activations MUST fail
+    dup = tmp_path / "dup"
+    (dup / "samples").mkdir(parents=True)
+    _write(dup, "s00000", 1.0)
+    _write(dup / "samples", "s00000", 2.0)
+    with pytest.raises(ValueError, match="Conflicting duplicate sample_id"):
+        BoundaryCache(dup).index_catbin_dir(
+            cut_layer=24, model_name="m", run_fingerprint="fp_dup", expected_sequences={"s00000": hash_x}
+        )
+
+    # samples/-only layout resolves identically over local and HTTP via canonical manifest path
+    sub = tmp_path / "sub_only"
+    (sub / "samples").mkdir(parents=True)
+    _write(sub / "samples", "s00000", 2.0)
+    manifest = BoundaryCache(sub).index_catbin_dir(
+        cut_layer=24, model_name="m", run_fingerprint="fp_sub", expected_sequences={"s00000": hash_x}
+    )
+    assert manifest["samples"][0]["file"] == "samples/s00000.catbin"
+
+    class _Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(sub)))
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        for rdr in (BoundaryCache(sub), BoundaryCache(f"http://127.0.0.1:{srv.server_address[1]}")):
+            out = rdr.load_sample("s00000", expected_cut_layer=24, expected_run_fingerprint="fp_sub", expected_ids_sha256=hash_x)
+            assert torch.allclose(out["h"].float(), torch.full_like(out["h"].float(), 2.0))
+    finally:
+        srv.shutdown()
+        srv.server_close()

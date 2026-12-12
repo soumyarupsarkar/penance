@@ -222,6 +222,32 @@ def cmd_dump(args: argparse.Namespace) -> None:
                 print(f"[r1] {line}", flush=True)
         if rc0 != 0 or rc1 != 0:
             raise RuntimeError(f"tf-dsv41-cat-dump failed: rank0={rc0}, rank1={rc1}")
+        # Record dump-time producer identity (checkpoint, overlay, optional LoRA, and .catbin SHA-256s)
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+            from catpt.cache import BoundaryCache, _sha256_file
+            from penance.train.prepare_dsv41_cat import overlay_provenance, portable_checkpoint_provenance
+
+            head_root = Path(cfg["head"]["data_root"])
+            ckpt_prov = portable_checkpoint_provenance(head_root / "model")
+            ov_prov = None
+            if not args.stock:
+                ov_sources = sorted((head_root / "overlays/keys-1017/source").glob("*.safetensors"))
+                if ov_sources:
+                    ov_prov = overlay_provenance(ov_sources[0])
+            lora_prov = overlay_provenance(head_lora) if head_lora else None
+            BoundaryCache(out_local).write_producer_metadata(
+                cut_layer=int(args.cut_layer),
+                producer="penance-run_dsv41_cat_ops",
+                checkpoint_provenance=ckpt_prov,
+                overlay_provenance=ov_prov,
+                lora_overlay_provenance=lora_prov,
+                manifest_sha256=_sha256_file(manifest_local),
+                overwrite=True,
+            )
+            print(f"[dump] Wrote dump-time producer metadata to {out_local / 'producer.json'}", flush=True)
+        except Exception as exc:
+            raise RuntimeError(f"Dump succeeded but failed to record producer.json: {exc}") from exc
     finally:
         for host, cname in (("worker", "dsv41-cat-dump-r1"), ("head", "dsv41-cat-dump-r0")):
             run_host(cfg, host, ["sudo", "-n", "docker", "rm", "-f", cname], check=False)

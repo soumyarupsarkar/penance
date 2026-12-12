@@ -380,9 +380,23 @@ def bind_cat_cache(
     model_dir: str | Path | None = None,
     overlay_file: str | Path | None = None,
     model_name: str | None = None,
+    allow_unverified_producer: bool = False,
 ) -> dict[str, Any]:
-    """Index a dumped ``CATBIN01`` directory and cryptographically bind it to ``examples_manifest``."""
+    """Index a dumped ``CATBIN01`` directory and cryptographically bind it to ``examples_manifest``.
+
+    - Refuses incompatible rebinding of an already-bound cache (delegated to
+      ``BoundaryCache.index_catbin_dir``).
+    - By default (``allow_unverified_producer=False``) requires dump-time ``producer.json``
+      and verifies that the checkpoint, overlay, cut layer, and raw ``.catbin`` digests
+      recorded at dump time match this binding target.
+    - Passing ``allow_unverified_producer=True`` preserves deliberate compatibility with
+      historical/raw dumps lacking ``producer.json``, explicitly recording
+      ``producer_verified=False`` (``binding_mode='post_hoc_unverified'``) so post-hoc
+      metadata is never treated as verified dump-time producer provenance.
+    """
     ex_data = json.loads(Path(examples_manifest).read_text(encoding="utf-8"))
+    if not ex_data.get("prep_fingerprint"):
+        raise ValueError(f"{examples_manifest} does not contain 'prep_fingerprint'; re-run prepare_dsv41_cat")
     seq_hashes = ex_data.get("sequence_hashes")
     if not isinstance(seq_hashes, dict) or not seq_hashes:
         raise ValueError(f"{examples_manifest} does not contain 'sequence_hashes'; re-run prepare_dsv41_cat")
@@ -391,10 +405,10 @@ def bind_cat_cache(
     recorded_ckpt = ex_data.get("checkpoint_provenance")
     if ckpt_prov and recorded_ckpt:
         for key in ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint"):
-            if key in ckpt_prov and key in recorded_ckpt and ckpt_prov[key] != recorded_ckpt[key]:
+            if (key in ckpt_prov or key in recorded_ckpt) and ckpt_prov.get(key) != recorded_ckpt.get(key):
                 raise ValueError(
                     f"Checkpoint provenance mismatch on {key!r} while binding cache: "
-                    f"model_dir has {ckpt_prov[key]!r}, manifest recorded {recorded_ckpt[key]!r}"
+                    f"model_dir has {ckpt_prov.get(key)!r}, manifest recorded {recorded_ckpt.get(key)!r}"
                 )
 
     ov_prov = overlay_provenance(overlay_file) if overlay_file else ex_data.get("overlay_provenance")
@@ -428,11 +442,16 @@ def bind_cat_cache(
         provenance=provenance,
         run_fingerprint=run_fp,
         expected_sequences=seq_hashes,
+        require_producer=not allow_unverified_producer,
+        expected_checkpoint_provenance=ckpt_prov,
+        expected_overlay_provenance=ov_prov,
     )
     return {
         "cache_dir": str(Path(cache_dir).resolve()),
         "cut_layer": int(cut_layer),
         "run_fingerprint": run_fp,
+        "binding_mode": manifest.get("binding_mode"),
+        "producer_verified": bool(manifest.get("producer_verified")),
         "num_samples": len(manifest["samples"]),
     }
 
@@ -461,6 +480,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--examples-manifest", default=None, help="examples_manifest.json path for --bind-cache")
     ap.add_argument("--cut-layer", type=int, default=None, help="CAT cut layer for --bind-cache")
+    ap.add_argument(
+        "--allow-unverified-producer",
+        action="store_true",
+        help="Allow post-hoc binding of historical/raw dumps lacking dump-time producer.json (marks producer_verified=False)",
+    )
     return ap
 
 
@@ -477,6 +501,7 @@ def main(argv: list[str] | None = None) -> None:
             cut_layer=args.cut_layer,
             model_dir=args.model_dir,
             overlay_file=args.overlay_file,
+            allow_unverified_producer=args.allow_unverified_producer,
         )
         print(json.dumps(summary, indent=2))
         return
