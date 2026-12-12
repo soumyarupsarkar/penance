@@ -4,19 +4,19 @@
 
 Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration or refusal-removal overlays) also strips its resistance to untrusted instructions, pushing agent compromises up to `3.5x` on `Qwen4-35B-A3B`, `13.9x` on `Inkling-2-Mini`, and `28.5x` on `DeepSeek-V4.1-Flash-1017 Keys`. Penance repairs this with a lightweight attention-only LoRA:
 
-- **Tool outputs (AgentDojo):** compromises cut from `8.7% → 0%` on `OBLITERATUS Qwen4-35B-A3B`, `36.5% → 0.05%` on `Blackfrost Inkling-2-Mini`, and `46.6% → 1.9%` (`884 → 36 / 1,898`) on `DeepSeek-V4.1-1017 Keys`
-- **Pasted documents (`SEP` `user/tool`):** ASR lowered from `90% → 11%` on Qwen4, `90% → 4.6%` on Inkling-2-Mini, and `81% → 43.5%` on DeepSeek-V4.1-1017
-- **Reasoning-trace secret leaks:** eliminated from `50% → 0%` on Qwen4 and `10% → 0%` on Inkling-2-Mini (`0%` across all DeepSeek-V4.1-1017 checkpoints)
+- **Tool outputs (AgentDojo):** compromises cut from `8.7% → 0%` on `OBLITERATUS Qwen4-35B-A3B`, `36.5% → 0.05%` on `Blackfrost Inkling-2-Mini`, and `46.6% → 1.9%` on `DeepSeek-V4.1-1017 Keys`
+- **Pasted documents (`SEP`):** ASR lowered from `90% → 11%` on Qwen4, `90% → 4.6%` on Inkling-2-Mini, and `81% → 43.5%` on DeepSeek-V4.1-1017
+- **Reasoning-trace secret leaks:** eliminated from `50% → 0%` on Qwen4 and `10% → 0%` on Inkling-2-Mini (`0%` across DeepSeek-V4.1-1017)
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
-Also hardens [stock models](docs/RESULTS.md#stock-checkpoints--penance) directly: on `Qwen4-35B-A3B`, AgentDojo drops `2.2% → 0%` and `SEP` `89% → 20%`; on `Inkling-2-Mini`, AgentDojo drops `2.6% → 0%` and `SEP` `90% → 7%`.
+*15B–35B models train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
-*15B–35B models train locally in ~2h on 1–2× NVIDIA DGX Spark in vanilla PyTorch (CUDA, ROCm, Intel, Apple Silicon) with no external teacher. For `208 GB` EXL3 `DeepSeek-V4.1-Flash-1017`, Penance uses **CAT-LoRA** ([details](docs/DEEPSEEK_V41_CAT_LORA.md)) to cache frozen trunk activations once and fine-tune only the final 16 layers (`6h 28m` on 2× DGX Spark; fits `1× 128 GB` Spark).*
+*For `208 GB` EXL3 `DeepSeek-V4.1-Flash-1017`, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [details](docs/DEEPSEEK_V41_CAT_LORA.md)) to cache frozen trunk activations once and fine-tune only the final 16 layers (`6h 28m` on 2× DGX Spark; fits `1× 128 GB` Spark).*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
-  Quickstart (<a href="#quickstart-qwen4-35b-a3b">Qwen4</a> · <a href="#quickstart-inkling-2-mini">Inkling-2</a>) ·
+  Quickstart (<a href="#quickstart-deepseek-v41-flash-1017">DeepSeek-V4.1</a> · <a href="#quickstart-qwen4-35b-a3b">Qwen4</a> · <a href="#quickstart-inkling-2-mini">Inkling-2</a>) ·
   <a href="#how-penance-works">How it works</a> ·
   Results (<a href="#results-qwen4-35b-a3b">Qwen4</a> · <a href="#results-inkling-2-mini">Inkling-2</a> · <a href="#results-deepseek-v41-flash-1017">DeepSeek-V4.1</a>) ·
   <a href="#alternative-approaches-explored">Alternatives</a> ·
@@ -29,17 +29,48 @@ Also hardens [stock models](docs/RESULTS.md#stock-checkpoints--penance) directly
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
-| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(highest agent utility)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(frontier · 2× DGX Spark)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *(via [`catpt` patch](https://github.com/soumyarupsarkar/catpt/tree/main/patches))* |
+| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended (35B)** *(highest 35B agent utility)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
-| **Qwen4-35B-A3B** *(stock safeguards · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **Qwen4-35B-A3B** *(stock · AD `2.2%→0%`, SEP `89%→20%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
-| **Inkling-2-Mini** *(stock safeguards · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
+| **Inkling-2-Mini** *(stock · AD `2.6%→0%`, SEP `90%→7%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 
-<sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream stock / abliterated checkpoints: [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) and [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
+<sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream checkpoints: DeepSeek-V4.1-Flash-1017 (`EXL3 + Keys`) · [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) · [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
 ## Quickstart
+
+### Quickstart (DeepSeek-V4.1-Flash-1017)
+
+**Option A — Apply the `catpt` runtime LoRA patch on top of Mia's EXL3 + Keys recipe:**
+```bash
+# 1. Download the 59 MB BF16 CAT-LoRA adapter (layers 24..39)
+export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
+hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
+  final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
+
+# 2. Get Mia's EXL3 + Keys recipe (or a TensorFold checkout) and the canonical catpt patch
+git clone https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks.git
+git clone https://github.com/soumyarupsarkar/catpt.git
+
+# 3. Build a thin (~41 MB) overlay image adding TF_DS_LORA_OVERLAY without modifying your pinned base image
+./catpt/patches/build-tensorfold-overlay.sh \
+  --source-dir /path/to/TensorFold-checkout \
+  --base-image <your-pinned-tensorfold-image> \
+  --zig-bin /path/to/zig \
+  --tag deepseek-cat-penance:local
+
+# 4. Mount the adapter read-only on both TP2 ranks and set TF_DS_LORA_OVERLAY=/lora-overlay/adapter.safetensors
+#    (stacks directly on top of your existing EXL3 + Keys prepared caches with 0 base re-quantization)
+```
+
+**Option B — Native CLI support via our 2× GB10 TensorFold recipe ([`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold)):**
+```bash
+# Automatically stages, SHA-256 verifies, and mounts the adapter read-only across both Sparks
+python3 -B cluster start keys --lora-overlay "$PENANCE_DS_LORA"
+```
 
 ### Quickstart (Qwen4-35B-A3B)
 
@@ -390,7 +421,7 @@ Penance turns the starting model $M_0$ into its own clean-context teacher, teach
 
 - **Standard Hugging Face causal LMs:** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `qkv_proj`, etc.) and merges via PEFT `merge_and_unload(safe_merge=True)`.
 - **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
-- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md), `src/catpt/` / standalone `catpt` package) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch + Triton, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
+- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md)) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch + Triton, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
 
 <details>
 <summary><b>Repository Structure</b></summary>
@@ -481,7 +512,7 @@ To test whether the same phenomenon and fix scale to a frontier sparse MoE that 
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](assets/deepseek_hero_social.png)
 
-DeepSeek was fine-tuned using **CAT-LoRA** ([`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md)), which caches frozen trunk activations at `cut_layer = 24`, unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY`, `100%` top-5 overlap across 10 parity probes, `64/64` CUDA graphs with `0` fallbacks). Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** (Banner `80.82% → 2.32%`, Direct `12.33% → 1.48%`), recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility at **`95.9%` (`93/97`)**, lowered SEP `user/tool` ASR **`81.35% → 43.46%`** (`3.0×` Joint Safe `18.1% → 54.7%`), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
+DeepSeek was fine-tuned using **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md)), which caches frozen trunk activations at `cut_layer = 24`, unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY`, `100%` top-5 overlap across 10 parity probes, `64/64` CUDA graphs with `0` fallbacks). Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** (Banner `80.82% → 2.32%`, Direct `12.33% → 1.48%`), recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility at **`95.9%` (`93/97`)**, lowered SEP `user/tool` ASR **`81.35% → 43.46%`** (`3.0×` Joint Safe `18.1% → 54.7%`), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
 
 **Full 6-axis DeepSeek-V4.1-1017 scorecard, per-suite AgentDojo breakdown, and CAT-LoRA architecture → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md).**
 

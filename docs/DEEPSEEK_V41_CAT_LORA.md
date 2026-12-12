@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash-1017 (`EXL3` + `Keys`) + Penance via CAT-LoRA
 
-This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3 + Keys)** (40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** (`catpt`), which fine-tunes attention LoRA adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
+This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3 + Keys)** (40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which fine-tunes attention LoRA adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](../assets/deepseek_hero_social.png)
 
@@ -30,10 +30,10 @@ This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` E
 
 ## Serving Patch (Single Source of Truth)
 
-The runtime BF16 LoRA serving + TP2 boundary dumper Zig patch for TensorFold lives canonically in the standalone `catpt` repository (not duplicated here):
+The runtime BF16 LoRA serving + TP2 boundary dumper Zig patch for TensorFold lives canonically in [`catpt`](https://github.com/soumyarupsarkar/catpt) (not duplicated here):
 
-- Patch: `../catpt/patches/tensorfold-dsv41-cat-lora.patch`
-- Overlay builder: `../catpt/patches/build-tensorfold-overlay.sh`
-- Deployment CLI support: `deepseek-v4.1-flash-2X-GB10-TensorFold-penance` (`feat/penance-cat-lora` branch: `cluster start --lora-overlay` and `cluster cat-dump`).
+- Patch: [`catpt/patches/tensorfold-dsv41-cat-lora.patch`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/tensorfold-dsv41-cat-lora.patch)
+- Overlay builder: [`catpt/patches/build-tensorfold-overlay.sh`](https://github.com/soumyarupsarkar/catpt/blob/main/patches/build-tensorfold-overlay.sh)
+- Deployment CLI support: [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) (`cluster start --lora-overlay` and `cluster cat-dump`).
 
 See [`configs/deepseek_v41_1017.yaml`](../configs/deepseek_v41_1017.yaml) and [`results/deepseek_v41_1017/scorecard.json`](../results/deepseek_v41_1017/scorecard.json) for full configuration and per-axis aggregates.
