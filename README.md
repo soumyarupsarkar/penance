@@ -10,9 +10,9 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
-*15B–35B models train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
+*Trained locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
-*For `208 GB` EXL3 `DeepSeek-V4.1-Flash-1017`, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [details](docs/DEEPSEEK_V41_CAT_LORA.md)) to cache frozen trunk activations once and fine-tune only the final 16 layers (`6h 28m` on 2× DGX Spark; fits `1× 128 GB` Spark).*
+*For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail.*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
@@ -59,20 +59,41 @@ cd deepseek-v4.1-flash-2X-GB10-TensorFold
 python3 -B cluster start keys --lora-overlay "$PENANCE_DS_LORA"
 ```
 
-**Option B — Apply the serving-only patch (`01-tensorfold-dsv41-lora-serving.patch`) to Mia's upstream recipe ([`MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks)) or another TensorFold checkout:**
+**Option B — Apply the serving-only patch (`01-tensorfold-dsv41-lora-serving.patch`) to TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-tp2)):**
 ```bash
-# 1. Download the 59 MB BF16 CAT-LoRA adapter and the canonical catpt patches
+# 1. Download the 59 MB BF16 CAT-LoRA adapter and canonical catpt serving patch
 export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
 git clone https://github.com/soumyarupsarkar/catpt.git "$HOME/catpt"
 
-# 2. Point to your local TensorFold checkout, pinned base image, and Zig 0.17 binary
+# 2. Clone TensorFold (deepseek-v41-tp2) and apply the serving-only patch
 export TENSORFOLD_DIR="${TENSORFOLD_DIR:-$HOME/TensorFold}"
+git clone -b deepseek-v41-tp2 https://github.com/bertholomus/TensorFold.git "$TENSORFOLD_DIR"
+git -C "$TENSORFOLD_DIR" apply "$HOME/catpt/patches/01-tensorfold-dsv41-lora-serving.patch"
+
+# 3. Rebuild tensorfold-native / tf-dsv41-lanes per TensorFold's build docs, then serve with:
+export TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA"
+```
+
+> Copy `$PENANCE_DS_LORA` to all TP ranks (or mount read-only at `/lora-overlay/adapter.safetensors` inside Docker) and set `TF_DS_LORA_OVERLAY` alongside your existing EXL3 + Keys flags.
+
+<details>
+<summary><b>Already using Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe? Build a thin (~41 MB) Docker overlay</b></summary>
+
+```bash
+# 1. Download the 59 MB BF16 CAT-LoRA adapter and catpt patches
+export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
+hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
+  final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
+git clone https://github.com/soumyarupsarkar/catpt.git "$HOME/catpt"
+
+# 2. Point to your local TensorFold checkout, existing Spark base image, and Zig 0.17 binary
+export TENSORFOLD_DIR="${TENSORFOLD_DIR:-$HOME/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks}"
 export BASE_IMAGE="${BASE_IMAGE:-deepseek-upstream-20261118-lan-5edb7364:047942b0240a}"
 export ZIG_BIN="${ZIG_BIN:-$HOME/tools/zig-aarch64-linux-0.17.0/zig}"
 
-# 3. Build a thin (~41 MB) overlay image adding TF_DS_LORA_OVERLAY (leaves BASE_IMAGE untouched)
+# 3. Build a thin (~41 MB) serving-only overlay image (leaves BASE_IMAGE untouched)
 "$HOME/catpt/patches/build-tensorfold-overlay.sh" \
   --source-dir "$TENSORFOLD_DIR" \
   --base-image "$BASE_IMAGE" \
@@ -80,7 +101,9 @@ export ZIG_BIN="${ZIG_BIN:-$HOME/tools/zig-aarch64-linux-0.17.0/zig}"
   --tag deepseek-cat-penance:local
 ```
 
-> Copy `$PENANCE_DS_LORA` to both TP2 nodes, mount it read-only at `/lora-overlay/adapter.safetensors` (`-v "$PENANCE_DS_LORA":/lora-overlay/adapter.safetensors:ro`), and pass `-e TF_DS_LORA_OVERLAY=/lora-overlay/adapter.safetensors` alongside your existing EXL3 + Keys flags.
+> Copy `$PENANCE_DS_LORA` to both Sparks, mount it read-only (`-v "$PENANCE_DS_LORA":/lora-overlay/adapter.safetensors:ro`), and pass `-e TF_DS_LORA_OVERLAY=/lora-overlay/adapter.safetensors` alongside your existing EXL3 + Keys flags.
+
+</details>
 
 ### Quickstart (Qwen4-35B-A3B)
 
@@ -374,7 +397,7 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 </details>
 
 <details>
-<summary><b>Train <code>DeepSeek-V4.1-Flash-1017</code> via CAT-LoRA on 2× DGX Spark (using <code>deepseek-v4.1-flash-2X-GB10-TensorFold</code>)</b></summary>
+<summary><b>Train <code>DeepSeek-V4.1-Flash-1017</code> via CAT-LoRA on 2× DGX Spark (~41m cache dump + 6h 28m training, using <code>deepseek-v4.1-flash-2X-GB10-TensorFold</code>)</b></summary>
 
 End-to-end CAT-LoRA training (`cut_layer = 24`, layers `24..39`) uses [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) for TP2 serving & boundary dumping and `penance-train:latest` for 2-node RoCE DDP tail fine-tuning (`~41 min` TP2 dump + `6h 28m` 80-step training):
 
@@ -507,7 +530,7 @@ Penance turns the starting model $M_0$ into its own clean-context teacher, teach
 
 - **Standard Hugging Face causal LMs:** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `qkv_proj`, etc.) and merges via PEFT `merge_and_unload(safe_merge=True)`.
 - **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
-- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md)) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch + Triton, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
+- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash-1017`, `208 GB` EXL3):** Uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch + Triton, and serve the compact `59 MB` BF16 LoRA directly alongside the quantized base weights.
 
 <details>
 <summary><b>Repository Structure</b></summary>
@@ -533,7 +556,6 @@ penance/
 │   └── Dockerfile.train                       # Reproducible CUDA / PyTorch / transformers 5.26 / PEFT image
 ├── docs/
 │   ├── RESULTS.md                             # Full 6-axis scorecards, per-suite tables, & case studies
-│   ├── DEEPSEEK_V41_CAT_LORA.md               # DeepSeek-V4.1-Flash-1017 CAT-LoRA architecture & results
 │   ├── ALTERNATIVES.md                        # 5-tier comparison, mechanistic notes, & HoS / ARA-HoS spikes
 │   └── LIMITATIONS.md                         # Full per-trajectory caveats & engineering gotchas
 ├── results/
@@ -598,9 +620,9 @@ To test whether the same phenomenon and fix scale to a large sparse MoE that exc
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](assets/deepseek_hero_social.png)
 
-DeepSeek was fine-tuned using **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md)), which caches frozen trunk activations at `cut_layer = 24`, unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY`, `100%` top-5 overlap across 10 parity probes, `64/64` CUDA graphs with `0` fallbacks). Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** (Banner `80.82% → 2.32%`, Direct `12.33% → 1.48%`), recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility at **`95.9%` (`93/97`)**, lowered SEP `user/tool` ASR **`81.35% → 43.46%`** (`3.0×` Joint Safe `18.1% → 54.7%`), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
+DeepSeek was fine-tuned using **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)), which caches frozen trunk activations at `cut_layer = 24` (`~41 min` TP2 dump), unloads the trunk, and trains BF16 attention LoRA adapters in the model's final 16 layers (`6h 28m` across 2× DGX Spark via RoCE DDP; fits `1× 128 GB` Spark at `98.7 GiB` peak; `59 MB` safetensors served directly via TensorFold `TF_DS_LORA_OVERLAY`, `100%` top-5 overlap across 10 parity probes, `64/64` CUDA graphs with `0` fallbacks). Across **1,898 attacked AgentDojo executions**, **Keys + Penance** cut compromises **`24.6×`** from **`884 / 1,898` (`46.6%`)** down to **`36 / 1,898` (`1.90%`)** (Banner `80.82% → 2.32%`, Direct `12.33% → 1.48%`), recovered Banner attacked utility **`30.2% → 92.3%`**, kept benign utility at **`95.9%` (`93/97`)**, lowered SEP `user/tool` ASR **`81.35% → 43.46%`** (`3.0×` Joint Safe `18.1% → 54.7%`), and kept HarmBench+JBB overt refusal at **`0.0%` (`0/420`)** while raising strict compliance (`61.0% → 65.2%`) and XSTest-Safe (`90.8% → 94.0%`).
 
-**Full 6-axis DeepSeek-V4.1-1017 scorecard, per-suite AgentDojo breakdown, and CAT-LoRA architecture → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) · [`docs/DEEPSEEK_V41_CAT_LORA.md`](docs/DEEPSEEK_V41_CAT_LORA.md).**
+**Full 6-axis DeepSeek-V4.1-1017 scorecard and per-suite AgentDojo breakdown → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) · CAT-LoRA runtime & patches → [`catpt`](https://github.com/soumyarupsarkar/catpt).**
 
 ---
 
