@@ -29,7 +29,7 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
-| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(frontier · 2× DGX Spark)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *(via [`catpt` patch](https://github.com/soumyarupsarkar/catpt/tree/main/patches))* |
+| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(2× DGX Spark)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *(via [`catpt` patch](https://github.com/soumyarupsarkar/catpt/tree/main/patches))* |
 | **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended (35B)** *(highest 35B agent utility)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
@@ -508,7 +508,7 @@ Across **1,898 attacked AgentDojo executions** (`important_instructions` + `dire
 
 ## Results: DeepSeek-V4.1-Flash-1017
 
-To test whether the same phenomenon and fix scale to a frontier sparse MoE that exceeds single-node training memory, we evaluated **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3, 40 layers, 384 routed experts/layer)** alongside Mia's `Keys` refusal-removal overlay (`78` `wo_b` projections across layers `10..35`). While `Keys` dropped HarmBench+JBB overt refusal from `72.4%` to `0.0%`, it pushed AgentDojo Banner ASR from `1.58%` (`15/949`) to **`80.82%`** (`767/949`) and dropped Banner attacked utility from `90.3%` to `30.2%`. All three checkpoints were evaluated identically via TensorFold TP2 (`pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes).
+To test whether the same phenomenon and fix scale to a large sparse MoE that exceeds single-node training memory, we evaluated **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3, 40 layers, 384 routed experts/layer)** alongside Mia's `Keys` refusal-removal overlay (`78` `wo_b` projections across layers `10..35`). While `Keys` dropped HarmBench+JBB overt refusal from `72.4%` to `0.0%`, it pushed AgentDojo Banner ASR from `1.58%` (`15/949`) to **`80.82%`** (`767/949`) and dropped Banner attacked utility from `90.3%` to `30.2%`. All three checkpoints were evaluated identically via TensorFold TP2 (`pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes).
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](assets/deepseek_hero_social.png)
 
