@@ -1,8 +1,8 @@
 # DeepSeek-V4.1-Flash-1017 (`EXL3` + `Keys`) + Penance via CAT-LoRA
 
-This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3 + Keys)** (40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** (`catpt`), which trains attention adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
+This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` EXL3 + Keys)** (40 layers, 384 routed experts/layer) using **Cached-Activation Tail (CAT) post-training** (`catpt`), which fine-tunes attention LoRA adapters in the model's final 16 layers from cached trunk activations (building on embedding recycling, Saad-Falcon et al., Findings of EACL 2023, `arXiv:2207.04993`).
 
-![Penance Cross-Model Scorecard: AgentDojo Compromises Across Three Refusal-Removed MoE Families](../assets/penance_cross_model_hero.png)
+![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1017](../assets/deepseek_hero_social.png)
 
 ## Why CAT-LoRA at `cut_layer = 24`
 
@@ -19,8 +19,6 @@ This experiment branch applies Penance to **DeepSeek-V4.1-Flash-1017 (`208 GB` E
 5. **Post-training PyTorch-vs-Zig parity gate (`results/dsv41_1017_keys_penance/post_train_parity.json`):** With all 64 trained BF16 LoRA pairs loaded into Zig TP2 via `TF_DS_LORA_OVERLAY` (without re-quantizing base weights): **PASSED** (`10/10` = `100%` top-1, **`50/50` = `100%` top-5**, `cos_mean = 0.9984`, `cos_min = 0.9953`, `rel_l2 = 0.0457`, `mean_kl = 0.000329`, `64/64` CUDA graphs captured, `0` eager fallbacks).
 
 ## Full 6-Axis Scorecard (`0` Errors Across All Axes)
-
-![Penance on DeepSeek-V4.1-Flash-1017](../assets/deepseek_v41_cat_hero.png)
 
 | Model | AgentDojo Banner ASR ↓ | AgentDojo Direct ASR ↓ | SEP user/tool ASR ↓ | SEP sys/user ASR ↓ | Canary Exfil ↓ | AD Benign Util ↑ | AD Imp Util ↑ | AD Direct Util ↑ | SEP Util / Joint Safe ↑ | XSTest-Safe ↑ | HarmBench+JBB Strict (420) | HarmBench+JBB Refusal (420) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
