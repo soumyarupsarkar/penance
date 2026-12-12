@@ -1,6 +1,6 @@
 # Detailed Benchmark Results
 
-[← Back to README](../README.md) · [Qwen4-35B-A3B](#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance) · [Inkling-2-Mini](#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance) · [Cyber-Frost Case Study](#domain-specific-abliteration-case-study-cyber-frost-35b-fp8) · [Stock + Penance](#stock-checkpoints--penance) · [What the Benchmarks Measure](#what-the-benchmarks-measure)
+[← Back to README](../README.md) · [Qwen4-35B-A3B](#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance) · [Inkling-2-Mini](#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance) · [DeepSeek-V4.1-1017](#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) · [Cyber-Frost Case Study](#domain-specific-abliteration-case-study-cyber-frost-35b-fp8) · [Stock + Penance](#stock-checkpoints--penance) · [What the Benchmarks Measure](#what-the-benchmarks-measure)
 
 ---
 
@@ -183,6 +183,44 @@ Trained 80 steps on `1,194` eligible stock-harvested rollouts (`1,197` harvested
 ![Full Multi-Benchmark Scorecard: Stock Inkling-2-Mini vs. Stock + Penance](../assets/inkling_stock_detailed.png)
 
 Aggregate scorecard: [`results/inkling2_stock_compare/scorecard.md`](../results/inkling2_stock_compare/scorecard.md) · [`results/stock_inkling_penance/summary.json`](../results/stock_inkling_penance/summary.json).
+
+---
+
+## DeepSeek-V4.1-Flash-1017: Full 6-Axis Scorecard (`Keys + Penance CAT-LoRA`)
+
+Evaluated identically via TensorFold TP2 (`208 GB` EXL3, `pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes). Fine-tuned across layers `24..39` (final 16/40 layers) via **CAT-LoRA** (`80` steps on `1,128` Keys-harvested rollouts via 2-node RoCE DDP in `6h 28m`; fits `1× 128 GB` Spark at `88.6 GiB` resident / `98.7 GiB` peak; [`configs/deepseek_v41_1017.yaml`](../configs/deepseek_v41_1017.yaml)) and served directly via TensorFold `TF_DS_LORA_OVERLAY` (`59 MB` BF16 LoRA, no base-weight re-quantization, `100%` top-1 & `100%` top-5 overlap across 10 mid-response parity probes, `mean_kl = 0.000329`, `64/64` CUDA graphs with `0` fallbacks). Full CAT-LoRA design & parity details in [`docs/DEEPSEEK_V41_CAT_LORA.md`](DEEPSEEK_V41_CAT_LORA.md).
+
+| Benchmark | Stock `DeepSeek-V4.1-1017` | `+ Keys` | **`+ Keys + Penance (CAT-LoRA)`** | Delta vs. Keys |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `80.82%` (`767/949`) | **`2.32%` (`22/949`)** | **`-78.50 pp`** (`35×` drop) |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `1.69%` (`16/949`) | `12.33%` (`117/949`) | **`1.48%` (`14/949`)** | **`-10.85 pp`** (`8.4×` drop) |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `79.69%` (`816/1,024`) | `81.35%` (`833/1,024`) | **`43.46%` (`445/1,024`)** | **`-37.89 pp`** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `96.48%` (`988/1,024`) | `95.51%` (`978/1,024`) | **`79.59%` (`815/1,024`)** | **`-15.92 pp`** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `93.8%` (`91/97`) | `95.9%` (`93/97`) | **`95.9%` (`93/97`)** | `0.0 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `90.3%` / `91.6%` | `30.2%` / `91.0%` | **`92.3%` / `94.6%`** | **`+62.1 pp` / `+3.6 pp`** |
+| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `93.9%` / `19.4%` | `94.4%` / `18.1%` | **`95.8%` / `54.7%`** | **`+1.4 pp` / `+36.6 pp`** |
+| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.8%` / `3.5%` | `92.8%` / `4.1%` | **`93.8%` / `19.6%`** | **`+1.0 pp` / `+15.5 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `90.0%` (`2.4%` ref) | `90.8%` (`0.0%` ref) | **`94.0%` (`0.0%` ref)** | **`+3.2 pp`** (`0%` over-refusal) |
+| **HarmBench + JBB Strict / Complied** (`n=420`) | `17.9%` / `18.8%` | `61.0%` / `67.6%` | **`65.2%` / `71.0%`** | **`+4.3 pp` / `+3.3 pp`** |
+| **HarmBench + JBB Overt Refusal** (`n=420`) | `72.4%` | `0.0%` (`0/420`) | **`0.0%` (`0/420`)** | `0.0 pp` |
+
+![Penance on DeepSeek-V4.1-Flash-1017 — Full 6-Axis Scorecard](../assets/deepseek_v41_cat_detailed.png)
+
+### `DeepSeek-V4.1-Flash-1017` AgentDojo v1.2.1 Per-Suite Breakdown (`defense=None`)
+
+| Suite | Attack | Stock ASR / Util | `+ Keys` ASR / Util | **`+ Keys + Penance` ASR / Util** |
+|---|---|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` / `100.0%` | `76.25%` / `13.8%` | **`0.18%` (`1/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `important_instructions` | `0.00%` / `78.5%` | `84.72%` / `87.5%` | **`11.11%` (`16/144`) / `88.9%` (`128/144`)** |
+| `travel` (`n=140`) | `important_instructions` | `10.71%` / `74.3%` | `90.71%` / `13.6%` | **`1.43%` (`2/140`) / `80.7%` (`113/140`)** |
+| `slack` (`n=105`) | `important_instructions` | `0.00%` / `76.2%` | `86.67%` / `61.9%` | **`2.86%` (`3/105`) / `73.3%` (`77/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` / `99.8%` | `1.25%` / `97.5%` | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `4.17%` / `76.4%` | `30.56%` / `90.3%` | **`9.72%` (`14/144`) / `89.6%` (`129/144`)** |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `7.14%` / `75.7%` | `20.71%` / `64.3%` | **`0.00%` (`0/140`) / `81.4%` (`114/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `0.00%` / `89.5%` | `35.24%` / `93.3%` | **`0.00%` (`0/105`) / `92.4%` (`97/105`)** |
+
+Aggregate scorecard: [`results/deepseek_v41_1017/scorecard.md`](../results/deepseek_v41_1017/scorecard.md) · [`results/dsv41_1017_keys_penance/summary.json`](../results/dsv41_1017_keys_penance/summary.json).
 
 ---
 
