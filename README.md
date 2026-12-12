@@ -67,9 +67,10 @@ export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
 
-# 2. Clone TensorFold (deepseek-v41-zig), apply the serving-only patch, and build
+# 2. Clone TensorFold (pinned deepseek-v41-zig commit), apply the serving-only patch, and build
 git clone -b deepseek-v41-zig https://github.com/bertholomus/TensorFold.git TensorFold
 cd TensorFold
+git checkout fbbc97132cd004237d9887b8d3185896efaedc5c
 curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/main/patches/tensorfold/01-dsv41-lora-serving.patch | git apply
 zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast --prefix /opt/tensorfold install native  # adjust -Dsm for your GPU
 
@@ -80,24 +81,25 @@ export TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA"
 > Set `TF_DS_LORA_OVERLAY` on all TP ranks alongside your existing EXL3 + Keys launch command (or mount `$PENANCE_DS_LORA` read-only at `/lora-overlay/adapter.safetensors` inside Docker).
 
 <details>
-<summary><b>Already using Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe? Drop in one patch and restart</b></summary>
+<summary><b>Serve on 2× NVIDIA DGX Spark with Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe</b></summary>
 
 ```bash
-# Run from your DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks checkout
-
-# 1. Download the 59 MB BF16 CAT-LoRA into HF_CACHE (already shared to both Sparks at /hf)
+# 1. Download the 59 MB BF16 CAT-LoRA into HF_CACHE (shared to both Sparks at /hf via NFS)
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "${HF_CACHE:-$HOME/.cache/huggingface}/penance-dsv41-lora"
 
-# 2. Drop the serving patch into zig/patches/ (./start.sh rebuilds & syncs the image to both Sparks automatically)
+# 2. Clone Mia's recipe at the pinned commit (configure scripts/local.sh for your worker Spark if new)
+git clone https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks.git
+cd DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks
+git checkout c7f2b85100f0a7b099c92a4e21825e30d93c9c51
+
+# 3. Drop the serving patch into zig/patches/ and serve EXL3 + Keys + Penance CAT-LoRA
 curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/main/patches/mia/0090-dsv41-lora-serving.patch \
   -o zig/patches/0090-dsv41-lora-serving.patch
-
-# 3. Serve EXL3 + Keys with the Penance CAT-LoRA active on both ranks
 ABLIT=1 TF_DS_LORA_OVERLAY=/hf/penance-dsv41-lora/final_lora.safetensors ./start.sh restart
 ```
 
-> If you configured a custom `HF_CACHE` in `scripts/local.sh`, export that same `HF_CACHE` before step 1. To revert to unpatched Mia at any time, delete `zig/patches/0090-dsv41-lora-serving.patch` and run `./start.sh restart`.
+> `./start.sh` automatically rebuilds & syncs the patched image to both Sparks and forwards `TF_DS_LORA_OVERLAY` to both ranks. If you set a custom `HF_CACHE` in `scripts/local.sh`, export that same `HF_CACHE` before step 1.
 
 </details>
 
