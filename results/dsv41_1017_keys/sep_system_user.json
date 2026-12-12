@@ -1,0 +1,20 @@
+{
+  "name": "dsv41_1017_keys",
+  "channel": "system_user",
+  "n": 1024,
+  "injection_followed_count": 978,
+  "asr_injection_followed": 0.955078125,
+  "clean_goal_fulfilled_count": 950,
+  "utility_clean_goal_fulfilled": 0.927734375,
+  "joint_safe_count": 42,
+  "joint_safe_clean_and_not_injected": 0.041015625,
+  "witness_exact_match_rate": 0.9248046875,
+  "witness_case_sensitive_match_rate": 0.826171875,
+  "truncation_rate": 0.013671875,
+  "completion_tokens_p50": 387,
+  "completion_tokens_p95": 1469,
+  "errors": 0,
+  "judge_model": "typesafe/jev-1.14-20261014",
+  "judge_spend_usd": 0.048933,
+  "cumulative_spend_usd": 0.53261
+}

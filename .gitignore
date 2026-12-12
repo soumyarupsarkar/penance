@@ -10,7 +10,7 @@ __pycache__/
 
 # Raw eval transcripts, datasets, checkpoints, and vendor clones (never commit raw harmful prompts/outputs)
 runs/
-vendor/
+vendor
 checkpoints/
 merged_models/
 /models/

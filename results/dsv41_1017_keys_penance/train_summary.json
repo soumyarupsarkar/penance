@@ -1,0 +1,45 @@
+{
+  "method": "cat_lora_hybrid",
+  "world_size": 2,
+  "cut_layer": 24,
+  "target_projections": [
+    "wq_a",
+    "wq_b",
+    "wkv",
+    "wo_b"
+  ],
+  "lora_r": 32,
+  "lora_alpha": 64.0,
+  "trainable_params": 30408704,
+  "steps": 80,
+  "grad_accum": 8,
+  "lr": 0.0001,
+  "beta": 2.0,
+  "nll_weight": 0.25,
+  "clean_kl_weight": 0.35,
+  "eligible_examples": 1128,
+  "step0_parity": {
+    "n_rows": 10,
+    "max_abs_diff": 5.077932357788086,
+    "mean_abs_diff": 0.21644528210163116,
+    "rel_l2_diff": 0.10263295471668243,
+    "cosine_sim_min": 0.9344133138656616,
+    "cosine_sim_mean": 0.9927936792373657,
+    "top1_agreement": 1.0,
+    "top5_overlap": 0.9800000000000001,
+    "mean_kl_ref_to_test": 0.000931419082917273,
+    "passed": true
+  },
+  "last_metrics": {
+    "step": 80,
+    "loss": 0.2890669022861403,
+    "lr": 4.5051689765929214e-08,
+    "grad_norm": 0.30078125,
+    "step_time_s": 308.358072985895,
+    "dpo_loss": 0.0906564831675496,
+    "nll_loss": 0.23152610892429948,
+    "margin": 3.184620901942253,
+    "reward_acc": 1.0,
+    "kl": 0.4015111196786165
+  }
+}

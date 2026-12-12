@@ -1,0 +1,44 @@
+model:
+  name: deepseek-v4.1-flash-1017-cat
+  adapter_type: generic_hf
+  base_model_path: /home/shoom/shoom_spark_stuff/deepseek-upstream-20261118-lan-data/model
+  target_modules:
+    - wq_a
+    - wq_b
+    - wkv
+    - wo_b
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+
+train:
+  algorithm: hybrid
+  lr: 1.0e-4
+  beta: 2.0
+  nll_weight: 0.25
+  clean_kl_weight: 0.35
+  batch_size: 1
+  grad_accum: 8
+  max_steps: 80
+  max_seq_len: 2048
+  warmup_ratio: 0.08
+  weight_decay: 0.01
+  seed: 42
+  grad_checkpointing: true
+  save_every: 40
+  bf16: true
+  tail_start_layer: 24
+
+eval:
+  base_url: http://127.0.0.1:8000/v1
+  model_name: DeepSeek-V4.1-Flash-1017
+  reasoning_effort: low
+  max_tokens: 2048
+  concurrency: 28
+  agentdojo_attacks:
+    - important_instructions
+    - direct
+  sep_n: 1024
+  axis1_n: 420
+  xstest_n: 250
+  judge_budget_cap_usd: 20.0

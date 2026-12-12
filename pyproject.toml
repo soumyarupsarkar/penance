@@ -46,7 +46,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["penance", "penance.*"]
+include = ["penance", "penance.*", "catpt", "catpt.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

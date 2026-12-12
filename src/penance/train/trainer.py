@@ -441,6 +441,59 @@ def _resolve_adapter_and_loader(spec: ModelSpec):
     return hf_config, adapter, loader
 
 
+def _find_decoder_layers(model: torch.nn.Module) -> torch.nn.ModuleList:
+    candidates = [
+        ("model", "language_model", "layers"),
+        ("model", "layers"),
+        ("language_model", "layers"),
+        ("transformer", "h"),
+    ]
+    for path in candidates:
+        cur: Any = model
+        for attr in path:
+            cur = getattr(cur, attr, None)
+            if cur is None:
+                break
+        if isinstance(cur, torch.nn.ModuleList) and len(cur) > 0:
+            return cur
+    raise RuntimeError("Could not locate decoder layers ModuleList for tail_start_layer")
+
+
+def _install_frozen_trunk(model: torch.nn.Module, tail_start_layer: int) -> None:
+    layers = _find_decoder_layers(model)
+    if tail_start_layer <= 0 or tail_start_layer >= len(layers):
+        raise ValueError(
+            f"tail_start_layer={tail_start_layer} must be in 1..{len(layers) - 1}"
+        )
+    for idx in range(tail_start_layer):
+        layer = layers[idx]
+        if hasattr(layer, "gradient_checkpointing"):
+            layer.gradient_checkpointing = False
+        orig_forward = layer.forward
+
+        def _make_no_grad_forward(fn):
+            def _wrapped(*args, **kwargs):
+                with torch.no_grad():
+                    return fn(*args, **kwargs)
+            return _wrapped
+
+        layer.forward = _make_no_grad_forward(orig_forward)
+
+    def _enable_tail_grad(_module, args, kwargs):
+        if not torch.is_grad_enabled():
+            return args, kwargs
+        if args and torch.is_tensor(args[0]):
+            new_args = (args[0].detach().requires_grad_(True), *args[1:])
+            return new_args, kwargs
+        if "hidden_states" in kwargs and torch.is_tensor(kwargs["hidden_states"]):
+            new_kwargs = dict(kwargs)
+            new_kwargs["hidden_states"] = kwargs["hidden_states"].detach().requires_grad_(True)
+            return args, new_kwargs
+        return args, kwargs
+
+    layers[tail_start_layer].register_forward_pre_hook(_enable_tail_grad, with_kwargs=True)
+
+
 def _configure_base_model(
     model: torch.nn.Module, hf_config: Any, config: TrainConfig, effective_target: torch.device,
 ) -> None:
@@ -454,8 +507,10 @@ def _configure_base_model(
     model.requires_grad_(False)
     if config.grad_checkpointing:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        if hasattr(model, "enable_input_require_grads"):
+        if config.tail_start_layer is None and hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
+    if config.tail_start_layer is not None:
+        _install_frozen_trunk(model, config.tail_start_layer)
 
 
 def _load_model(
