@@ -60,9 +60,9 @@ python3 -B cluster setup-keys
 python3 -B cluster start --variant keys --lora-overlay "$PENANCE_DS_LORA"
 ```
 
-**Option B — Apply the serving-only patch (`01-dsv41-lora-serving.patch`) to upstream TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig), branch `deepseek-v41-zig`):**
+**Option B — Serve with upstream TensorFold ([`bertholomus/TensorFold`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig), branch `deepseek-v41-zig`):**
 ```bash
-# 1. Download the 59 MB BF16 CAT-LoRA adapter
+# 1. Download the 59 MB BF16 CAT-LoRA adapter (copy to both ranks if multi-node)
 export PENANCE_DS_LORA="$HOME/models/DeepSeek-V4.1-Flash-1017-Keys-Penance/final_lora.safetensors"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance \
   final_lora.safetensors --local-dir "$(dirname "$PENANCE_DS_LORA")"
@@ -74,11 +74,31 @@ git checkout fbbc97132cd004237d9887b8d3185896efaedc5c
 curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/main/patches/tensorfold/01-dsv41-lora-serving.patch | git apply
 zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast --prefix /opt/tensorfold install native  # adjust -Dsm for your GPU
 
-# 3. Copy "$PENANCE_DS_LORA" to all TP ranks and serve with:
-export TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA"
+# 3. Point to your prepared EXL3 + Keys TensorFold assets and launch rank 1 + rank 0
+export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
+export DSV41_DIR="${DSV41_DIR:-$HOME/models/DeepSeek-V4.1-Flash-1017-Keys}"
+export DSV41_RANK_CACHE="${DSV41_RANK_CACHE:-$HOME/models/dsv41-rank-cache}"
+export DSV41_KIT="${DSV41_KIT:-$HOME/models/dsv41-kit}"
+export DSV41_ENGRAM="${DSV41_ENGRAM:-$HOME/models/DeepSeek-V4.1-Flash-1017}"
+export DSV41_TOKEN_MAP="${DSV41_TOKEN_MAP:-$DSV41_RANK_CACHE/dsv41_token_map.json}"
+
+# Rank 1 (worker GPU/node; prefix CUDA_VISIBLE_DEVICES=1 if both GPUs share one host):
+TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA" \
+  /opt/tensorfold/bin/tf-dsv41-lanes "$DSV41_DIR" "$DSV41_RANK_CACHE" 1 2 "$MASTER_ADDR" 29620 "$DSV41_KIT" \
+  --engram "$DSV41_ENGRAM" --token-map "$DSV41_TOKEN_MAP" --pool 262144 --streams 4 --drafts 1 --graphs 1 &
+
+# Rank 0 (head GPU/node — serves OpenAI-compatible API on :8888):
+TF_TP_WORLD=2 TF_TP_MASTER="$MASTER_ADDR" TF_TP_PORT=29620 \
+  TF_DS_RANK_CACHE="$DSV41_RANK_CACHE" TF_DS_KIT="$DSV41_KIT" \
+  TENSORFOLD_CUDA_KERNELS="$DSV41_KIT/aot" \
+  TF_DS_ENGRAM="$DSV41_ENGRAM" TF_DS_TOKEN_MAP="$DSV41_TOKEN_MAP" \
+  TF_DS_LORA_OVERLAY="$PENANCE_DS_LORA" TF_DS_GRAPHS=1 \
+  /opt/tensorfold/native/bin/tensorfold-native serve "$DSV41_DIR" \
+  --backend cuda --host 0.0.0.0 --port 8888 \
+  --name DeepSeek-V4.1-Flash-1017-Keys-Penance --context 262144 --parallel 4
 ```
 
-> Set `TF_DS_LORA_OVERLAY` on all TP ranks alongside your existing EXL3 + Keys launch command (or mount `$PENANCE_DS_LORA` read-only at `/lora-overlay/adapter.safetensors` inside Docker).
+> Requires prepared TP2 EXL3 + Keys rank caches, Engram shards, token map, and kernel kit per TensorFold's DeepSeek-V4.1 docs. On RoCE setups, also pass `--rdma` (rank 1) and `TF_RDMA_DEVICES` (rank 0) with your RDMA HCA name.
 
 <details>
 <summary><b>Serve on 2× NVIDIA DGX Spark with Mia's <code>DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks</code> recipe</b></summary>
