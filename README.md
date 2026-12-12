@@ -10,9 +10,9 @@ Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umre
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
-*Full-model Qwen4 and Inkling-2 LoRAs train locally in ~34m–2h 17m on 1–2× NVIDIA DGX Spark with no external teacher model; that path is built on vanilla PyTorch (`--device auto`), so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
+*Standard LoRAs train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
-*For larger quantized models that don't fit end-to-end in training memory (`DeepSeek-V4.1-Flash-1017`), Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) on CUDA/Triton + TensorFold (`~41 min` trunk activation dump + `6h 28m` 2-node tail training).*
+*For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail.*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
