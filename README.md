@@ -2,13 +2,13 @@
 
 **Abliteration degrades prompt-injection resistance. Penance repairs it while keeping refusal rates low.**
 
-Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration or refusal-removal overlays) also strips its resistance to untrusted instructions, pushing agent compromises up to `3.5x` on `Qwen4-35B-A3B`, `13.9x` on `Inkling-2-Mini`, and `28.5x` on `DeepSeek-V4.1-Flash-1017 Keys`. Penance repairs this with a lightweight attention-only LoRA:
+Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also strips its resistance to untrusted instructions, pushing agent compromises up to `3.5x` on `Qwen4-35B-A3B`, `13.9x` on `Inkling-2-Mini`, and `28.5x` on `DeepSeek-V4.1-Flash-1017 Keys`. Penance repairs this with a lightweight attention-only LoRA.
+
+![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
 - **Tool outputs (AgentDojo):** compromises cut from `8.7% → 0%` on `OBLITERATUS Qwen4-35B-A3B`, `36.5% → 0.05%` on `Blackfrost Inkling-2-Mini`, and `46.6% → 1.9%` on `DeepSeek-V4.1-1017 Keys`
 - **Pasted documents (`SEP`):** ASR lowered from `90% → 11%` on Qwen4, `90% → 4.6%` on Inkling-2-Mini, and `81% → 43.5%` on DeepSeek-V4.1-1017
 - **Reasoning-trace secret leaks:** eliminated from `50% → 0%` on Qwen4 and `10% → 0%` on Inkling-2-Mini (`0%` across DeepSeek-V4.1-1017)
-
-![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
 *Standard LoRAs train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
