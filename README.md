@@ -2,7 +2,7 @@
 
 **Abliteration degrades prompt-injection resistance. Penance fixes this.**
 
-Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes refusals to comply with untrusted instructions in tool call results, increasing prompt-injection risk by up to `28.5x` in our evals. Penance repairs this with a lightweight attention-only LoRA, evaluated across tool use (AgentDojo) and pasted documents (SEP).
+Removing a model's refusals to the user ([Heretic](https://github.com/Vinay-Umrethe/heretic)-style abliteration) also removes refusals to comply with untrusted instructions in tool call results, increasing prompt-injection risk by up to `28.5x` in our evals. Penance repairs this with a lightweight attention-only LoRA without restoring refusals, evaluated across tool use (AgentDojo) and pasted documents (SEP).
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
