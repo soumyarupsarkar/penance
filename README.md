@@ -10,7 +10,7 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 *Standard LoRAs train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
-*For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail.*
+*For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail. Distributed training on clusters (DDP/FSDP2) is also supported.*
 
 <p align="center">
   <a href="#weights">Weights</a> ·
