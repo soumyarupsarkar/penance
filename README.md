@@ -40,6 +40,8 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 ## Quickstart
 
+Jump to serving instructions for [**DeepSeek-V4.1-Flash-1017**](#quickstart-deepseek-v41-flash-1017), [**Qwen4-35B-A3B**](#quickstart-qwen4-35b-a3b), or [**Inkling-2-Mini**](#quickstart-inkling-2-mini), or [**train, evaluate, or extend to other models**](#train-evaluate-or-extend-to-other-models).
+
 ### Quickstart (DeepSeek-V4.1-Flash-1017)
 
 **Option A — Serve on 2× NVIDIA DGX Spark (our [`deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold) recipe):**
