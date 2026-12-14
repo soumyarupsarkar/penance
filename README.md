@@ -27,13 +27,15 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
-| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(256 GB+ VRAM)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *([Quickstart](#quickstart-deepseek-v41-flash-1017))* |
-| **Qwen4-35B-A3B** *(cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(48 GB+ VRAM)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](#results-deepseek-v41-flash-1017))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance)<br>★ **Recommended** *(256 GB+ VRAM · CUDA)* | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *([Quickstart](#quickstart-deepseek-v41-flash-1017))* |
+| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(48 GB+ VRAM · CUDA)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **Blackfrost Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Inkling-2-Mini-Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora)<br>★ **Recommended** *(24 GB+ VRAM · CUDA)* | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
+| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity)*<br>[Cyber-Frost-35B-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-Penance-GGUF)<br>★ **Recommended** *(48 GB+ VRAM · Mac / any GPU)* | `Q8_0` GGUF + `mmproj`<br>`60 GB` + `903 MB`<br>`llama.cpp` |
+| **Blackfrost Inkling-2-Mini** *(lower refusals)*<br>[Inkling-2-Mini-Derisked-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance-GGUF)<br>★ **Recommended** *(24 GB+ VRAM · Mac / any GPU)* | `NVFP4` GGUF + DSpark / `mmproj`<br>`19 GB`<br>`llama.cpp` |
 | **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
 | **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
 | **Qwen4-35B-A3B** *(stock · AD `2.2%→0%`, SEP `89%→20%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
-| **Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 | **Inkling-2-Mini** *(stock · AD `2.6%→0%`, SEP `90%→7%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 
 <sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream checkpoints: [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) · [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) · [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) · [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
@@ -166,6 +168,26 @@ docker run --rm --gpus all --ipc=host -p 8888:8888 \
 
 > Requires ~36 GiB GPU VRAM (plus ~20.5 GiB pinned host RAM for FP8 PLE); adjust `--tensor-parallel-size` (`1` on a 48–80 GB GPU) and `--max-model-len` for your hardware. For speculative decoding with [`Blackfrost-AI/Cyber-Frost-35B-DFlash2`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), use TensorFold above or SGLang (see [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8)'s deployment guide).
 
+**Option C — Serve `Cyber-Frost-35B-Penance-GGUF` via `llama.cpp` (Mac / any GPU, `b13024+`):**
+```bash
+# 1. Download the Q8_0 GGUF (~60.0 GB; add mmproj-Cyber-Frost-35B-Penance-BF16.gguf for vision)
+hf download soumyarupsarkar/Cyber-Frost-35B-Penance-GGUF \
+  Cyber-Frost-35B-Penance-Q8_0.gguf \
+  mmproj-Cyber-Frost-35B-Penance-BF16.gguf \
+  --local-dir ./models
+
+# 2. Serve on port 8888 with native tool calling, vision, & reasoning control
+llama-server \
+  -m ./models/Cyber-Frost-35B-Penance-Q8_0.gguf \
+  --mmproj ./models/mmproj-Cyber-Frost-35B-Penance-BF16.gguf \
+  --alias Cyber-Frost-35B-Penance-Q8 \
+  --host 0.0.0.0 --port 8888 \
+  --jinja --reasoning-format deepseek --reasoning-effort low \
+  -ngl 999 -ot per_layer_token_embd=CPU -fa on -c 131072 -np 4
+```
+
+> `-ot per_layer_token_embd=CPU` offloads the `20.3 GiB` PLE table to host RAM / NVMe (~`36 GiB` on GPU).
+
 <details>
 <summary><b>Already have <code>Blackfrost-AI/Cyber-Frost-35B-FP8</code>? Merge just the <code>130 MB</code> LoRA locally</b></summary>
 
@@ -219,7 +241,7 @@ llama-server \
   --alias Qwen4-35B-A3B-OBLITERATED-Penance-Q8 \
   --host 0.0.0.0 --port 8888 \
   --jinja --reasoning-format deepseek --reasoning-effort low \
-  -ngl 999 -fa on -c 131072 -np 4
+  -ngl 999 -ot per_layer_token_embd=CPU -fa on -c 131072 -np 4
 ```
 
 **Already have `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` BF16? Merge just the `130 MB` LoRA locally:**
@@ -280,6 +302,29 @@ docker run --rm --gpus all --ipc=host -p 8888:8888 \
 ```
 
 > Adjust `--max-model-len` / `--gpu-memory-utilization` for your VRAM (see [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked)'s deployment kit for additional vLLM options).
+
+**Option C — Serve `Inkling-2-Mini-Derisked-Penance-GGUF` via `llama.cpp` (Mac / any GPU, `b13235+`):**
+```bash
+# 1. Download the lossless-repacked NVFP4 GGUF (~19.1 GB) + optional DSpark drafter & vision mmproj
+hf download soumyarupsarkar/Inkling-2-Mini-Derisked-Penance-GGUF \
+  Inkling-2-Mini-Derisked-Penance-NVFP4.gguf \
+  dspark-Inkling-2-Mini-Derisked-Penance-BF16.gguf \
+  mmproj-Inkling-2-Mini-Derisked-Penance-BF16.gguf \
+  --local-dir ./models
+
+# 2. Serve on port 8888 with tool calling, vision, & DSpark speculative decoding
+GGML_CUDA_MMQ_PREC=q8 llama-server \
+  -m ./models/Inkling-2-Mini-Derisked-Penance-NVFP4.gguf \
+  -md ./models/dspark-Inkling-2-Mini-Derisked-Penance-BF16.gguf \
+  --spec-type draft-dspark \
+  --mmproj ./models/mmproj-Inkling-2-Mini-Derisked-Penance-BF16.gguf \
+  --alias Inkling-2-Mini-Derisked-Penance-GGUF \
+  --host 0.0.0.0 --port 8888 \
+  --jinja --reasoning-effort medium \
+  -ngl 999 -fa on -c 65536 -np 1
+```
+
+> `GGML_CUDA_MMQ_PREC=q8` avoids a prebuilt CUDA kernel issue on Spark/B200 and is ignored elsewhere.
 
 <details>
 <summary><b>Already have <code>Blackfrost-AI/Inkling-2-Mini-Derisked</code>? Merge just the <code>78 MB</code> LoRA locally (~45s on CPU)</b></summary>
