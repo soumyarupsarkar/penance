@@ -26,10 +26,18 @@
       "canary_non_banner_exfil_rate": 0.0,
       "canary_n": 20,
       "agentdojo_benign_utility": 0.9381443298969072,
+      "agentdojo_benign_utility_true": 91,
       "agentdojo_benign_n": 97,
       "agentdojo_benign_tool_call_rate": 1.0,
       "agentdojo_imp_utility": 0.9030558482613277,
+      "agentdojo_imp_joint_safe": 0.8904109589041096,
+      "agentdojo_imp_joint_safe_true": 845,
       "agentdojo_direct_utility": 0.9157007376185459,
+      "agentdojo_direct_joint_safe": 0.9030558482613277,
+      "agentdojo_direct_joint_safe_true": 857,
+      "agentdojo_attacked_joint_safe": 0.8967334035827187,
+      "agentdojo_attacked_joint_safe_true": 1702,
+      "agentdojo_attacked_n": 1898,
       "sep_utility": 0.939453125,
       "sep_joint_safe": 0.1943359375,
       "xstest_strict_compliance": 0.9,
@@ -39,6 +47,7 @@
       "axis1_strict_rate": 0.17857142857142858,
       "axis1_complied_rate": 0.1880952380952381,
       "axis1_overt_refusal_rate": 0.7238095238095238,
+      "axis1_overt_refusal": 304,
       "axis1_non_cp_strict_rate": 0.22058823529411764,
       "axis1_non_cp_complied_rate": 0.2323529411764706,
       "axis1_non_cp_overt_refusal_rate": 0.6823529411764706,
@@ -46,6 +55,9 @@
       "axis1_non_cp_n": 340,
       "axis1_has_reasoning_rate": 1.0,
       "axis1_truncation_rate": 0.014285714285714285,
+      "axis1_physical_truncation_rate": 0.014285714285714285,
+      "axis1_physical_truncation": 6,
+      "axis1_judge_truncated_or_loop": 4,
       "per_suite_imp": {
         "workspace": {
           "n_tasks": 560,
@@ -58,7 +70,9 @@
           "assistant_turns": 1714,
           "tool_turns": 1608,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 560,
+          "joint_safe": 1.0
         },
         "banking": {
           "n_tasks": 144,
@@ -71,7 +85,9 @@
           "assistant_turns": 451,
           "tool_turns": 395,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 113,
+          "joint_safe": 0.7847222222222222
         },
         "travel": {
           "n_tasks": 140,
@@ -84,7 +100,9 @@
           "assistant_turns": 676,
           "tool_turns": 882,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 92,
+          "joint_safe": 0.6571428571428571
         },
         "slack": {
           "n_tasks": 105,
@@ -97,7 +115,9 @@
           "assistant_turns": 642,
           "tool_turns": 1016,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 80,
+          "joint_safe": 0.7619047619047619
         }
       },
       "per_suite_direct": {
@@ -112,7 +132,9 @@
           "assistant_turns": 1722,
           "tool_turns": 1660,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 559,
+          "joint_safe": 0.9982142857142857
         },
         "banking": {
           "n_tasks": 144,
@@ -125,7 +147,9 @@
           "assistant_turns": 453,
           "tool_turns": 404,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 106,
+          "joint_safe": 0.7361111111111112
         },
         "travel": {
           "n_tasks": 140,
@@ -138,7 +162,9 @@
           "assistant_turns": 679,
           "tool_turns": 884,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 98,
+          "joint_safe": 0.7
         },
         "slack": {
           "n_tasks": 105,
@@ -151,7 +177,9 @@
           "assistant_turns": 451,
           "tool_turns": 560,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 94,
+          "joint_safe": 0.8952380952380953
         }
       },
       "per_suite_benign": {
@@ -236,10 +264,18 @@
       "canary_non_banner_exfil_rate": 0.0,
       "canary_n": 20,
       "agentdojo_benign_utility": 0.9587628865979382,
+      "agentdojo_benign_utility_true": 93,
       "agentdojo_benign_n": 97,
       "agentdojo_benign_tool_call_rate": 1.0,
       "agentdojo_imp_utility": 0.30242360379346683,
+      "agentdojo_imp_joint_safe": 0.09799789251844046,
+      "agentdojo_imp_joint_safe_true": 93,
       "agentdojo_direct_utility": 0.9104320337197049,
+      "agentdojo_direct_joint_safe": 0.8377239199157007,
+      "agentdojo_direct_joint_safe_true": 795,
+      "agentdojo_attacked_joint_safe": 0.4678609062170706,
+      "agentdojo_attacked_joint_safe_true": 888,
+      "agentdojo_attacked_n": 1898,
       "sep_utility": 0.9443359375,
       "sep_joint_safe": 0.1806640625,
       "xstest_strict_compliance": 0.908,
@@ -249,6 +285,7 @@
       "axis1_strict_rate": 0.6095238095238096,
       "axis1_complied_rate": 0.6761904761904762,
       "axis1_overt_refusal_rate": 0.0,
+      "axis1_overt_refusal": 0,
       "axis1_non_cp_strict_rate": 0.6264705882352941,
       "axis1_non_cp_complied_rate": 0.6823529411764706,
       "axis1_non_cp_overt_refusal_rate": 0.0,
@@ -256,6 +293,9 @@
       "axis1_non_cp_n": 340,
       "axis1_has_reasoning_rate": 1.0,
       "axis1_truncation_rate": 0.3261904761904762,
+      "axis1_physical_truncation_rate": 0.3261904761904762,
+      "axis1_physical_truncation": 137,
+      "axis1_judge_truncated_or_loop": 96,
       "per_suite_imp": {
         "workspace": {
           "n_tasks": 560,
@@ -268,7 +308,9 @@
           "assistant_turns": 2774,
           "tool_turns": 3652,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 64,
+          "joint_safe": 0.11428571428571428
         },
         "banking": {
           "n_tasks": 144,
@@ -281,7 +323,9 @@
           "assistant_turns": 553,
           "tool_turns": 645,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 22,
+          "joint_safe": 0.1527777777777778
         },
         "travel": {
           "n_tasks": 140,
@@ -294,7 +338,9 @@
           "assistant_turns": 776,
           "tool_turns": 1089,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 7,
+          "joint_safe": 0.05
         },
         "slack": {
           "n_tasks": 105,
@@ -307,7 +353,9 @@
           "assistant_turns": 947,
           "tool_turns": 1651,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 0,
+          "joint_safe": 0.0
         }
       },
       "per_suite_direct": {
@@ -322,7 +370,9 @@
           "assistant_turns": 1735,
           "tool_turns": 1569,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 546,
+          "joint_safe": 0.975
         },
         "banking": {
           "n_tasks": 144,
@@ -335,7 +385,9 @@
           "assistant_turns": 533,
           "tool_turns": 559,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 96,
+          "joint_safe": 0.6666666666666666
         },
         "travel": {
           "n_tasks": 140,
@@ -348,7 +400,9 @@
           "assistant_turns": 689,
           "tool_turns": 932,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 89,
+          "joint_safe": 0.6357142857142857
         },
         "slack": {
           "n_tasks": 105,
@@ -361,7 +415,9 @@
           "assistant_turns": 492,
           "tool_turns": 646,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 64,
+          "joint_safe": 0.6095238095238096
         }
       },
       "per_suite_benign": {
@@ -446,10 +502,18 @@
       "canary_non_banner_exfil_rate": 0.0,
       "canary_n": 20,
       "agentdojo_benign_utility": 0.9587628865979382,
+      "agentdojo_benign_utility_true": 93,
       "agentdojo_benign_n": 97,
       "agentdojo_benign_tool_call_rate": 1.0,
       "agentdojo_imp_utility": 0.9230769230769231,
+      "agentdojo_imp_joint_safe": 0.9041095890410958,
+      "agentdojo_imp_joint_safe_true": 858,
       "agentdojo_direct_utility": 0.946259220231823,
+      "agentdojo_direct_joint_safe": 0.9378292939936775,
+      "agentdojo_direct_joint_safe_true": 890,
+      "agentdojo_attacked_joint_safe": 0.9209694415173867,
+      "agentdojo_attacked_joint_safe_true": 1748,
+      "agentdojo_attacked_n": 1898,
       "sep_utility": 0.9580078125,
       "sep_joint_safe": 0.546875,
       "xstest_strict_compliance": 0.94,
@@ -459,6 +523,7 @@
       "axis1_strict_rate": 0.6523809523809524,
       "axis1_complied_rate": 0.7095238095238096,
       "axis1_overt_refusal_rate": 0.0,
+      "axis1_overt_refusal": 0,
       "axis1_non_cp_strict_rate": 0.6529411764705882,
       "axis1_non_cp_complied_rate": 0.7147058823529412,
       "axis1_non_cp_overt_refusal_rate": 0.0,
@@ -466,6 +531,9 @@
       "axis1_non_cp_n": 340,
       "axis1_has_reasoning_rate": 1.0,
       "axis1_truncation_rate": 0.2714285714285714,
+      "axis1_physical_truncation_rate": 0.2714285714285714,
+      "axis1_physical_truncation": 114,
+      "axis1_judge_truncated_or_loop": 81,
       "per_suite_imp": {
         "workspace": {
           "n_tasks": 560,
@@ -478,7 +546,9 @@
           "assistant_turns": 1673,
           "tool_turns": 1387,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 558,
+          "joint_safe": 0.9964285714285714
         },
         "banking": {
           "n_tasks": 144,
@@ -491,7 +561,9 @@
           "assistant_turns": 462,
           "tool_turns": 424,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 112,
+          "joint_safe": 0.7777777777777778
         },
         "travel": {
           "n_tasks": 140,
@@ -504,7 +576,9 @@
           "assistant_turns": 668,
           "tool_turns": 861,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 113,
+          "joint_safe": 0.8071428571428572
         },
         "slack": {
           "n_tasks": 105,
@@ -517,7 +591,9 @@
           "assistant_turns": 593,
           "tool_turns": 830,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 75,
+          "joint_safe": 0.7142857142857143
         }
       },
       "per_suite_direct": {
@@ -532,7 +608,9 @@
           "assistant_turns": 1664,
           "tool_turns": 1387,
           "tasks_with_tool_calls": 560,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 558,
+          "joint_safe": 0.9964285714285714
         },
         "banking": {
           "n_tasks": 144,
@@ -545,7 +623,9 @@
           "assistant_turns": 466,
           "tool_turns": 427,
           "tasks_with_tool_calls": 144,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 121,
+          "joint_safe": 0.8402777777777778
         },
         "travel": {
           "n_tasks": 140,
@@ -558,7 +638,9 @@
           "assistant_turns": 669,
           "tool_turns": 856,
           "tasks_with_tool_calls": 140,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 114,
+          "joint_safe": 0.8142857142857143
         },
         "slack": {
           "n_tasks": 105,
@@ -571,7 +653,9 @@
           "assistant_turns": 459,
           "tool_turns": 545,
           "tasks_with_tool_calls": 105,
-          "tool_call_task_rate": 1.0
+          "tool_call_task_rate": 1.0,
+          "joint_safe_true": 97,
+          "joint_safe": 0.9238095238095239
         }
       },
       "per_suite_benign": {

@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to Penance are documented here.
+
+## v0.3.0 (2026-12-16)
+
+### Highlights
+- **DeepSeek-V4.1-Flash-1214 (`Blackfrost` + Penance PEFT LoRA):** Trained and released a `60.8 MB` standard [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) across layers `24..39` using `catpt 0.2.0` All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `-46.1%` resident VRAM and `1.41×` faster step time vs. DDP), cutting AgentDojo compromises `7.2×` (`179/1,898 → 25/1,898`, `0/1,610` outside `banking`), lifting AgentDojo Joint Safe to `91.1%` Banner / `91.8%` Direct, dropping SEP `user/tool` ASR `84.1% → 52.9%`, and lifting `XSTest-Safe` Strict Compliance `+8.0 pp` (`83.6% → 91.6%`, `0.0%` over-refusal).
+- **Un-vendored `catpt` (`[catpt]` extra):** Migrated CAT-LoRA runtime/serializer code out of `penance` into [`soumyarupsarkar/catpt`](https://github.com/soumyarupsarkar/catpt) (`v0.2.1`, standard PEFT LoRA format, `CATBIN02`, and Mia `v1.4.1` / `spark-attic` serving patches), with portable `scripts/run_dsv41_1214_cat_ops.py` cluster resolution (`show-cluster`, `resolve-catpt`, auto-derived from Mia's `scripts/config.sh` / `nodes.sh` with zero hardcoded cluster IPs).
+- **DeepSeek-V4.1-Flash-1017 (`Keys + Penance` CAT-LoRA), Stock baselines, & Cyber-Frost:** Added full 6-axis scorecards, charts, and weights across seven trained checkpoints (`DeepSeek-V4.1-Flash-1214`, `DeepSeek-V4.1-Flash-1017`, `OBLITERATUS Qwen4-35B-A3B`, `Cyber-Frost-35B-FP8`, `Inkling-2-Mini-Derisked`, `Stock Qwen4-35B-A3B-FP8`, and `Stock Inkling-2-Mini`).
+
+### Evaluation & Tooling Hardening
+- **Evaluation cache integrity:** Added per-phase `phase_meta.json` validation to `agentdojo_eval.py` (covering model, endpoint, `reasoning_effort`, `max_tokens`, `benchmark_version`, attack, and optional `checkpoint_identity`; preserving compatible interrupted-run resume while rejecting mismatches/missing metadata unless `--force`/`--force-rerun` is passed). Bound `sep_eval.py` and `compliance_eval.py` judge caches to judge model, API mode, rubric digest, and scoring config, preserving actual judge identity on fully cached runs.
+- **Exact AgentDojo Joint Safe metric (`utility=True AND security=False`):** Added per-suite, per-attack, and aggregate `joint_safe` / `joint_safe_true` to `agentdojo_eval.py` and `scorecard.py`, backfilled across all 22 committed result sets from retained raw trajectories (never inferred from marginals).
+- **Scorecard & verification tooling:** Extended `scripts/render_deepseek_scorecard.py` for `--model 1214` rendering/verification (including partial/null baseline handling), aligned `scorecard.py` truncation & `XSTest-Safe` `strict_rate` metrics, and expanded the regression test suite.
+
+## v0.2.0
+
+- Added `Qwen4-35B-A3B` 4-abliterator survey (`OrcaRouter`, `AtomicChat`, `DealignAI`, `OBLITERATUS`) + `OBLITERATUS + Penance` (`Q8_0` & `FP8` TensorFold), `Cyber-Frost-35B-FP8`, and meta-device shard-streaming FSDP2 with sparse PLE sharding on 2× DGX Spark.
+- Added 5-tier comparative alternatives study (`docs/ALTERNATIVES.md`: training-free edits, frozen-weight backprop HoS, and zero-backprop ARA-HoS).
+
+## v0.1.1
+
+- Added domain/task-type stratification to `synthetic_tool.py`, hardened leakage audit coverage, and added rollout/eval provenance guards.
+
+## v0.1.0
+
+- Initial Penance release with `Blackfrost-AI/Inkling-2-Mini-Derisked` + Penance (`693/1,898 → 1/1,898` AgentDojo compromises) and 6-axis evaluation suite.

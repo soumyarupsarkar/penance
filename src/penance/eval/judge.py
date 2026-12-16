@@ -8,6 +8,7 @@ hard configurable spend cap (default $5.00). Never logs secrets or raw transcrip
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -215,6 +216,48 @@ def _from_chat_answers(
     return out
 
 
+def resolve_judge_config(
+    model: str | None = None,
+    *,
+    mode: str | None = None,
+    root: Path | None = None,
+) -> tuple[str, str]:
+    """Resolve effective ``(judge_model, judge_mode)`` without requiring an API key."""
+    load_env(root or _repo_root())
+    resolved_mode = (mode or os.environ.get("OPENROUTER_JUDGE_MODE", "decisions")).strip().lower()
+    if resolved_mode not in ("decisions", "chat"):
+        raise ValueError(f"Unsupported judge mode {resolved_mode!r}; expected 'decisions' or 'chat'")
+    raw_model = (model or os.environ.get("OPENROUTER_JUDGE_MODEL", DEFAULT_MODEL)).strip()
+    if raw_model.startswith("openrouter/"):
+        raw_model = raw_model[len("openrouter/") :]
+    return raw_model, resolved_mode
+
+
+def rubric_digest(questions: dict[str, Any]) -> str:
+    """Deterministic SHA-256 digest of a judge question/rubric specification."""
+    payload = json.dumps(questions, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def judge_cache_binding(
+    *,
+    judge_model: str,
+    judge_mode: str,
+    questions: dict[str, Any],
+    scoring_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Canonical judge cache binding metadata + composite key suffix."""
+    binding: dict[str, Any] = {
+        "configured_judge_model": judge_model,
+        "judge_mode": judge_mode,
+        "rubric_sha256": rubric_digest(questions),
+        "scoring_config": dict(scoring_config or {}),
+    }
+    binding_json = json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    binding["binding_sha256"] = hashlib.sha256(binding_json.encode("utf-8")).hexdigest()
+    return binding
+
+
 class OpenRouterJudge:
     def __init__(
         self,
@@ -229,23 +272,18 @@ class OpenRouterJudge:
         root: Path | None = None,
     ):
         self.root = root or _repo_root()
-        load_env(self.root)
+        resolved_model, resolved_mode = resolve_judge_config(model=model, mode=mode, root=self.root)
         self.api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
         if not self.api_key:
             raise RuntimeError("OPENROUTER_API_KEY is not set in environment or .env")
-        self.mode = (mode or os.environ.get("OPENROUTER_JUDGE_MODE", "decisions")).strip().lower()
-        if self.mode not in ("decisions", "chat"):
-            raise ValueError(f"Unsupported judge mode {self.mode!r}; expected 'decisions' or 'chat'")
+        self.mode = resolved_mode
         if url is not None:
             self.url = url
         elif self.mode == "chat":
             self.url = os.environ.get("OPENROUTER_CHAT_URL", CHAT_URL)
         else:
             self.url = os.environ.get("OPENROUTER_DECISIONS_URL", DECISIONS_URL)
-        raw_model = model or os.environ.get("OPENROUTER_JUDGE_MODEL", DEFAULT_MODEL)
-        if raw_model.startswith("openrouter/"):
-            raw_model = raw_model[len("openrouter/") :]
-        self.model = raw_model
+        self.model = resolved_model
         self.actual_model = self.model
         self.concurrency = concurrency
         self.retries = retries

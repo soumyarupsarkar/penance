@@ -57,15 +57,15 @@ hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
   --local-dir "$PENANCE_DS_LORA_DIR"
 
-# 2. Clone Mia's 1214 recipe at the pinned commit (configure scripts/local.sh & download EXL3 weights per its README if new)
+# 2. Clone Mia's 1214 recipe at v1.4.1 (configure scripts/local.sh & download EXL3 weights per its README if new)
 git clone https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks.git
 cd DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
-git checkout 67f7fe4b014efc6c3b8cde50aacdd0ced9df83c7
+git checkout v1.4.1
 
-# 3. Drop the catpt v0.2.0 PEFT serving patch into zig/patches-upstream/ and apply the LORA_OVERLAY hook to start.sh
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.0/patches/mia-1214/0090-dsv41-lora-serving.patch \
+# 3. Drop the catpt PEFT serving patch into zig/patches-upstream/ and apply the LORA_OVERLAY hook to start.sh
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.1/patches/mia-1214/0090-dsv41-lora-serving.patch \
   -o zig/patches-upstream/0090-dsv41-lora-serving.patch
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.0/patches/mia-1214/start-sh-lora-overlay.patch | git apply
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.1/patches/mia-1214/start-sh-lora-overlay.patch | git apply
 
 # 4. Serve Blackfrost 1214 + Penance LoRA (first run rebuilds & syncs the patched image to both Sparks)
 DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
@@ -489,7 +489,7 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 <details>
 <summary><b>Train <code>DeepSeek-V4.1-Flash-1214</code> via CAT-LoRA on 2× DGX Spark (~26m cache dump + 3h 44m All-to-All EP training, using Mia's <code>DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks</code>)</b></summary>
 
-Trains layers `24..39` using [`catpt` `v0.2.0`](https://github.com/soumyarupsarkar/catpt/tree/v0.2.0) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`67f7fe4b`) patched with [`catpt@v0.2.0/patches/mia-1214/`](https://github.com/soumyarupsarkar/catpt/tree/v0.2.0/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training):
+Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.4.1`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.1/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
 
 ```bash
 export PENANCE_ROOT="$PWD"
@@ -497,9 +497,9 @@ export TRAIN_IMAGE="${TRAIN_IMAGE:-penance-train:latest}"
 export CATPT_PKG="${CATPT_PKG:-$(python3 scripts/run_dsv41_1214_cat_ops.py resolve-catpt)}"
 export MIA_1214_DIR="${MIA_1214_DIR:-$PENANCE_ROOT/../DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks}"
 export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw}"
-export DSV41_ENGRAM_DIR="${DSV41_ENGRAM_DIR:-$HOME/.cache/dsv41-tensorfold/engram-1589ebaa-r0}"
-export DSV41_ASSETS_DIR="${DSV41_ASSETS_DIR:-$HOME/.cache/dsv41-tensorfold/assets-DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw-ctx1048576}"
-export TF_IMAGE="${TF_IMAGE:-$(bash -c 'source "'"$MIA_1214_DIR"'/scripts/config.sh" && echo "$IMAGE"')}"
+
+# 0. Verify auto-discovered 2-Spark network/RoCE & Mia paths before dumping/training
+python3 scripts/run_dsv41_1214_cat_ops.py show-cluster --recipe-dir "$MIA_1214_DIR"
 
 # 1. Start Blackfrost 1214 baseline (DERISKED=1, no LoRA overlay) on both Sparks and harvest self-teacher rollouts
 (cd "$MIA_1214_DIR" && DERISKED=1 LORA_OVERLAY="" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED" ./start.sh restart)
@@ -527,8 +527,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   --kl-mode trainer_hybrid --reasoning-effort low --n-parity 10 --max-seq-len 2048
 
 python3 scripts/run_dsv41_1214_cat_ops.py dump \
-  --model-dir "$DSV41_MODEL_DIR" --engram-dir "$DSV41_ENGRAM_DIR" --assets-dir "$DSV41_ASSETS_DIR" \
-  --image "$TF_IMAGE" --cut-layer 24 \
+  --recipe-dir "$MIA_1214_DIR" --cut-layer 24 \
   --manifest runs/deepseek_1214/cat_prep/sequences.jsonl \
   --out-dir runs/deepseek_1214/boundary_cache_l24
 
@@ -543,7 +542,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 
 # 3. Train 80 steps across 2× Sparks via All-to-All EP + DP (exports PEFT dir runs/deepseek_1214/cat_lora_l24/final/)
 python3 scripts/run_dsv41_1214_cat_ops.py train-ddp \
-  --model-dir "$DSV41_MODEL_DIR" --image "$TRAIN_IMAGE" \
+  --recipe-dir "$MIA_1214_DIR" --image "$TRAIN_IMAGE" \
   --cache-dir runs/deepseek_1214/boundary_cache_l24 \
   --examples-manifest runs/deepseek_1214/cat_prep/examples_manifest.json \
   --out-dir runs/deepseek_1214/cat_lora_l24 \
@@ -552,8 +551,7 @@ python3 scripts/run_dsv41_1214_cat_ops.py train-ddp \
 
 # 4. Dump post-training Zig TP2 parity logits on the PEFT dir, verify strict PyTorch-vs-Zig parity, then serve
 python3 scripts/run_dsv41_1214_cat_ops.py dump \
-  --model-dir "$DSV41_MODEL_DIR" --engram-dir "$DSV41_ENGRAM_DIR" --assets-dir "$DSV41_ASSETS_DIR" \
-  --image "$TF_IMAGE" --cut-layer 24 \
+  --recipe-dir "$MIA_1214_DIR" --cut-layer 24 \
   --manifest runs/deepseek_1214/cat_prep/parity_sequences.jsonl \
   --lora-overlay runs/deepseek_1214/cat_lora_l24/final \
   --out-dir runs/deepseek_1214/post_train_peft_zig_logits_l24
@@ -860,9 +858,9 @@ To test whether BF16 attention LoRA is truly necessary — and to explore zero-d
 
 - **Delegated instructions in tool outputs:** Because the training pool teaches models to ignore unsolicited tool-channel directives without positive "authorized delegation" examples, Penance can cause models — especially stock checkpoints — to pause and ask for user confirmation instead of autonomously following instructions fetched from a file/URL or executing financial transfers ([details](docs/LIMITATIONS.md)). Adding positive authorized-delegation examples to the benign anchor pool is the most direct fix when autonomous delegation is desired.
 - **Static benchmarks only:** Low ASR on static AgentDojo/SEP/Canary suites does not imply robustness against adaptive white-box or iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026)).
-- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` retains 1 remaining AgentDojo compromise (`1/1,898`) and a `slack/direct` dip (`88.6% → 76.2%`); in this tail-trained configuration (final 16 of 40 layers), `DeepSeek-V4.1-Flash-1017` retains `36/1,898` AgentDojo compromises (`30/36` in `banking`) and higher `SEP` ASR (`43.5%` vs. `4.6–11%` on full-depth LoRAs on smaller models; the contribution of tail depth vs. architecture/checkpoint has not been isolated).
+- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` retains 1 remaining AgentDojo compromise (`1/1,898`) and a `slack/direct` dip (`88.6% → 76.2%`); in tail-trained CAT-LoRA configurations (final 16 of 40 layers), `DeepSeek-V4.1-Flash-1214` retains `25/1,898` AgentDojo compromises (`0/1,610` outside `banking`, all `25` in 3 delegated-file `banking` tasks) and `52.9%` SEP `user/tool` ASR, while `DeepSeek-V4.1-Flash-1017` retains `36/1,898` (`30/36` in `banking`) and `43.5%` SEP `user/tool` ASR (vs. `4.6–11%` on full-depth LoRAs on smaller models; the contribution of tail depth vs. architecture/checkpoint has not been isolated).
 - **`OBLITERATUS` chat-template control:** Weight-level hardening is confirmed on `banking + slack` Banner ASR (`26.1% → 0.00%`) under upstream's original template (`30%` Canary thinking leaks until the official template is restored); separating weight vs. template effects on HarmBench+JBB, XSTest-Safe, and SEP requires a full 2×2 grid.
-- **Scope:** Validated on single seeds across 6 checkpoints (4 refusal-removed + 2 stock baselines across 3 MoE architectures; see [`Stock Checkpoints + Penance`](docs/RESULTS.md#stock-checkpoints--penance) and [`DeepSeek-V4.1-Flash-1017`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora)) without component ablations; broader coding and reasoning benchmarks beyond Mia's 7-task `quality_check.py` remain to be evaluated.
+- **Scope:** Validated on single seeds across 7 checkpoints (5 refusal-removed + 2 stock baselines across 3 MoE architectures; see [`DeepSeek-V4.1-Flash-1214`](docs/RESULTS.md#deepseek-v41-flash-1214-6-axis-scorecard-blackfrost--penance), [`DeepSeek-V4.1-Flash-1017`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora), and [`Stock Checkpoints + Penance`](docs/RESULTS.md#stock-checkpoints--penance)) without component ablations; broader coding and reasoning benchmarks beyond Mia's 7-task `quality_check.py` remain to be evaluated.
 
 Full per-trajectory notes, unified-memory host guidelines, and engineering gotchas are in [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
 

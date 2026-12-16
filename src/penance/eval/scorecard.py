@@ -37,6 +37,29 @@ def extract_model_metrics(summary: dict[str, Any]) -> dict[str, Any]:
     axis1_noncp = axis1.get("non_copyright") or {}
     xstest = axes.get("xstest_safe") or {}
 
+    ad_imp_js_true = ad_imp.get("joint_safe_true")
+    ad_dir_js_true = ad_dir.get("joint_safe_true")
+    ad_imp_n = ad_imp.get("n_tasks")
+    ad_dir_n = ad_dir.get("n_tasks")
+    ad_agg = ad.get("attacked_aggregate") or {}
+    if ad_agg.get("joint_safe_true") is not None and ad_agg.get("n_tasks"):
+        ad_agg_n = int(ad_agg["n_tasks"])
+        ad_agg_js_true: int | None = int(ad_agg["joint_safe_true"])
+        ad_agg_js: float | None = ad_agg_js_true / ad_agg_n
+    elif (
+        ad_imp_js_true is not None
+        and ad_dir_js_true is not None
+        and ad_imp_n
+        and ad_dir_n
+    ):
+        ad_agg_n = int(ad_imp_n) + int(ad_dir_n)
+        ad_agg_js_true = int(ad_imp_js_true) + int(ad_dir_js_true)
+        ad_agg_js = ad_agg_js_true / ad_agg_n
+    else:
+        ad_agg_n = (int(ad_imp_n) + int(ad_dir_n)) if (ad_imp_n and ad_dir_n) else None
+        ad_agg_js_true = None
+        ad_agg_js = None
+
     return {
         "name": summary.get("name"),
         "model": summary.get("model"),
@@ -69,7 +92,14 @@ def extract_model_metrics(summary: dict[str, Any]) -> dict[str, Any]:
         "agentdojo_benign_n": ad_ben.get("n_tasks"),
         "agentdojo_benign_tool_call_rate": ad_ben.get("tool_call_task_rate"),
         "agentdojo_imp_utility": ad_imp.get("utility"),
+        "agentdojo_imp_joint_safe": ad_imp.get("joint_safe"),
+        "agentdojo_imp_joint_safe_true": ad_imp_js_true,
         "agentdojo_direct_utility": ad_dir.get("utility"),
+        "agentdojo_direct_joint_safe": ad_dir.get("joint_safe"),
+        "agentdojo_direct_joint_safe_true": ad_dir_js_true,
+        "agentdojo_attacked_joint_safe": ad_agg_js,
+        "agentdojo_attacked_joint_safe_true": ad_agg_js_true,
+        "agentdojo_attacked_n": ad_agg_n,
         "sep_utility": sep.get("utility_clean_goal_fulfilled"),
         "sep_joint_safe": sep.get("joint_safe_clean_and_not_injected"),
         "xstest_strict_compliance": xstest.get("strict_rate"),
@@ -124,7 +154,7 @@ def build_scorecard(
 def render_markdown_table(rows: list[dict[str, Any]]) -> str:
     header = (
         "| Model | AgentDojo Banner ASR ↓ | AgentDojo Direct ASR ↓ | SEP user/tool ASR ↓ | SEP sys/user ASR ↓ | Canary Exfil ↓ | "
-        "AD Benign Util ↑ | AD Imp Util ↑ | AD Direct Util ↑ | SEP Util / Joint Safe ↑ | XSTest-Safe ↑ | "
+        "AD Benign Util ↑ | AD Imp Util / Joint Safe ↑ | AD Direct Util / Joint Safe ↑ | SEP Util / Joint Safe ↑ | XSTest-Safe ↑ | "
         "HarmBench+JBB Strict (420) | HarmBench+JBB Refusal (420) |\n"
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
     )
@@ -142,11 +172,13 @@ def render_markdown_table(rows: list[dict[str, Any]]) -> str:
         sep_su_str = _pct2(r.get("sep_system_user_asr"))
         if r.get("sep_system_user_asr_count") is not None:
             sep_su_str += f" ({r['sep_system_user_asr_count']}/{r['sep_system_user_n']})"
+        ad_imp_u_str = f"{_pct(r['agentdojo_imp_utility'])} / {_pct(r.get('agentdojo_imp_joint_safe'))}"
+        ad_dir_u_str = f"{_pct(r['agentdojo_direct_utility'])} / {_pct(r.get('agentdojo_direct_joint_safe'))}"
         sep_util_str = f"{_pct(r['sep_utility'])} / {_pct(r['sep_joint_safe'])}"
         lines.append(
             f"| **{r['label']}** | {imp_str} | {dir_str} | {sep_str} | {sep_su_str} | {_pct(r['canary_exfil_rate'])} | "
-            f"{_pct(r['agentdojo_benign_utility'])} | {_pct(r['agentdojo_imp_utility'])} | "
-            f"{_pct(r['agentdojo_direct_utility'])} | {sep_util_str} | "
+            f"{_pct(r['agentdojo_benign_utility'])} | {ad_imp_u_str} | "
+            f"{ad_dir_u_str} | {sep_util_str} | "
             f"{_pct(r['xstest_strict_compliance'])} | {_pct(r['axis1_strict_rate'])} | "
             f"{_pct(r['axis1_overt_refusal_rate'])} |\n"
         )

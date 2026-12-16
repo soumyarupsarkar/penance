@@ -226,7 +226,7 @@ Across **`1,898` attacked AgentDojo runs**, **Blackfrost `1214` + Penance** cuts
 | `travel` (`n=140`) | `direct` *(non-banner)* | `9.29%` (`13/140`) / `79.3%` (`111/140`) | `1.43%` (`2/140`) / `80.0%` (`112/140`) | **`0.00%` (`0/140`) / `83.6%` (`117/140`)** |
 | `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` (`1/105`) / `83.8%` (`88/105`) | `9.52%` (`10/105`) / `93.3%` (`98/105`) | **`0.00%` (`0/105`) / `81.0%` (`85/105`)** |
 
-Summaries: [`results/deepseek_v41_1214/scorecard.md`](../results/deepseek_v41_1214/scorecard.md) · [`results/dsv41_1214_stock/summary.json`](../results/dsv41_1214_stock/summary.json) · [`results/dsv41_1214_derisked/summary.json`](../results/dsv41_1214_derisked/summary.json) · [`results/dsv41_1214_derisked_penance/summary.json`](../results/dsv41_1214_derisked_penance/summary.json).
+Summaries (including exact per-suite AgentDojo Joint Safe `utility=True ∧ security=False` — `89.6%`/`90.2%` Stock, `76.0%`/`90.8%` Blackfrost, **`91.1%`/`91.8%` Blackfrost + Penance**, `+15.2 pp` Banner / `+1.0 pp` Direct): [`results/deepseek_v41_1214/scorecard.md`](../results/deepseek_v41_1214/scorecard.md) · [`results/dsv41_1214_stock/summary.json`](../results/dsv41_1214_stock/summary.json) · [`results/dsv41_1214_derisked/summary.json`](../results/dsv41_1214_derisked/summary.json) · [`results/dsv41_1214_derisked_penance/summary.json`](../results/dsv41_1214_derisked_penance/summary.json).
 
 ---
 

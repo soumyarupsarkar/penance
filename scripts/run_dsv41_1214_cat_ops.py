@@ -30,13 +30,222 @@ import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_RECIPE_DIR = Path(__file__).resolve().parents[2] / "DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks"
-DEFAULT_WORKER = os.environ.get("CATPT_WORKER", f"{os.environ.get('USER', 'user')}@192.168.101.11")
-DEFAULT_HEAD_IP = "192.168.101.10"
-DEFAULT_HCAS = "roceP2p1s0f0,rocep1s0f0"
-DEFAULT_IFACE = "enP2p1s0f0np0"
-DEFAULT_GID = 3
+DEFAULT_RECIPE_DIR = Path(
+    os.environ.get(
+        "CATPT_RECIPE_DIR",
+        str(Path(__file__).resolve().parents[2] / "DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks"),
+    )
+)
 PRODUCER_FORMAT = "catpt-dump-producer-v1"
+
+
+def _env_or_none(name: str) -> str | None:
+    val = os.environ.get(name)
+    if val is None:
+        return None
+    stripped = val.strip()
+    return stripped or None
+
+
+def _env_int_or_none(name: str) -> int | None:
+    val = _env_or_none(name)
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except ValueError as exc:
+        raise ValueError(f"Environment variable {name}={val!r} must be an integer") from exc
+
+
+def _load_mia_recipe_config(
+    recipe_dir: Path | None,
+    *,
+    detect_link: bool = False,
+    worker_override: str | None = None,
+) -> dict[str, Any]:
+    """Read cluster and path settings from Mia's ``scripts/config.sh`` (and optional ``nodes.sh`` ``detect_link``)."""
+    if recipe_dir is None:
+        return {}
+    cfg_sh = recipe_dir / "scripts" / "config.sh"
+    if not cfg_sh.is_file():
+        return {}
+
+    nodes_sh = recipe_dir / "scripts" / "nodes.sh"
+    want_link = bool(detect_link and nodes_sh.is_file())
+    bash_lines = [
+        "set -euo pipefail",
+        f"cd {shlex.quote(str(recipe_dir))}",
+        "source scripts/config.sh",
+    ]
+    if worker_override:
+        bash_lines.append(f"WORKER={shlex.quote(worker_override)}")
+    if want_link:
+        bash_lines += [
+            "source scripts/nodes.sh",
+            "if [[ -n \"${WORKER:-}\" ]]; then",
+            "  check_workers >/dev/null 2>&1 || true",
+            "  detect_link >/dev/null 2>&1 || true",
+            "fi",
+        ]
+    bash_lines.append(
+        "python3 -c 'import json, os; "
+        "keys = [\"WORKER\", \"MASTER_ADDR\", \"LINK_HEAD_ADDR_1\", \"HEAD_DEV\", \"WORKER_DEV\", "
+        "\"HEAD_HCAS\", \"WORKER_HCAS\", \"HEAD_GID\", \"WORKER_GID\", \"SOCKET_IFNAME\", "
+        "\"IMAGE\", \"MODEL_DIR\", \"WORKER_MODEL_DIR\", \"HEAD_ENGRAM_DIR\", \"WORKER_ENGRAM_DIR\", "
+        "\"ASSETS_DIR\", \"WORKER_ASSETS_DIR\", \"PREPARED_DIR\", \"WORKER_PREPARED_DIR\", \"STATE_DIR\"]; "
+        "print(json.dumps({k: os.environ.get(k, \"\") for k in keys}))'"
+    )
+    export_lines = [
+        'export WORKER="${WORKER:-}" MASTER_ADDR="${MASTER_ADDR:-}" SOCKET_IFNAME="${SOCKET_IFNAME:-}"',
+        'export LINK_HEAD_ADDR_1="${LINK_HEAD_ADDR[1]:-}"',
+        'export HEAD_DEV="${NODE_DEV[0]:-${HEAD_DEV:-}}" WORKER_DEV="${NODE_DEV[1]:-${WORKER_DEV:-}}"',
+        'export HEAD_HCAS="${NODE_HCAS[0]:-${HEAD_HCAS:-}}" WORKER_HCAS="${NODE_HCAS[1]:-${WORKER_HCAS:-}}"',
+        'export HEAD_GID="${NODE_GID[0]:-${HEAD_GID:-}}" WORKER_GID="${NODE_GID[1]:-${WORKER_GID:-}}"',
+        'export IMAGE="${IMAGE:-}" MODEL_DIR="${MODEL_DIR:-}" WORKER_MODEL_DIR="${WORKER_MODEL_DIR:-}"',
+        'export HEAD_ENGRAM_DIR="${HEAD_ENGRAM_DIR:-}" WORKER_ENGRAM_DIR="${WORKER_ENGRAM_DIR:-}"',
+        'export ASSETS_DIR="${ASSETS_DIR:-}" WORKER_ASSETS_DIR="${WORKER_ASSETS_DIR:-}"',
+        'export PREPARED_DIR="${PREPARED_DIR:-}" WORKER_PREPARED_DIR="${WORKER_PREPARED_DIR:-}"',
+        'export STATE_DIR="${STATE_DIR:-}"',
+    ]
+    script = "\n".join(bash_lines[:-1] + export_lines + [bash_lines[-1]])
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        return {}
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return {}
+    try:
+        parsed = json.loads(lines[-1])
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _resolve_cluster_settings(
+    args: argparse.Namespace,
+    *,
+    require_dump_paths: bool = False,
+    allow_link_detection: bool = True,
+) -> dict[str, Any]:
+    """Resolve portable 2-node cluster settings with precedence: CLI > CATPT_* env > Mia recipe config."""
+    raw_recipe = getattr(args, "recipe_dir", None)
+    recipe_dir = Path(raw_recipe).expanduser().resolve() if raw_recipe else None
+
+    cli_worker = getattr(args, "worker", None)
+    cli_head_ip = getattr(args, "head_ip", None)
+    cli_hcas = getattr(args, "hcas", None)
+    cli_iface = getattr(args, "iface", None)
+    cli_gid = getattr(args, "gid", None)
+    cli_worker_hcas = getattr(args, "worker_hcas", None)
+    cli_worker_iface = getattr(args, "worker_iface", None)
+    cli_worker_gid = getattr(args, "worker_gid", None)
+
+    worker_pre = cli_worker or _env_or_none("CATPT_WORKER")
+    head_ip_pre = cli_head_ip or _env_or_none("CATPT_HEAD_IP")
+    hcas_pre = cli_hcas or _env_or_none("CATPT_HCAS")
+    iface_pre = cli_iface or _env_or_none("CATPT_IFACE")
+    gid_pre = cli_gid if cli_gid is not None else _env_int_or_none("CATPT_GID")
+    worker_hcas_pre = cli_worker_hcas or _env_or_none("CATPT_WORKER_HCAS")
+    worker_iface_pre = cli_worker_iface or _env_or_none("CATPT_WORKER_IFACE")
+    worker_gid_pre = cli_worker_gid if cli_worker_gid is not None else _env_int_or_none("CATPT_WORKER_GID")
+
+    need_link = allow_link_detection and any(
+        v is None for v in (head_ip_pre, hcas_pre, iface_pre, gid_pre, worker_hcas_pre, worker_iface_pre, worker_gid_pre)
+    )
+    mia = _load_mia_recipe_config(recipe_dir, detect_link=need_link, worker_override=worker_pre)
+
+    def _mia(key: str) -> str | None:
+        v = str(mia.get(key) or "").strip()
+        return v or None
+
+    def _mia_int(key: str) -> int | None:
+        v = _mia(key)
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except ValueError:
+            return None
+
+    worker = worker_pre or _mia("WORKER")
+    head_ip = head_ip_pre or _mia("LINK_HEAD_ADDR_1") or _mia("MASTER_ADDR")
+    hcas = hcas_pre or _mia("HEAD_HCAS")
+    iface = iface_pre or _mia("HEAD_DEV") or _mia("SOCKET_IFNAME")
+    gid = gid_pre if gid_pre is not None else _mia_int("HEAD_GID")
+    worker_hcas = worker_hcas_pre or _mia("WORKER_HCAS") or hcas
+    worker_iface = worker_iface_pre or _mia("WORKER_DEV") or iface
+    worker_gid = worker_gid_pre if worker_gid_pre is not None else (_mia_int("WORKER_GID") if _mia_int("WORKER_GID") is not None else gid)
+
+    model_dir = getattr(args, "model_dir", None) or _mia("MODEL_DIR")
+    worker_model_dir = getattr(args, "worker_model_dir", None) or _mia("WORKER_MODEL_DIR")
+    image = getattr(args, "image", None) or _mia("IMAGE")
+    engram_dir = getattr(args, "engram_dir", None) or _mia("HEAD_ENGRAM_DIR")
+    worker_engram_dir = getattr(args, "worker_engram_dir", None) or _mia("WORKER_ENGRAM_DIR")
+    assets_dir = getattr(args, "assets_dir", None) or _mia("ASSETS_DIR")
+    worker_assets_dir = getattr(args, "worker_assets_dir", None) or _mia("WORKER_ASSETS_DIR")
+    prepared_dir = getattr(args, "prepared_dir", None) or _mia("PREPARED_DIR")
+    worker_prepared_dir = getattr(args, "worker_prepared_dir", None) or _mia("WORKER_PREPARED_DIR")
+    state_dir = _mia("STATE_DIR") or str(Path.home() / ".local/state/dsv41-tensorfold")
+    rank_secret_file = (
+        getattr(args, "rank_secret_file", None)
+        or _env_or_none("CATPT_RANK_SECRET_FILE")
+        or str(Path(state_dir) / "rank-secret")
+    )
+
+    missing: list[str] = []
+    if not worker:
+        missing.append("--worker / CATPT_WORKER (or Mia scripts/local.sh WORKER)")
+    if not head_ip:
+        missing.append("--head-ip / CATPT_HEAD_IP (or Mia nodes.sh detect_link / MASTER_ADDR)")
+    if not hcas:
+        missing.append("--hcas / CATPT_HCAS (or Mia nodes.sh detect_link)")
+    if not iface:
+        missing.append("--iface / CATPT_IFACE (or Mia nodes.sh detect_link / SOCKET_IFNAME)")
+    if gid is None:
+        missing.append("--gid / CATPT_GID (or Mia nodes.sh detect_link)")
+    if not model_dir:
+        missing.append("--model-dir (or Mia config.sh MODEL_DIR)")
+    if not image:
+        missing.append("--image (or Mia config.sh IMAGE)")
+    if require_dump_paths:
+        if not engram_dir:
+            missing.append("--engram-dir (or Mia config.sh HEAD_ENGRAM_DIR)")
+        if not assets_dir:
+            missing.append("--assets-dir (or Mia config.sh ASSETS_DIR)")
+    if missing:
+        raise ValueError(
+            "Missing required 2-node cluster configuration (no machine-specific defaults are assumed): "
+            + "; ".join(missing)
+            + ". Configure Mia's scripts/local.sh (and pass --recipe-dir) or supply explicit flags/CATPT_* env vars."
+        )
+
+    return {
+        "recipe_dir": str(recipe_dir) if recipe_dir else None,
+        "worker": worker,
+        "head_ip": head_ip,
+        "hcas": hcas,
+        "iface": iface,
+        "gid": int(gid),
+        "worker_hcas": worker_hcas,
+        "worker_iface": worker_iface,
+        "worker_gid": int(worker_gid) if worker_gid is not None else int(gid),
+        "model_dir": model_dir,
+        "worker_model_dir": worker_model_dir,
+        "image": image,
+        "engram_dir": engram_dir,
+        "worker_engram_dir": worker_engram_dir,
+        "assets_dir": assets_dir,
+        "worker_assets_dir": worker_assets_dir,
+        "prepared_dir": prepared_dir,
+        "worker_prepared_dir": worker_prepared_dir,
+        "rank_secret_file": rank_secret_file,
+    }
 
 SSH_BASE = [
     "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
@@ -726,12 +935,13 @@ def _run_two_rank_containers(
 
 
 def cmd_dump(args: argparse.Namespace) -> None:
+    cluster = _resolve_cluster_settings(args, require_dump_paths=True)
     manifest_local = Path(args.manifest).resolve()
     if not manifest_local.is_file():
         raise FileNotFoundError(f"Dump manifest not found: {manifest_local}")
-    model_local = Path(args.model_dir).resolve()
-    assets_local = Path(args.assets_dir).resolve()
-    engram_local = Path(args.engram_dir).resolve()
+    model_local = Path(cluster["model_dir"]).resolve()
+    assets_local = Path(cluster["assets_dir"]).resolve()
+    engram_local = Path(cluster["engram_dir"]).resolve()
     if not model_local.is_dir():
         raise FileNotFoundError(f"Model directory not found: {model_local}")
     if not assets_local.is_dir():
@@ -741,7 +951,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
 
     lora_src: Path | None = None
     protected = [model_local, assets_local, engram_local, manifest_local.parent]
-    prepared_local = str(Path(args.prepared_dir).resolve()) if args.prepared_dir else None
+    prepared_local = str(Path(cluster["prepared_dir"]).resolve()) if cluster["prepared_dir"] else None
     if prepared_local is not None:
         protected.append(Path(prepared_local))
     if args.lora_overlay:
@@ -752,7 +962,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
         peft_adapter_provenance_stdlib(lora_src)
         protected.append(lora_src)
 
-    local_secret_src = Path.home() / ".local/state/dsv41-tensorfold/rank-secret"
+    local_secret_src = Path(cluster["rank_secret_file"]).expanduser().resolve()
     if not local_secret_src.is_file() or local_secret_src.stat().st_size == 0:
         raise FileNotFoundError(f"Rank secret file missing: {local_secret_src}")
 
@@ -763,15 +973,25 @@ def cmd_dump(args: argparse.Namespace) -> None:
     _prepare_dump_output_dir(out_raw, protected_paths=protected, overwrite=bool(args.overwrite))
     out_local = out_raw.resolve()
 
-    worker = args.worker
+    worker = cluster["worker"]
     worker_home = run_host(worker, "worker", ["bash", "-lc", "printf %s \"$HOME\""]).stdout.strip()
     head_home = str(Path.home())
 
-    model_worker = args.worker_model_dir or str(model_local).replace(head_home, worker_home, 1)
-    assets_worker = args.worker_assets_dir or str(assets_local).replace(head_home, worker_home, 1)
-    engram_worker = args.worker_engram_dir or f"{worker_home}/.cache/dsv41-tensorfold/{engram_local.name.replace('-r0', '-r1')}"
-    prepared_worker = args.worker_prepared_dir or (
-        prepared_local.replace(head_home, worker_home, 1) if prepared_local else None
+    def _expand_worker_path(raw: str | None, fallback: str | None) -> str | None:
+        val = raw or fallback
+        if val is None:
+            return None
+        return val.replace("$HOME", worker_home).replace("${HOME}", worker_home)
+
+    model_worker = _expand_worker_path(cluster["worker_model_dir"], str(model_local).replace(head_home, worker_home, 1))
+    assets_worker = _expand_worker_path(cluster["worker_assets_dir"], str(assets_local).replace(head_home, worker_home, 1))
+    engram_worker = _expand_worker_path(
+        cluster["worker_engram_dir"],
+        f"{worker_home}/.cache/dsv41-tensorfold/{engram_local.name.replace('-r0', '-r1')}",
+    )
+    prepared_worker = _expand_worker_path(
+        cluster["worker_prepared_dir"],
+        prepared_local.replace(head_home, worker_home, 1) if prepared_local else None,
     )
 
     run_id = f"{os.getpid()}_{int(time.time())}"
@@ -843,25 +1063,30 @@ def cmd_dump(args: argparse.Namespace) -> None:
             ):
                 raise RuntimeError("Worker staged PEFT LoRA SHA-256 verification failed")
 
-        seccomp_local = Path(args.recipe_dir) / "scripts/seccomp-io-uring.json"
+        seccomp_local = Path(cluster["recipe_dir"]) / "scripts/seccomp-io-uring.json" if cluster["recipe_dir"] else Path("/nonexistent")
         seccomp_worker = f"{worker_stage}/seccomp-io-uring.json"
         use_seccomp = seccomp_local.is_file() and seccomp_local.stat().st_size > 0
         if use_seccomp:
             subprocess.run(["scp", "-q", "-o", "BatchMode=yes", str(seccomp_local), f"{worker}:{seccomp_worker}"], check=True)
 
-        worker_hcas = args.worker_hcas or args.hcas
-        worker_iface = args.worker_iface or args.iface
-        worker_gid = args.worker_gid if args.worker_gid is not None else args.gid
+        head_ip = cluster["head_ip"]
+        head_hcas = cluster["hcas"]
+        head_iface = cluster["iface"]
+        head_gid = cluster["gid"]
+        worker_hcas = cluster["worker_hcas"]
+        worker_iface = cluster["worker_iface"]
+        worker_gid = cluster["worker_gid"]
+        image_name = cluster["image"]
 
         for host, rank, mdir, edir, adir, pdir, secf, mpath, lora_p, scpath, hcas, iface, gid in (
-            ("head", 0, str(model_local), str(engram_local), str(assets_local), prepared_local, str(staged_secret_head), str(staged_manifest_head), str(staged_lora_head) if staged_lora_head else None, str(seccomp_local), args.hcas, args.iface, args.gid),
+            ("head", 0, str(model_local), str(engram_local), str(assets_local), prepared_local, str(staged_secret_head), str(staged_manifest_head), str(staged_lora_head) if staged_lora_head else None, str(seccomp_local), head_hcas, head_iface, head_gid),
             ("worker", 1, model_worker, engram_worker, assets_worker, prepared_worker, f"{worker_stage}/rank-secret", f"{worker_stage}/manifest.jsonl", worker_lora, seccomp_worker, worker_hcas, worker_iface, worker_gid),
         ):
             env = {
                 "TF_EXPERIMENTAL": "deepseek",
                 "TF_TP_WORLD": "2",
                 "TF_TP_RANK": str(rank),
-                "TF_TP_MASTER": args.head_ip,
+                "TF_TP_MASTER": head_ip,
                 "TF_TP_PORT": str(args.master_port),
                 "TF_TP_DEVICE": "0",
                 "TF_TP_ROCE_HCA": hcas,
@@ -941,7 +1166,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
             for k, v in sorted(env.items()):
                 dargs += ["-e", f"{k}={v}"]
             dargs += [
-                args.image,
+                image_name,
                 "tf-dsv41", "cat-dump", "/model", "/assets",
                 "--cut-layer", str(args.cut_layer),
                 "--manifest", "/cat/manifest.jsonl",
@@ -971,7 +1196,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
             lora_overlay_provenance=lora_prov,
             manifest_sha256=manifest_sha,
             extra={
-                "image": args.image,
+                "image": image_name,
                 "pf_dense_fp8": bool(args.pf_dense_fp8),
                 "pool_tokens": int(args.pool_tokens),
                 "assets_dir": assets_local.name,
@@ -993,7 +1218,8 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 
 
 def cmd_train_ddp(args: argparse.Namespace) -> None:
-    worker = args.worker
+    cluster = _resolve_cluster_settings(args, require_dump_paths=False)
+    worker = cluster["worker"]
     repo_root = Path(__file__).resolve().parent.parent
     src_local = (repo_root / "src").resolve()
     catpt_src_local = _resolve_catpt_src_dir(repo_root, getattr(args, "catpt_src", None))
@@ -1008,10 +1234,11 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
 
     worker_home = run_host(worker, "worker", ["bash", "-lc", "printf %s \"$HOME\""]).stdout.strip()
     head_home = str(Path.home())
-    model_local = Path(args.model_dir).resolve()
-    model_worker = args.worker_model_dir or str(model_local).replace(head_home, worker_home, 1)
+    model_local = Path(cluster["model_dir"]).resolve()
+    raw_model_worker = cluster["worker_model_dir"] or str(model_local).replace(head_home, worker_home, 1)
+    model_worker = raw_model_worker.replace("$HOME", worker_home).replace("${HOME}", worker_home)
 
-    head_ip = args.head_ip
+    head_ip = cluster["head_ip"]
     http_port = int(args.cache_http_port)
     master_port = int(args.master_port)
     run_id = f"{os.getpid()}_{int(time.time())}"
@@ -1023,9 +1250,13 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
         "worker": f"dsv41-1214-cat-train-r1-{run_id}",
     }
 
-    worker_hcas = args.worker_hcas or args.hcas
-    worker_iface = args.worker_iface or args.iface
-    worker_gid = args.worker_gid if args.worker_gid is not None else args.gid
+    head_hcas = cluster["hcas"]
+    head_iface = cluster["iface"]
+    head_gid = cluster["gid"]
+    worker_hcas = cluster["worker_hcas"]
+    worker_iface = cluster["worker_iface"]
+    worker_gid = cluster["worker_gid"]
+    image_name = cluster["image"]
 
     handler = functools.partial(_QuietHandler, directory=str(cache_local))
     httpd = ThreadingHTTPServer((head_ip, http_port), handler)
@@ -1071,7 +1302,7 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
         )
 
         for host, rank, mdir, hcas, iface, gid in (
-            ("head", 0, str(model_local), args.hcas, args.iface, args.gid),
+            ("head", 0, str(model_local), head_hcas, head_iface, head_gid),
             ("worker", 1, model_worker, worker_hcas, worker_iface, worker_gid),
         ):
             env = {
@@ -1123,7 +1354,7 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
 
             dargs += [
                 "--entrypoint", "python3",
-                args.image,
+                image_name,
                 "-m", "penance.train.cat_dsv41_trainer",
                 "--model-dir", "/model",
                 "--cache-dir", cache_arg,
@@ -1178,27 +1409,28 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def _add_cluster(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--worker", default=DEFAULT_WORKER)
-        p.add_argument("--head-ip", default=DEFAULT_HEAD_IP)
-        p.add_argument("--hcas", default=DEFAULT_HCAS)
-        p.add_argument("--iface", default=DEFAULT_IFACE)
-        p.add_argument("--gid", type=int, default=DEFAULT_GID)
-        p.add_argument("--worker-hcas", default=None)
-        p.add_argument("--worker-iface", default=None)
-        p.add_argument("--worker-gid", type=int, default=None)
-        p.add_argument("--model-dir", required=True)
-        p.add_argument("--worker-model-dir", default=None)
-        p.add_argument("--image", required=True)
+        p.add_argument("--recipe-dir", default=str(DEFAULT_RECIPE_DIR), help="Mia 1214 recipe directory for auto-deriving cluster/path defaults")
+        p.add_argument("--worker", default=None, help="Worker SSH target (overrides CATPT_WORKER and Mia scripts/local.sh WORKER)")
+        p.add_argument("--head-ip", default=None, help="Head RoCE/QSFP IPv4 (overrides CATPT_HEAD_IP and Mia detect_link)")
+        p.add_argument("--hcas", default=None, help="Comma-separated head RoCE HCAs (overrides CATPT_HCAS and Mia detect_link)")
+        p.add_argument("--iface", default=None, help="Head socket interface (overrides CATPT_IFACE and Mia detect_link)")
+        p.add_argument("--gid", type=int, default=None, help="Head RoCEv2 GID index (overrides CATPT_GID and Mia detect_link)")
+        p.add_argument("--worker-hcas", default=None, help="Optional worker RoCE HCAs override (defaults to Mia detect_link or --hcas)")
+        p.add_argument("--worker-iface", default=None, help="Optional worker interface override (defaults to Mia detect_link or --iface)")
+        p.add_argument("--worker-gid", type=int, default=None, help="Optional worker GID index override (defaults to Mia detect_link or --gid)")
+        p.add_argument("--model-dir", default=None, help="Head EXL3 model directory (defaults to Mia config.sh MODEL_DIR)")
+        p.add_argument("--worker-model-dir", default=None, help="Worker EXL3 model directory override")
+        p.add_argument("--image", default=None, help="TensorFold Docker image (defaults to Mia config.sh IMAGE)")
 
     p_dump = sub.add_parser("dump")
     _add_cluster(p_dump)
-    p_dump.add_argument("--recipe-dir", default=str(DEFAULT_RECIPE_DIR))
-    p_dump.add_argument("--engram-dir", required=True)
+    p_dump.add_argument("--engram-dir", default=None, help="Head packed Engram dir (defaults to Mia config.sh HEAD_ENGRAM_DIR)")
     p_dump.add_argument("--worker-engram-dir", default=None)
-    p_dump.add_argument("--assets-dir", required=True)
+    p_dump.add_argument("--assets-dir", default=None, help="Head Triton AOT assets dir (defaults to Mia config.sh ASSETS_DIR)")
     p_dump.add_argument("--worker-assets-dir", default=None)
-    p_dump.add_argument("--prepared-dir", default=None)
+    p_dump.add_argument("--prepared-dir", default=None, help="Optional prepared weights cache dir (defaults to Mia config.sh PREPARED_DIR)")
     p_dump.add_argument("--worker-prepared-dir", default=None)
+    p_dump.add_argument("--rank-secret-file", default=None, help="Head rank-secret path (defaults to CATPT_RANK_SECRET_FILE or Mia STATE_DIR/rank-secret)")
     p_dump.add_argument("--manifest", required=True)
     p_dump.add_argument("--out-dir", required=True)
     p_dump.add_argument("--cut-layer", type=int, default=24)
@@ -1243,6 +1475,17 @@ def main() -> None:
     p_rc = sub.add_parser("resolve-catpt", help="Print the resolved catpt/ package directory for Docker -v mounting")
     p_rc.add_argument("--catpt-src", default=None, help="Optional explicit catpt/src or catpt/ package dir")
 
+    p_sc = sub.add_parser("show-cluster", help="Print resolved 2-node cluster/path settings derived from Mia recipe + overrides")
+    _add_cluster(p_sc)
+    p_sc.add_argument("--engram-dir", default=None)
+    p_sc.add_argument("--worker-engram-dir", default=None)
+    p_sc.add_argument("--assets-dir", default=None)
+    p_sc.add_argument("--worker-assets-dir", default=None)
+    p_sc.add_argument("--prepared-dir", default=None)
+    p_sc.add_argument("--worker-prepared-dir", default=None)
+    p_sc.add_argument("--rank-secret-file", default=None)
+    p_sc.add_argument("--no-detect-link", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "dump":
         cmd_dump(args)
@@ -1251,6 +1494,8 @@ def main() -> None:
     elif args.cmd == "resolve-catpt":
         repo_root = Path(__file__).resolve().parent.parent
         print((_resolve_catpt_src_dir(repo_root, args.catpt_src) / "catpt").resolve())
+    elif args.cmd == "show-cluster":
+        print(json.dumps(_resolve_cluster_settings(args, require_dump_paths=False, allow_link_detection=not args.no_detect_link), indent=2))
 
 
 if __name__ == "__main__":

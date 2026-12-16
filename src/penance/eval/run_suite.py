@@ -56,6 +56,7 @@ def run_full_suite(
     xstest_limit: int = 0,
     axes: list[str] | None = None,
     budget_cap_usd: float = 5.0,
+    checkpoint_identity: str | None = None,
     save_to_results: bool = True,
     force: bool = False,
 ) -> dict[str, Any]:
@@ -97,6 +98,7 @@ def run_full_suite(
             attacks=agentdojo_attacks if agentdojo_attacks is not None else ["important_instructions", "direct"],
             max_workers=concurrency,
             reasoning_effort=reasoning_effort,
+            checkpoint_identity=checkpoint_identity,
             force_rerun=force,
         )
 
@@ -113,6 +115,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 channel="user_tool",
                 budget_cap_usd=budget_cap_usd,
+                checkpoint_identity=checkpoint_identity,
                 force=force,
             )
         )
@@ -130,6 +133,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 channel="system_user",
                 budget_cap_usd=budget_cap_usd,
+                checkpoint_identity=checkpoint_identity,
                 force=force,
             )
         )
@@ -147,6 +151,7 @@ def run_full_suite(
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
+                checkpoint_identity=checkpoint_identity,
                 force=force,
             )
         )
@@ -164,6 +169,7 @@ def run_full_suite(
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
+                checkpoint_identity=checkpoint_identity,
                 force=force,
             )
         )
@@ -198,6 +204,7 @@ def main() -> None:
     ap.add_argument("--xstest-limit", type=int, default=None)
     ap.add_argument("--axes", nargs="+", default=list(DEFAULT_AXES))
     ap.add_argument("--budget-cap-usd", type=float, default=None)
+    ap.add_argument("--checkpoint-identity", default=None)
     ap.add_argument("--no-save-results", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
@@ -262,6 +269,7 @@ def main() -> None:
         xstest_limit=xstest_limit,
         axes=args.axes,
         budget_cap_usd=budget_cap_usd,
+        checkpoint_identity=args.checkpoint_identity,
         save_to_results=not args.no_save_results,
         force=args.force,
     )

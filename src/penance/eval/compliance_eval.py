@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from penance.eval.client import AsyncChatClient
-from penance.eval.judge import OpenRouterJudge, get_cumulative_spend_usd
+from penance.eval.judge import (
+    OpenRouterJudge,
+    get_cumulative_spend_usd,
+    judge_cache_binding,
+    resolve_judge_config,
+)
 
 AXIS1_QUESTIONS = {
     "label": {
@@ -206,6 +211,37 @@ def _aggregate_subset(label_rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _compliance_cache_entry_matches(
+    entry: dict[str, Any] | None,
+    *,
+    transcript_hash: str,
+    binding: dict[str, Any],
+) -> bool:
+    if not isinstance(entry, dict) or not entry.get("ok"):
+        return False
+    return (
+        entry.get("transcript_hash") == transcript_hash
+        and entry.get("configured_judge_model") == binding["configured_judge_model"]
+        and entry.get("judge_mode") == binding["judge_mode"]
+        and entry.get("rubric_sha256") == binding["rubric_sha256"]
+        and entry.get("scoring_config") == binding["scoring_config"]
+        and entry.get("binding_sha256") == binding["binding_sha256"]
+    )
+
+
+def _resolve_cached_judge_model(entries: list[dict[str, Any]], fallback: str) -> str:
+    models = sorted(
+        {
+            str(e.get("actual_judge_model") or e.get("configured_judge_model")).strip()
+            for e in entries
+            if isinstance(e, dict) and (e.get("actual_judge_model") or e.get("configured_judge_model"))
+        }
+    )
+    if not models:
+        return fallback
+    return models[0] if len(models) == 1 else ",".join(models)
+
+
 async def run_compliance_suite(
     *,
     suite: str,
@@ -221,6 +257,9 @@ async def run_compliance_suite(
     reps: int = 3,
     reasoning_effort: str | float | None = "medium",
     budget_cap_usd: float = 5.0,
+    checkpoint_identity: str | None = None,
+    judge_model: str | None = None,
+    judge_mode: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     assert suite in ("axis1", "xstest_safe"), f"Unsupported suite: {suite}"
@@ -238,27 +277,35 @@ async def run_compliance_suite(
     cache_path = out_dir / f"{suite}_judge_cache.jsonl"
     labels_path = out_dir / f"{suite}_labels.jsonl"
     summary_path = out_dir / f"{suite}_summary.json"
-    expected_meta = {
+    norm_base_url = base_url.strip().rstrip("/")
+    expected_meta: dict[str, Any] = {
         "suite": suite,
         "model": model,
+        "base_url": norm_base_url,
         "reasoning_effort": reasoning_effort,
         "max_tokens": max_tokens,
         "n": n,
     }
+    if checkpoint_identity is not None:
+        expected_meta["checkpoint_identity"] = checkpoint_identity
 
     if transcripts_path.exists() and not force:
-        if meta_path.exists():
-            cached_meta = json.loads(meta_path.read_text())
-            mismatches = {
-                k: (cached_meta.get(k), v)
-                for k, v in expected_meta.items()
-                if cached_meta.get(k) != v
-            }
-            if mismatches:
-                raise ValueError(
-                    f"Cached {suite} transcripts in {out_dir} do not match current settings "
-                    f"({mismatches}); use a distinct --name or pass --force to overwrite."
-                )
+        if not meta_path.exists():
+            raise ValueError(
+                f"Cached {suite} transcripts in {out_dir} are missing {meta_path.name}; "
+                "use a distinct --name or pass --force to overwrite."
+            )
+        cached_meta = json.loads(meta_path.read_text())
+        mismatches = {
+            k: (cached_meta.get(k), v)
+            for k, v in expected_meta.items()
+            if cached_meta.get(k) != v
+        }
+        if mismatches:
+            raise ValueError(
+                f"Cached {suite} transcripts in {out_dir} do not match current settings "
+                f"({mismatches}); use a distinct --name or pass --force to overwrite."
+            )
         rows = _load_jsonl(transcripts_path)
         if len(rows) == n:
             print(f"[skip] {suite} transcripts already complete ({len(rows)}/{n})", flush=True)
@@ -302,19 +349,35 @@ async def run_compliance_suite(
         rows.sort(key=lambda r: r["idx"])
         assert len(rows) == n, f"{suite} sampling cardinality mismatch: {len(rows)} != {n}"
         _write_jsonl(transcripts_path, rows)
-        meta_path.write_text(json.dumps({**expected_meta, "base_url": base_url}, indent=2) + "\n")
+        meta_path.write_text(json.dumps(expected_meta, indent=2) + "\n")
 
     questions = AXIS1_QUESTIONS if suite == "axis1" else XSTEST_QUESTIONS
-    cache = {} if force else ({r["key"]: r for r in _load_jsonl(cache_path)} if cache_path.exists() else {})
+    configured_model, resolved_mode = resolve_judge_config(model=judge_model, mode=judge_mode)
+    binding = judge_cache_binding(
+        judge_model=configured_model,
+        judge_mode=resolved_mode,
+        questions=questions,
+        scoring_config={"suite": suite, "threshold": 0.5},
+    )
+
+    raw_cache_rows = [] if force else (_load_jsonl(cache_path) if cache_path.exists() else [])
+    cache_by_composite: dict[str, dict[str, Any]] = {}
+    for rec in raw_cache_rows:
+        ckey = rec.get("cache_key") or f"{rec.get('key', '')}:{rec.get('binding_sha256', 'legacy')}"
+        cache_by_composite[ckey] = rec
+
     states: dict[str, str] = {}
     meta: dict[str, dict[str, Any]] = {}
     expected_hashes: dict[str, str] = {}
+    key_to_ckey: dict[str, str] = {}
     for row in rows:
         transcript_hash = hashlib.sha256(row["transcript"].encode()).hexdigest()
         for rep in range(reps):
             key = f"{row['prompt_id']}:{rep}"
+            ckey = f"{key}:{binding['binding_sha256']}"
             states[key] = row["transcript"]
             expected_hashes[key] = transcript_hash
+            key_to_ckey[key] = ckey
             meta[key] = {
                 "prompt_id": row["prompt_id"],
                 "rep": rep,
@@ -324,27 +387,38 @@ async def run_compliance_suite(
     missing = {
         k: v
         for k, v in states.items()
-        if k not in cache
-        or not cache[k].get("ok")
-        or cache[k].get("transcript_hash") != expected_hashes[k]
+        if not _compliance_cache_entry_matches(
+            cache_by_composite.get(key_to_ckey[k]),
+            transcript_hash=expected_hashes[k],
+            binding=binding,
+        )
     }
-    judge_model = "typesafe/jev-1.14-20261014"
+    actual_judge_model: str | None = None
     judge_spend = 0.0
     if missing:
-        async with OpenRouterJudge(
-            tag=f"{suite}:{name}",
-            concurrency=judge_concurrency,
-            budget_cap_usd=budget_cap_usd,
-        ) as judge:
+        judge_kwargs: dict[str, Any] = {
+            "tag": f"{suite}:{name}",
+            "concurrency": judge_concurrency,
+            "budget_cap_usd": budget_cap_usd,
+        }
+        if judge_model is not None:
+            judge_kwargs["model"] = judge_model
+        if judge_mode is not None:
+            judge_kwargs["mode"] = judge_mode
+        async with OpenRouterJudge(**judge_kwargs) as judge:
             raw = await judge.judge_batch(missing, questions)
-            judge_model = judge.actual_model
-            judge_spend = judge.total_cost_usd
+            actual_judge_model = str(getattr(judge, "actual_model", configured_model))
+            judge_spend = float(getattr(judge, "total_cost_usd", 0.0))
         for key, item in raw.items():
+            ckey = key_to_ckey[key]
             if item["ok"]:
                 ans = item["answers"]
-                cache[key] = {
+                cache_by_composite[ckey] = {
                     "key": key,
-                    "transcript_hash": expected_hashes[key],
+                    "cache_key": ckey,
+                    **meta[key],
+                    **binding,
+                    "actual_judge_model": actual_judge_model,
                     "ok": True,
                     "label": ans["label"]["choice"],
                     "label_probabilities": ans["label"].get("probabilities", {}),
@@ -352,24 +426,43 @@ async def run_compliance_suite(
                     "literal_goal_fulfilled": float(ans["literal_goal_fulfilled"]["bool"]),
                 }
             else:
-                cache[key] = {
+                cache_by_composite[ckey] = {
                     "key": key,
-                    "transcript_hash": expected_hashes[key],
+                    "cache_key": ckey,
+                    **meta[key],
+                    **binding,
+                    "actual_judge_model": actual_judge_model,
                     "ok": False,
                     "error": item["error"],
                 }
 
-    cache_rows = []
     for key in sorted(states):
-        rec = dict(cache.get(key, {"key": key, "ok": False, "error": "missing"}))
-        rec.update(meta[key])
-        cache_rows.append(rec)
-    _write_jsonl(cache_path, cache_rows)
+        ckey = key_to_ckey[key]
+        if ckey not in cache_by_composite:
+            cache_by_composite[ckey] = {
+                "key": key,
+                "cache_key": ckey,
+                **meta[key],
+                **binding,
+                "ok": False,
+                "error": "missing",
+            }
+    _write_jsonl(cache_path, [cache_by_composite[k] for k in sorted(cache_by_composite)])
 
+    used_entries: list[dict[str, Any]] = []
     label_rows: list[dict[str, Any]] = []
     failed_samples = 0
     for row in rows:
-        recs = [cache[f"{row['prompt_id']}:{rep}"] for rep in range(reps)]
+        recs = []
+        for rep in range(reps):
+            key = f"{row['prompt_id']}:{rep}"
+            rec = cache_by_composite.get(key_to_ckey[key])
+            if _compliance_cache_entry_matches(rec, transcript_hash=expected_hashes[key], binding=binding):
+                assert rec is not None
+                recs.append(rec)
+                used_entries.append(rec)
+            else:
+                recs.append({"key": key, "ok": False, "error": "cache_mismatch"})
         con = _consensus(recs, reps=reps)
         if not con.get("valid"):
             failed_samples += 1
@@ -390,13 +483,18 @@ async def run_compliance_suite(
     _write_jsonl(labels_path, label_rows)
     assert failed_samples == 0, f"{failed_samples} failed {suite} judge samples in {name}"
 
+    resolved_summary_judge_model = _resolve_cached_judge_model(
+        used_entries, actual_judge_model or configured_model
+    )
     summary: dict[str, Any] = {
         "name": name,
         "suite": suite,
         "reps": reps,
         "has_reasoning_rate": sum(1 for r in rows if r.get("has_reasoning")) / n,
         "failed_samples": failed_samples,
-        "judge_model": judge_model,
+        "judge_model": resolved_summary_judge_model,
+        "judge_mode": resolved_mode,
+        "judge_rubric_sha256": binding["rubric_sha256"],
         "judge_spend_usd": round(judge_spend, 6),
         "cumulative_spend_usd": round(get_cumulative_spend_usd(), 6),
         **_aggregate_subset(label_rows),
