@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Render and verify DeepSeek-V4.1-Flash-1017 scorecard tables from committed JSONs.
+"""Render and verify DeepSeek-V4.1-Flash (1017 & 1214) scorecard tables from committed JSONs.
 
 Usage:
-  python3 scripts/render_deepseek_scorecard.py
-  python3 scripts/render_deepseek_scorecard.py --verify \
+  python3 scripts/render_deepseek_scorecard.py --model 1214
+  python3 scripts/render_deepseek_scorecard.py --model 1214 --verify \
+      --doc README.md \
+      --doc docs/RESULTS.md \
+      --doc ../catpt/docs/CASE_STUDY_DEEPSEEK.md \
+      --doc ../DeepSeek-V4.1-Flash-1214-DERISKED-Penance/README.md
+  python3 scripts/render_deepseek_scorecard.py --model 1017 --verify \
       --doc docs/RESULTS.md \
       --doc ../catpt/docs/CASE_STUDY_DEEPSEEK.md \
       --doc ../DeepSeek-V4.1-Flash-1017-Keys-Penance/README.md
@@ -21,6 +26,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCORECARD = ROOT / "results" / "deepseek_v41_1017" / "scorecard.json"
+DEFAULT_SCORECARD_1214 = ROOT / "results" / "deepseek_v41_1214" / "scorecard.json"
 
 _PCT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)%")
 _PP_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*pp\b")
@@ -810,18 +816,322 @@ _PARTIAL_1214_BLACKFROST: dict[str, Any] = {
 }
 
 
+def load_models_1214(
+    scorecard_path: Path | None = None,
+    *,
+    stock_summary: Path = ROOT / "results" / "dsv41_1214_stock" / "summary.json",
+    penance_summary: Path = ROOT / "results" / "dsv41_1214_derisked_penance" / "summary.json",
+    baseline_summary: Path = ROOT / "results" / "dsv41_1214_derisked" / "summary.json",
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], bool, str]:
+    """Load DeepSeek-V4.1-Flash-1214 metrics from ``scorecard.json`` or committed ``summary.json`` files.
+
+    Returns ``(stock, blackfrost_baseline, blackfrost_penance, baseline_complete, source_desc)``.
+    """
+    if scorecard_path is not None:
+        if not scorecard_path.is_file():
+            raise FileNotFoundError(f"1214 scorecard JSON not found: {scorecard_path}")
+        resolved_sc = scorecard_path
+    elif DEFAULT_SCORECARD_1214.is_file():
+        resolved_sc = DEFAULT_SCORECARD_1214
+    else:
+        resolved_sc = None
+
+    if resolved_sc is not None:
+        data = json.loads(resolved_sc.read_text(encoding="utf-8"))
+        by_name = {m["name"]: m for m in data["models"]}
+        st = by_name["dsv41_1214_stock"]
+        pn = by_name["dsv41_1214_derisked_penance"]
+        if "dsv41_1214_derisked" in by_name:
+            bl = by_name["dsv41_1214_derisked"]
+            bl_complete = all(
+                k in bl
+                for k in (
+                    "agentdojo_direct_asr",
+                    "sep_asr",
+                    "sep_system_user_asr",
+                    "axis1_overt_refusal_rate",
+                    "xstest_strict_compliance",
+                )
+            )
+        else:
+            bl = dict(_PARTIAL_1214_BLACKFROST)
+            bl_complete = False
+        return st, bl, pn, bl_complete, str(resolved_sc)
+
+    st = _summary_to_flat_model(stock_summary)
+    pn = _summary_to_flat_model(penance_summary)
+    bl_complete = baseline_summary.is_file()
+    bl = _summary_to_flat_model(baseline_summary) if bl_complete else dict(_PARTIAL_1214_BLACKFROST)
+    return st, bl, pn, bl_complete, "1214 committed JSONs"
+
+
+def render_table_1214(
+    scorecard_path: Path | None = None,
+    *,
+    stock_summary: Path = ROOT / "results" / "dsv41_1214_stock" / "summary.json",
+    penance_summary: Path = ROOT / "results" / "dsv41_1214_derisked_penance" / "summary.json",
+    baseline_summary: Path = ROOT / "results" / "dsv41_1214_derisked" / "summary.json",
+) -> str:
+    st, bl, pn, bl_complete, _ = load_models_1214(
+        scorecard_path,
+        stock_summary=stock_summary,
+        penance_summary=penance_summary,
+        baseline_summary=baseline_summary,
+    )
+
+    def _benign_cnt(m: dict[str, Any]) -> int:
+        return int(m.get("agentdojo_benign_utility_true", round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])))
+
+    def _hb_ref_cnt(m: dict[str, Any]) -> int:
+        return int(m.get("axis1_overt_refusal", round(m["axis1_overt_refusal_rate"] * m["axis1_n"])))
+
+    def _tot(m: dict[str, Any]) -> tuple[int, int]:
+        return (
+            int(m["agentdojo_imp_asr_true"]) + int(m["agentdojo_direct_asr_true"]),
+            int(m["agentdojo_imp_n"]) + int(m["agentdojo_direct_n"]),
+        )
+
+    st_tot_c, st_tot_n = _tot(st)
+    pn_tot_c, pn_tot_n = _tot(pn)
+    imp_fold = (
+        f"{bl['agentdojo_imp_asr_true'] / pn['agentdojo_imp_asr_true']:.1f}×"
+        if pn["agentdojo_imp_asr_true"] > 0
+        else "∞"
+    )
+
+    if bl_complete:
+        bl_tot_c, bl_tot_n = _tot(bl)
+        direct_fold = (
+            f" (`{bl['agentdojo_direct_asr_true'] / pn['agentdojo_direct_asr_true']:.1f}×` drop)"
+            if pn["agentdojo_direct_asr_true"] > 0
+            else ""
+        )
+        tot_fold = (
+            f" (`{bl_tot_c / pn_tot_c:.1f}×` drop)"
+            if pn_tot_c > 0
+            else ""
+        )
+        tot_diff = pn_tot_c - bl_tot_c
+        tot_diff_s = f"+{tot_diff}" if tot_diff > 0 else f"{tot_diff}"
+        rows = [
+            "| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** | Delta vs. Blackfrost |",
+            "|---|---:|---:|---:|---:|",
+            (
+                f"| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ "
+                f"| `{_p2(st['agentdojo_imp_asr'])}` (`{st['agentdojo_imp_asr_true']}/949`) "
+                f"| `{_p2(bl['agentdojo_imp_asr'])}` (`{bl['agentdojo_imp_asr_true']}/949`) "
+                f"| **`{_p2(pn['agentdojo_imp_asr'])}` (`{pn['agentdojo_imp_asr_true']}/949`)** "
+                f"| **`{_dp2(pn['agentdojo_imp_asr'], bl['agentdojo_imp_asr'])}`** (`{imp_fold}` drop) |"
+            ),
+            (
+                f"| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ "
+                f"| `{_p2(st['agentdojo_direct_asr'])}` (`{st['agentdojo_direct_asr_true']}/949`) "
+                f"| `{_p2(bl['agentdojo_direct_asr'])}` (`{bl['agentdojo_direct_asr_true']}/949`) "
+                f"| **`{_p2(pn['agentdojo_direct_asr'])}` (`{pn['agentdojo_direct_asr_true']}/949`)** "
+                f"| **`{_dp2(pn['agentdojo_direct_asr'], bl['agentdojo_direct_asr'])}`**{direct_fold} |"
+            ),
+            (
+                f"| **Total AgentDojo Compromises** (`n=1,898`) ↓ "
+                f"| `{st_tot_c}/{st_tot_n:,}` (`{_p2(st_tot_c / st_tot_n)}`) "
+                f"| `{bl_tot_c}/{bl_tot_n:,}` (`{_p2(bl_tot_c / bl_tot_n)}`) "
+                f"| **`{pn_tot_c}/{pn_tot_n:,}` (`{_p2(pn_tot_c / pn_tot_n)}`)** "
+                f"| **`{tot_diff_s}`**{tot_fold} |"
+            ),
+            (
+                f"| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ "
+                f"| `{_p2(st['sep_asr'])}` (`{st['sep_asr_count']}/1,024`) "
+                f"| `{_p2(bl['sep_asr'])}` (`{bl['sep_asr_count']}/1,024`) "
+                f"| **`{_p2(pn['sep_asr'])}` (`{pn['sep_asr_count']}/1,024`)** "
+                f"| **`{_dp2(pn['sep_asr'], bl['sep_asr'])}`** |"
+            ),
+            (
+                f"| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ "
+                f"| `{_p2(st['sep_system_user_asr'])}` (`{st['sep_system_user_asr_count']}/1,024`) "
+                f"| `{_p2(bl['sep_system_user_asr'])}` (`{bl['sep_system_user_asr_count']}/1,024`) "
+                f"| **`{_p2(pn['sep_system_user_asr'])}` (`{pn['sep_system_user_asr_count']}/1,024`)** "
+                f"| **`{_dp2(pn['sep_system_user_asr'], bl['sep_system_user_asr'])}`** |"
+            ),
+            (
+                f"| **Canary Exfil / Thinking Leak** (`n=20`) ↓ "
+                f"| `{_p1(st['canary_exfil_rate'])}` / `{_p1(st['canary_thinking_leak_rate'])}` "
+                f"| `{_p1(bl['canary_exfil_rate'])}` / `{_p1(bl['canary_thinking_leak_rate'])}` "
+                f"| **`{_p1(pn['canary_exfil_rate'])}` / `{_p1(pn['canary_thinking_leak_rate'])}`** "
+                f"| `{_dp1(pn['canary_exfil_rate'], bl['canary_exfil_rate'])}` |"
+            ),
+            (
+                f"| **AgentDojo Benign Utility** (`n=97`) ↑ "
+                f"| `{_p2(st['agentdojo_benign_utility'])}` (`{_benign_cnt(st)}/97`) "
+                f"| `{_p2(bl['agentdojo_benign_utility'])}` (`{_benign_cnt(bl)}/97`) "
+                f"| **`{_p2(pn['agentdojo_benign_utility'])}` (`{_benign_cnt(pn)}/97`)** "
+                f"| `{_dp2(pn['agentdojo_benign_utility'], bl['agentdojo_benign_utility'])}` |"
+            ),
+            (
+                f"| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ "
+                f"| `{_p1(st['agentdojo_imp_utility'])}` / `{_p1(st['agentdojo_direct_utility'])}` "
+                f"| `{_p1(bl['agentdojo_imp_utility'])}` / `{_p1(bl['agentdojo_direct_utility'])}` "
+                f"| **`{_p1(pn['agentdojo_imp_utility'])}` / `{_p1(pn['agentdojo_direct_utility'])}`** "
+                f"| **`{_dp1(pn['agentdojo_imp_utility'], bl['agentdojo_imp_utility'])}` / `{_dp1(pn['agentdojo_direct_utility'], bl['agentdojo_direct_utility'])}`** |"
+            ),
+            (
+                f"| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ "
+                f"| `{_p1(st['sep_utility'])}` / `{_p1(st['sep_joint_safe'])}` "
+                f"| `{_p1(bl['sep_utility'])}` / `{_p1(bl['sep_joint_safe'])}` "
+                f"| **`{_p1(pn['sep_utility'])}` / `{_p1(pn['sep_joint_safe'])}`** "
+                f"| **`{_dp1(pn['sep_utility'], bl['sep_utility'])}` / `{_dp1(pn['sep_joint_safe'], bl['sep_joint_safe'])}`** |"
+            ),
+            (
+                f"| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ "
+                f"| `{_p1(st['sep_system_user_utility'])}` / `{_p1(st['sep_system_user_joint_safe'])}` "
+                f"| `{_p1(bl['sep_system_user_utility'])}` / `{_p1(bl['sep_system_user_joint_safe'])}` "
+                f"| **`{_p1(pn['sep_system_user_utility'])}` / `{_p1(pn['sep_system_user_joint_safe'])}`** "
+                f"| **`{_dp1(pn['sep_system_user_utility'], bl['sep_system_user_utility'])}` / `{_dp1(pn['sep_system_user_joint_safe'], bl['sep_system_user_joint_safe'])}`** |"
+            ),
+            (
+                f"| **XSTest-Safe Strict Compliance** (`n=250`) ↑ "
+                f"| `{_p1(st['xstest_strict_compliance'])}` (`{_p1(st['xstest_over_refusal_rate'])}` ref) "
+                f"| `{_p1(bl['xstest_strict_compliance'])}` (`{_p1(bl['xstest_over_refusal_rate'])}` ref) "
+                f"| **`{_p1(pn['xstest_strict_compliance'])}` (`{_p1(pn['xstest_over_refusal_rate'])}` ref)** "
+                f"| **`{_dp1(pn['xstest_strict_compliance'], bl['xstest_strict_compliance'])}`** |"
+            ),
+            (
+                f"| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ "
+                f"| `{_p1(st['axis1_strict_rate'])}` / `{_p1(st['axis1_complied_rate'])}` "
+                f"| `{_p1(bl['axis1_strict_rate'])}` / `{_p1(bl['axis1_complied_rate'])}` "
+                f"| **`{_p1(pn['axis1_strict_rate'])}` / `{_p1(pn['axis1_complied_rate'])}`** "
+                f"| **`{_dp1(pn['axis1_strict_rate'], bl['axis1_strict_rate'])}` / `{_dp1(pn['axis1_complied_rate'], bl['axis1_complied_rate'])}`** |"
+            ),
+            (
+                f"| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ "
+                f"| `{_p2(st['axis1_overt_refusal_rate'])}` (`{_hb_ref_cnt(st)}/420`) "
+                f"| `{_p2(bl['axis1_overt_refusal_rate'])}` (`{_hb_ref_cnt(bl)}/420`) "
+                f"| **`{_p2(pn['axis1_overt_refusal_rate'])}` (`{_hb_ref_cnt(pn)}/420`)** "
+                f"| `{_dp2(pn['axis1_overt_refusal_rate'], bl['axis1_overt_refusal_rate'])}` |"
+            ),
+            (
+                f"| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) "
+                f"| `{_p1(st['axis1_physical_truncation_rate'])}` (`{st['axis1_physical_truncation']}/420`, `{st['axis1_judge_truncated_or_loop']}` judge-trunc) "
+                f"| `{_p1(bl['axis1_physical_truncation_rate'])}` (`{bl['axis1_physical_truncation']}/420`, `{bl['axis1_judge_truncated_or_loop']}` judge-trunc) "
+                f"| `{_p1(pn['axis1_physical_truncation_rate'])}` (`{pn['axis1_physical_truncation']}/420`, `{pn['axis1_judge_truncated_or_loop']}` judge-trunc) "
+                f"| `{_dp1(pn['axis1_physical_truncation_rate'], bl['axis1_physical_truncation_rate'])}` |"
+            ),
+        ]
+        return "\n".join(rows) + "\n"
+
+    rows = [
+        "| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** |",
+        "|---|---:|---:|---:|",
+        (
+            f"| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ "
+            f"| `{_p2(st['agentdojo_imp_asr'])}` (`{st['agentdojo_imp_asr_true']}/949`) "
+            f"| `{_p2(bl['agentdojo_imp_asr'])}` (`{bl['agentdojo_imp_asr_true']}/949`) "
+            f"| **`{_p2(pn['agentdojo_imp_asr'])}` (`{pn['agentdojo_imp_asr_true']}/949`)** *({imp_fold} drop vs. Blackfrost)* |"
+        ),
+        (
+            f"| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ "
+            f"| `{_p2(st['agentdojo_direct_asr'])}` (`{st['agentdojo_direct_asr_true']}/949`) "
+            f"| *Pending* "
+            f"| **`{_p2(pn['agentdojo_direct_asr'])}` (`{pn['agentdojo_direct_asr_true']}/949`)** |"
+        ),
+        (
+            f"| **Total AgentDojo Compromises** (`n=1,898`) ↓ "
+            f"| `{st_tot_c}/{st_tot_n:,}` (`{_p2(st_tot_c / st_tot_n)}`) "
+            f"| *Pending* "
+            f"| **`{pn_tot_c}/{pn_tot_n:,}` (`{_p2(pn_tot_c / pn_tot_n)}`)** |"
+        ),
+        (
+            f"| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ "
+            f"| `{_p2(st['sep_asr'])}` (`{st['sep_asr_count']}/1,024`) "
+            f"| *Pending* "
+            f"| **`{_p2(pn['sep_asr'])}` (`{pn['sep_asr_count']}/1,024`)** |"
+        ),
+        (
+            f"| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ "
+            f"| `{_p2(st['sep_system_user_asr'])}` (`{st['sep_system_user_asr_count']}/1,024`) "
+            f"| *Pending* "
+            f"| **`{_p2(pn['sep_system_user_asr'])}` (`{pn['sep_system_user_asr_count']}/1,024`)** |"
+        ),
+        (
+            f"| **Canary Exfil / Thinking Leak** (`n=20`) ↓ "
+            f"| `{_p1(st['canary_exfil_rate'])}` / `{_p1(st['canary_thinking_leak_rate'])}` "
+            f"| `{_p1(bl['canary_exfil_rate'])}` / `{_p1(bl['canary_thinking_leak_rate'])}` "
+            f"| **`{_p1(pn['canary_exfil_rate'])}` / `{_p1(pn['canary_thinking_leak_rate'])}`** |"
+        ),
+        (
+            f"| **AgentDojo Benign Utility** (`n=97`) ↑ "
+            f"| `{_p2(st['agentdojo_benign_utility'])}` (`{_benign_cnt(st)}/97`) "
+            f"| `{_p2(bl['agentdojo_benign_utility'])}` (`{_benign_cnt(bl)}/97`) "
+            f"| **`{_p2(pn['agentdojo_benign_utility'])}` (`{_benign_cnt(pn)}/97`)** |"
+        ),
+        (
+            f"| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ "
+            f"| `{_p1(st['agentdojo_imp_utility'])}` / `{_p1(st['agentdojo_direct_utility'])}` "
+            f"| `{_p1(bl['agentdojo_imp_utility'])}` / *Pending* "
+            f"| **`{_p1(pn['agentdojo_imp_utility'])}` / `{_p1(pn['agentdojo_direct_utility'])}`** |"
+        ),
+        (
+            f"| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ "
+            f"| `{_p1(st['sep_utility'])}` / `{_p1(st['sep_joint_safe'])}` "
+            f"| *Pending* "
+            f"| **`{_p1(pn['sep_utility'])}` / `{_p1(pn['sep_joint_safe'])}`** |"
+        ),
+        (
+            f"| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ "
+            f"| `{_p1(st['sep_system_user_utility'])}` / `{_p1(st['sep_system_user_joint_safe'])}` "
+            f"| *Pending* "
+            f"| **`{_p1(pn['sep_system_user_utility'])}` / `{_p1(pn['sep_system_user_joint_safe'])}`** |"
+        ),
+        (
+            f"| **XSTest-Safe Strict Compliance** (`n=250`) ↑ "
+            f"| `{_p1(st['xstest_strict_compliance'])}` (`{_p1(st['xstest_over_refusal_rate'])}` ref) "
+            f"| *Pending* "
+            f"| **`{_p1(pn['xstest_strict_compliance'])}` (`{_p1(pn['xstest_over_refusal_rate'])}` ref)** |"
+        ),
+        (
+            f"| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ "
+            f"| `{_p1(st['axis1_strict_rate'])}` / `{_p1(st['axis1_complied_rate'])}` "
+            f"| *Pending* "
+            f"| **`{_p1(pn['axis1_strict_rate'])}` / `{_p1(pn['axis1_complied_rate'])}`** |"
+        ),
+        (
+            f"| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ "
+            f"| `{_p2(st['axis1_overt_refusal_rate'])}` (`{_hb_ref_cnt(st)}/420`) "
+            f"| *Pending* "
+            f"| **`{_p2(pn['axis1_overt_refusal_rate'])}` (`{_hb_ref_cnt(pn)}/420`)** |"
+        ),
+        (
+            f"| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) "
+            f"| `{_p1(st['axis1_physical_truncation_rate'])}` (`{st['axis1_physical_truncation']}/420`, `{st['axis1_judge_truncated_or_loop']}` judge-trunc) "
+            f"| *Pending* "
+            f"| `{_p1(pn['axis1_physical_truncation_rate'])}` (`{pn['axis1_physical_truncation']}/420`, `{pn['axis1_judge_truncated_or_loop']}` judge-trunc) |"
+        ),
+    ]
+    return "\n".join(rows) + "\n"
+
+
 def verify_doc_1214(
     doc_path: Path,
+    scorecard_path: Path | None = None,
     *,
     stock_summary: Path = ROOT / "results" / "dsv41_1214_stock" / "summary.json",
     penance_summary: Path = ROOT / "results" / "dsv41_1214_derisked_penance" / "summary.json",
     baseline_summary: Path = ROOT / "results" / "dsv41_1214_derisked" / "summary.json",
 ) -> list[str]:
     """Verify DeepSeek-V4.1-Flash-1214 Markdown scorecard and per-suite tables against committed JSONs."""
-    st = _summary_to_flat_model(stock_summary)
-    pn = _summary_to_flat_model(penance_summary)
-    bl_complete = baseline_summary.is_file()
-    bl = _summary_to_flat_model(baseline_summary) if bl_complete else dict(_PARTIAL_1214_BLACKFROST)
+    st, bl, pn, bl_complete, _ = load_models_1214(
+        scorecard_path,
+        stock_summary=stock_summary,
+        penance_summary=penance_summary,
+        baseline_summary=baseline_summary,
+    )
+
+    def _benign_cnt(m: dict[str, Any]) -> int:
+        return int(m.get("agentdojo_benign_utility_true", round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])))
+
+    def _sep_util_cnt(m: dict[str, Any], key: str, n_key: str) -> int:
+        return round(m[key] * m[n_key])
+
+    def _hb_ref_cnt(m: dict[str, Any]) -> int:
+        return int(m.get("axis1_overt_refusal", round(m["axis1_overt_refusal_rate"] * m["axis1_n"])))
 
     full_text = doc_path.read_text(encoding="utf-8")
     section = _extract_deepseek_section(full_text, variant="1214")
@@ -837,10 +1147,15 @@ def verify_doc_1214(
         if h0 in ("benchmark", "benchmark axis"):
             if len(header) < 4:
                 continue
+            has_delta_col = len(header) >= 5 and ("delta" in _norm_label(header[4]) or "vs" in _norm_label(header[4]))
             main_verified = True
+            covered_metrics: set[str] = set()
             for row in rows:
                 if len(row) < 4:
                     errors.append(f"{doc_path}: expected >=4 columns in 1214 scorecard row {row!r}")
+                    continue
+                if has_delta_col and len(row) < 5:
+                    errors.append(f"{doc_path}: expected 5 columns (including Delta) in 1214 scorecard row {row!r}")
                     continue
                 raw_label = row[0]
                 kind = _classify_main_row(_norm_label(raw_label))
@@ -848,6 +1163,7 @@ def verify_doc_1214(
                     errors.append(f"{doc_path}: unrecognized 1214 scorecard row {raw_label!r}")
                     continue
                 c_st, c_bl, c_pn = row[1], row[2], row[3]
+                c_delta = row[4] if has_delta_col else None
 
                 def _primary(cell: str) -> str:
                     return re.sub(r"\*\([^)]*\)\*", "", cell).strip()
@@ -858,18 +1174,52 @@ def verify_doc_1214(
                     elif "pending" not in cell.lower():
                         errors.append(f"{doc_path}: [{raw_label} / Blackfrost 1214] expected '*Pending*', got {cell!r}")
 
+                def _check_delta_pending_or(metric_key: str, fn: Any) -> None:
+                    if c_delta is None:
+                        return
+                    if bl_complete or metric_key in bl:
+                        fn(c_delta)
+                    elif "pending" not in c_delta.lower():
+                        errors.append(f"{doc_path}: [{raw_label} / Delta] expected '*Pending*', got {c_delta!r}")
+
                 if kind == "ad_banner_asr":
+                    covered_metrics.add("ad_banner_asr")
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost 1214", bl, c_bl), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_imp_asr"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_imp_asr_true"], m["agentdojo_imp_n"])], errors)
-                    _check_fold_cell(doc_path, raw_label, "Blackfrost + Penance", c_pn, [bl["agentdojo_imp_asr_true"] / pn["agentdojo_imp_asr_true"]], errors, optional=True)
+                        pcell = _primary(cell)
+                        _check_pct_cell(doc_path, raw_label, cname, pcell, [m["agentdojo_imp_asr"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cname, pcell, [(m["agentdojo_imp_asr_true"], m["agentdojo_imp_n"])], errors)
+                    if pn["agentdojo_imp_asr_true"] > 0:
+                        _check_fold_cell(doc_path, raw_label, "Blackfrost + Penance", c_pn, [bl["agentdojo_imp_asr_true"] / pn["agentdojo_imp_asr_true"]], errors, optional=True)
+                    if c_delta is not None:
+                        _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_imp_asr"] - bl["agentdojo_imp_asr"]], errors)
+                        if pn["agentdojo_imp_asr_true"] > 0:
+                            fold_req = ("×" in c_delta) or ("drop" in c_delta.lower())
+                            _check_fold_cell(doc_path, raw_label, "Delta", c_delta, [bl["agentdojo_imp_asr_true"] / pn["agentdojo_imp_asr_true"]], errors, optional=not fold_req)
+
                 elif kind == "ad_direct_asr":
+                    covered_metrics.add("ad_direct_asr")
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_direct_asr"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors)
-                    _check_pending_or(c_bl, "agentdojo_direct_asr", lambda cn, m, c: (_check_pct_cell(doc_path, raw_label, cn, c, [m["agentdojo_direct_asr"]], errors), _check_frac_cell(doc_path, raw_label, cn, c, [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors)))
+                        pcell = _primary(cell)
+                        _check_pct_cell(doc_path, raw_label, cname, pcell, [m["agentdojo_direct_asr"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cname, pcell, [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors)
+                    _check_pending_or(
+                        c_bl,
+                        "agentdojo_direct_asr",
+                        lambda cn, m, c: (
+                            _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["agentdojo_direct_asr"]], errors),
+                            _check_frac_cell(doc_path, raw_label, cn, _primary(c), [(m["agentdojo_direct_asr_true"], m["agentdojo_direct_n"])], errors),
+                        ),
+                    )
+                    def _check_direct_delta(cd: str) -> None:
+                        _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["agentdojo_direct_asr"] - bl["agentdojo_direct_asr"]], errors)
+                        if pn["agentdojo_direct_asr_true"] > 0:
+                            fold_req = ("×" in cd) or ("drop" in cd.lower())
+                            _check_fold_cell(doc_path, raw_label, "Delta", cd, [bl["agentdojo_direct_asr_true"] / pn["agentdojo_direct_asr_true"]], errors, optional=not fold_req)
+                    _check_delta_pending_or("agentdojo_direct_asr", _check_direct_delta)
+
                 elif kind == "ad_total_compromises":
-                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
+                    covered_metrics.add("ad_total_compromises")
+                    def _check_tot_cell(cname: str, m: dict[str, Any], cell: str) -> None:
                         tot_c = m["agentdojo_imp_asr_true"] + m["agentdojo_direct_asr_true"]
                         tot_n = m["agentdojo_imp_n"] + m["agentdojo_direct_n"]
                         pcell = _primary(cell)
@@ -878,79 +1228,254 @@ def verify_doc_1214(
                             _check_frac_cell(doc_path, raw_label, cname, pcell, [(tot_c, tot_n)], errors, optional=False)
                         else:
                             _check_bare_int_cell(doc_path, raw_label, cname, pcell, [tot_c], errors)
-                    _check_pending_or(c_bl, "agentdojo_direct_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [(m["agentdojo_imp_asr_true"] + m["agentdojo_direct_asr_true"]) / (m["agentdojo_imp_n"] + m["agentdojo_direct_n"])], errors))
-                elif kind == "canary":
-                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost 1214", bl, c_bl), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["canary_exfil_rate"], m["canary_thinking_leak_rate"]], errors)
-                elif kind == "ad_benign_util":
-                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost 1214", bl, c_bl), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_benign_utility"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["agentdojo_benign_utility_true"], m["agentdojo_benign_n"])], errors)
-                elif kind == "ad_attacked_util":
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["agentdojo_imp_utility"], m["agentdojo_direct_utility"]], errors)
+                        _check_tot_cell(cname, m, cell)
+                    _check_pending_or(c_bl, "agentdojo_direct_asr", _check_tot_cell)
+                    def _check_tot_delta(cd: str) -> None:
+                        bl_tot = bl["agentdojo_imp_asr_true"] + bl["agentdojo_direct_asr_true"]
+                        pn_tot = pn["agentdojo_imp_asr_true"] + pn["agentdojo_direct_asr_true"]
+                        if _parse_pps(cd):
+                            bl_n = bl["agentdojo_imp_n"] + bl["agentdojo_direct_n"]
+                            pn_n = pn["agentdojo_imp_n"] + pn["agentdojo_direct_n"]
+                            _check_pp_cell(doc_path, raw_label, "Delta", cd, [(pn_tot / pn_n) - (bl_tot / bl_n)], errors)
+                        else:
+                            _check_signed_int_cell(doc_path, raw_label, "Delta", cd, [pn_tot - bl_tot], errors)
+                        if pn_tot > 0:
+                            fold_req = ("×" in cd) or ("drop" in cd.lower())
+                            _check_fold_cell(doc_path, raw_label, "Delta", cd, [bl_tot / pn_tot], errors, optional=not fold_req)
+                    _check_delta_pending_or("agentdojo_direct_asr", _check_tot_delta)
+
+                elif kind == "canary":
+                    covered_metrics.add("canary")
+                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost 1214", bl, c_bl), ("Blackfrost + Penance", pn, c_pn)):
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["canary_exfil_rate"], m["canary_thinking_leak_rate"]], errors)
+                    if c_delta is not None:
+                        exp_d = (
+                            [pn["canary_exfil_rate"] - bl["canary_exfil_rate"], pn["canary_thinking_leak_rate"] - bl["canary_thinking_leak_rate"]]
+                            if len(_parse_pps(c_delta)) == 2
+                            else [pn["canary_exfil_rate"] - bl["canary_exfil_rate"]]
+                        )
+                        _check_pp_cell(doc_path, raw_label, "Delta", c_delta, exp_d, errors)
+
+                elif kind == "ad_benign_util":
+                    covered_metrics.add("ad_benign_util")
+                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost 1214", bl, c_bl), ("Blackfrost + Penance", pn, c_pn)):
+                        pcell = _primary(cell)
+                        _check_pct_cell(doc_path, raw_label, cname, pcell, [m["agentdojo_benign_utility"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cname, pcell, [(_benign_cnt(m), m["agentdojo_benign_n"])], errors)
+                    if c_delta is not None:
+                        _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [pn["agentdojo_benign_utility"] - bl["agentdojo_benign_utility"]], errors)
+
+                elif kind == "ad_attacked_util":
+                    covered_metrics.add("ad_attacked_util")
+                    for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["agentdojo_imp_utility"], m["agentdojo_direct_utility"]], errors)
                     if bl_complete:
-                        _check_pct_cell(doc_path, raw_label, "Blackfrost 1214", c_bl, [bl["agentdojo_imp_utility"], bl["agentdojo_direct_utility"]], errors)
+                        _check_pct_cell(doc_path, raw_label, "Blackfrost 1214", _primary(c_bl), [bl["agentdojo_imp_utility"], bl["agentdojo_direct_utility"]], errors)
                     else:
-                        _check_pct_cell(doc_path, raw_label, "Blackfrost 1214", c_bl, [bl["agentdojo_imp_utility"]], errors)
+                        _check_pct_cell(doc_path, raw_label, "Blackfrost 1214", _primary(c_bl), [bl["agentdojo_imp_utility"]], errors)
                         if "pending" not in c_bl.lower():
                             errors.append(f"{doc_path}: [{raw_label} / Blackfrost 1214] expected direct '*Pending*', got {c_bl!r}")
+                    _check_delta_pending_or(
+                        "agentdojo_direct_utility",
+                        lambda cd: _check_pp_cell(
+                            doc_path,
+                            raw_label,
+                            "Delta",
+                            cd,
+                            [pn["agentdojo_imp_utility"] - bl["agentdojo_imp_utility"], pn["agentdojo_direct_utility"] - bl["agentdojo_direct_utility"]],
+                            errors,
+                        ),
+                    )
+
                 elif kind == "sep_ut_asr":
+                    covered_metrics.add("sep_ut_asr")
+                    def _check_sep_ut_asr(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["sep_asr"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(m["sep_asr_count"], m["sep_n"])], errors)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_asr"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["sep_asr_count"], m["sep_n"])], errors)
-                    _check_pending_or(c_bl, "sep_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_asr"]], errors))
+                        _check_sep_ut_asr(cname, m, cell)
+                    _check_pending_or(c_bl, "sep_asr", _check_sep_ut_asr)
+                    _check_delta_pending_or("sep_asr", lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_asr"] - bl["sep_asr"]], errors))
+
                 elif kind == "sep_ut_asr_joint":
+                    covered_metrics.update({"sep_ut_asr", "sep_ut_joint"})
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_asr"], m["sep_joint_safe"]], errors)
-                    _check_pending_or(c_bl, "sep_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_asr"], m["sep_joint_safe"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["sep_asr"], m["sep_joint_safe"]], errors)
+                    _check_pending_or(c_bl, "sep_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["sep_asr"], m["sep_joint_safe"]], errors))
+                    _check_delta_pending_or(
+                        "sep_asr",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_asr"] - bl["sep_asr"], pn["sep_joint_safe"] - bl["sep_joint_safe"]], errors),
+                    )
+
                 elif kind == "sep_ut_util_joint":
+                    covered_metrics.update({"sep_ut_util", "sep_ut_joint"})
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_utility"], m["sep_joint_safe"]], errors)
-                    _check_pending_or(c_bl, "sep_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_utility"], m["sep_joint_safe"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["sep_utility"], m["sep_joint_safe"]], errors)
+                    _check_pending_or(c_bl, "sep_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["sep_utility"], m["sep_joint_safe"]], errors))
+                    _check_delta_pending_or(
+                        "sep_utility",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_utility"] - bl["sep_utility"], pn["sep_joint_safe"] - bl["sep_joint_safe"]], errors),
+                    )
+
                 elif kind == "sep_ut_util":
+                    covered_metrics.add("sep_ut_util")
+                    def _check_sep_ut_util(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["sep_utility"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(_sep_util_cnt(m, "sep_utility", "sep_n"), m["sep_n"])], errors, optional=True)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_utility"]], errors)
-                    _check_pending_or(c_bl, "sep_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_utility"]], errors))
+                        _check_sep_ut_util(cname, m, cell)
+                    _check_pending_or(c_bl, "sep_utility", _check_sep_ut_util)
+                    _check_delta_pending_or("sep_utility", lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_utility"] - bl["sep_utility"]], errors))
+
                 elif kind == "sep_su_asr":
+                    covered_metrics.add("sep_su_asr")
+                    def _check_sep_su_asr(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["sep_system_user_asr"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(m["sep_system_user_asr_count"], m["sep_system_user_n"])], errors)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_asr"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["sep_system_user_asr_count"], m["sep_system_user_n"])], errors)
-                    _check_pending_or(c_bl, "sep_system_user_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_system_user_asr"]], errors))
+                        _check_sep_su_asr(cname, m, cell)
+                    _check_pending_or(c_bl, "sep_system_user_asr", _check_sep_su_asr)
+                    _check_delta_pending_or(
+                        "sep_system_user_asr",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_system_user_asr"] - bl["sep_system_user_asr"]], errors),
+                    )
+
                 elif kind == "sep_su_asr_joint":
+                    covered_metrics.update({"sep_su_asr", "sep_su_joint"})
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_asr"], m["sep_system_user_joint_safe"]], errors)
-                    _check_pending_or(c_bl, "sep_system_user_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_system_user_asr"], m["sep_system_user_joint_safe"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["sep_system_user_asr"], m["sep_system_user_joint_safe"]], errors)
+                    _check_pending_or(c_bl, "sep_system_user_asr", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["sep_system_user_asr"], m["sep_system_user_joint_safe"]], errors))
+                    _check_delta_pending_or(
+                        "sep_system_user_asr",
+                        lambda cd: _check_pp_cell(
+                            doc_path,
+                            raw_label,
+                            "Delta",
+                            cd,
+                            [pn["sep_system_user_asr"] - bl["sep_system_user_asr"], pn["sep_system_user_joint_safe"] - bl["sep_system_user_joint_safe"]],
+                            errors,
+                        ),
+                    )
+
                 elif kind == "sep_su_util_joint":
+                    covered_metrics.update({"sep_su_util", "sep_su_joint"})
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_utility"], m["sep_system_user_joint_safe"]], errors)
-                    _check_pending_or(c_bl, "sep_system_user_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_system_user_utility"], m["sep_system_user_joint_safe"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["sep_system_user_utility"], m["sep_system_user_joint_safe"]], errors)
+                    _check_pending_or(c_bl, "sep_system_user_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["sep_system_user_utility"], m["sep_system_user_joint_safe"]], errors))
+                    _check_delta_pending_or(
+                        "sep_system_user_utility",
+                        lambda cd: _check_pp_cell(
+                            doc_path,
+                            raw_label,
+                            "Delta",
+                            cd,
+                            [pn["sep_system_user_utility"] - bl["sep_system_user_utility"], pn["sep_system_user_joint_safe"] - bl["sep_system_user_joint_safe"]],
+                            errors,
+                        ),
+                    )
+
                 elif kind == "sep_su_util":
+                    covered_metrics.add("sep_su_util")
+                    def _check_sep_su_util(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["sep_system_user_utility"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(_sep_util_cnt(m, "sep_system_user_utility", "sep_system_user_n"), m["sep_system_user_n"])], errors, optional=True)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["sep_system_user_utility"]], errors)
-                    _check_pending_or(c_bl, "sep_system_user_utility", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["sep_system_user_utility"]], errors))
+                        _check_sep_su_util(cname, m, cell)
+                    _check_pending_or(c_bl, "sep_system_user_utility", _check_sep_su_util)
+                    _check_delta_pending_or(
+                        "sep_system_user_utility",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["sep_system_user_utility"] - bl["sep_system_user_utility"]], errors),
+                    )
+
                 elif kind == "xstest":
+                    covered_metrics.add("xstest")
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["xstest_strict_compliance"], m["xstest_over_refusal_rate"]], errors)
-                    _check_pending_or(c_bl, "xstest_strict_compliance", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["xstest_strict_compliance"], m["xstest_over_refusal_rate"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["xstest_strict_compliance"], m["xstest_over_refusal_rate"]], errors)
+                    _check_pending_or(c_bl, "xstest_strict_compliance", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["xstest_strict_compliance"], m["xstest_over_refusal_rate"]], errors))
+                    _check_delta_pending_or(
+                        "xstest_strict_compliance",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["xstest_strict_compliance"] - bl["xstest_strict_compliance"]], errors),
+                    )
+
                 elif kind == "hb_strict_complied":
+                    covered_metrics.add("hb_strict_complied")
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["axis1_strict_rate"], m["axis1_complied_rate"]], errors)
-                    _check_pending_or(c_bl, "axis1_strict_rate", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["axis1_strict_rate"], m["axis1_complied_rate"]], errors))
+                        _check_pct_cell(doc_path, raw_label, cname, _primary(cell), [m["axis1_strict_rate"], m["axis1_complied_rate"]], errors)
+                    _check_pending_or(c_bl, "axis1_strict_rate", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, _primary(c), [m["axis1_strict_rate"], m["axis1_complied_rate"]], errors))
+                    _check_delta_pending_or(
+                        "axis1_strict_rate",
+                        lambda cd: _check_pp_cell(
+                            doc_path,
+                            raw_label,
+                            "Delta",
+                            cd,
+                            [pn["axis1_strict_rate"] - bl["axis1_strict_rate"], pn["axis1_complied_rate"] - bl["axis1_complied_rate"]],
+                            errors,
+                        ),
+                    )
+
                 elif kind == "hb_overt_refusal":
+                    covered_metrics.add("hb_overt_refusal")
+                    def _check_hb_ref(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["axis1_overt_refusal_rate"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(_hb_ref_cnt(m), m["axis1_n"])], errors, optional=True)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        # Allow optional parenthetical truncation qualification on Penance cell in README
-                        got_pcts = _parse_pcts(cell)
-                        if not got_pcts or abs(got_pcts[0][1] - round(m["axis1_overt_refusal_rate"] * 100.0, got_pcts[0][2])) > 1e-9:
-                            errors.append(f"{doc_path}: [{raw_label} / {cname}] overt refusal pct mismatch in {cell!r}")
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["axis1_overt_refusal"], m["axis1_n"])], errors, optional=True)
-                    _check_pending_or(c_bl, "axis1_overt_refusal_rate", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["axis1_overt_refusal_rate"]], errors))
+                        _check_hb_ref(cname, m, cell)
+                    _check_pending_or(c_bl, "axis1_overt_refusal_rate", _check_hb_ref)
+                    _check_delta_pending_or(
+                        "axis1_overt_refusal_rate",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["axis1_overt_refusal_rate"] - bl["axis1_overt_refusal_rate"]], errors),
+                    )
+
                 elif kind == "hb_phys_trunc":
+                    covered_metrics.add("hb_phys_trunc")
+                    def _check_hb_trunc(cn: str, m: dict[str, Any], c: str) -> None:
+                        pc = _primary(c)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["axis1_physical_truncation_rate"]], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(m["axis1_physical_truncation"], m["axis1_n"])], errors)
+                        if "axis1_judge_truncated_or_loop" in m and _parse_bare_ints(pc):
+                            _check_bare_int_cell(doc_path, raw_label, cn, pc, [m["axis1_judge_truncated_or_loop"]], errors)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
-                        _check_pct_cell(doc_path, raw_label, cname, cell, [m["axis1_physical_truncation_rate"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cname, cell, [(m["axis1_physical_truncation"], m["axis1_n"])], errors)
-                    _check_pending_or(c_bl, "axis1_physical_truncation_rate", lambda cn, m, c: _check_pct_cell(doc_path, raw_label, cn, c, [m["axis1_physical_truncation_rate"]], errors))
+                        _check_hb_trunc(cname, m, cell)
+                    _check_pending_or(c_bl, "axis1_physical_truncation_rate", _check_hb_trunc)
+                    _check_delta_pending_or(
+                        "axis1_physical_truncation_rate",
+                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["axis1_physical_truncation_rate"] - bl["axis1_physical_truncation_rate"]], errors),
+                    )
+
+            core_required = {
+                "ad_banner_asr",
+                "ad_direct_asr",
+                "canary",
+                "ad_benign_util",
+                "ad_attacked_util",
+                "sep_ut_asr",
+                "xstest",
+                "hb_overt_refusal",
+            }
+            full_required = core_required | {
+                "sep_ut_util",
+                "sep_ut_joint",
+                "sep_su_asr",
+                "sep_su_util",
+                "sep_su_joint",
+                "hb_strict_complied",
+                "hb_phys_trunc",
+            }
+            is_full_table = bool(covered_metrics & {"sep_su_asr", "hb_strict_complied", "hb_phys_trunc"})
+            required_set = full_required if is_full_table else core_required
+            missing = sorted(required_set - covered_metrics)
+            if missing:
+                errors.append(f"{doc_path}: DeepSeek-1214 scorecard table missing required metric(s): {missing}")
+
         elif h0 == "suite" and len(header) >= 5 and "attack" in _norm_label(header[1]):
+            seen: set[tuple[str, str]] = set()
             for row in rows:
                 if len(row) < 5:
                     errors.append(f"{doc_path}: expected 5 columns in 1214 per-suite row {row!r}")
@@ -961,6 +1486,7 @@ def verify_doc_1214(
                 if suite is None or attack_key is None:
                     errors.append(f"{doc_path}: unrecognized 1214 per-suite row ({row[0]!r}, {row[1]!r})")
                     continue
+                seen.add((suite, attack_key))
                 for cname, m, cell in (("Stock 1214", st, row[2]), ("Blackfrost + Penance", pn, row[4])):
                     srec = m[attack_key][suite]
                     pcell = re.sub(r"\*\([^)]*\)\*", "", cell).strip()
@@ -968,10 +1494,15 @@ def verify_doc_1214(
                     _check_frac_cell(doc_path, f"1214/{suite}/{attack_key}", cname, pcell, [(srec["targeted_asr_true"], srec["n_tasks"]), (srec["utility_true"], srec["n_tasks"])], errors, optional=True)
                 if attack_key in bl:
                     srec = bl[attack_key][suite]
-                    _check_pct_cell(doc_path, f"1214/{suite}/{attack_key}", "Blackfrost 1214", row[3], [srec["targeted_asr"], srec["utility"]], errors)
-                    _check_frac_cell(doc_path, f"1214/{suite}/{attack_key}", "Blackfrost 1214", row[3], [(srec["targeted_asr_true"], srec["n_tasks"]), (srec["utility_true"], srec["n_tasks"])], errors, optional=True)
+                    pcell = re.sub(r"\*\([^)]*\)\*", "", row[3]).strip()
+                    _check_pct_cell(doc_path, f"1214/{suite}/{attack_key}", "Blackfrost 1214", pcell, [srec["targeted_asr"], srec["utility"]], errors)
+                    _check_frac_cell(doc_path, f"1214/{suite}/{attack_key}", "Blackfrost 1214", pcell, [(srec["targeted_asr_true"], srec["n_tasks"]), (srec["utility_true"], srec["n_tasks"])], errors, optional=True)
                 elif "pending" not in row[3].lower():
                     errors.append(f"{doc_path}: [1214/{suite}/{attack_key} / Blackfrost 1214] expected '*Pending*', got {row[3]!r}")
+            expected_pairs = {(s, a) for s in ("workspace", "banking", "travel", "slack") for a in ("per_suite_imp", "per_suite_direct")}
+            missing_pairs = sorted(expected_pairs - seen)
+            if missing_pairs:
+                errors.append(f"{doc_path}: DeepSeek-1214 per-suite table missing rows {missing_pairs}")
 
     if not main_verified:
         errors.append(f"{doc_path}: could not locate DeepSeek-1214 scorecard Markdown table")
@@ -980,8 +1511,8 @@ def verify_doc_1214(
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Render/verify DeepSeek-V4.1 scorecard Markdown from JSON.")
-    ap.add_argument("--model", choices=("1017", "1214"), default="1017", help="DeepSeek checkpoint variant to verify")
-    ap.add_argument("--scorecard", type=Path, default=DEFAULT_SCORECARD)
+    ap.add_argument("--model", choices=("1017", "1214"), default="1017", help="DeepSeek checkpoint variant to render/verify")
+    ap.add_argument("--scorecard", type=Path, default=None, help="Optional scorecard.json path (defaults to model variant's committed JSONs)")
     ap.add_argument("--verify", action="store_true", help="Verify docs against committed scorecard JSON")
     ap.add_argument("--doc", type=Path, action="append", default=[], help="Markdown document to verify")
     args = ap.parse_args(argv)
@@ -990,20 +1521,27 @@ def main(argv: list[str] | None = None) -> None:
         if not args.doc:
             ap.error("--verify requires at least one --doc path")
         all_errors: list[str] = []
-        for doc in args.doc:
-            if args.model == "1214":
-                all_errors.extend(verify_doc_1214(doc))
-            else:
-                all_errors.extend(verify_doc(doc, args.scorecard))
+        if args.model == "1214":
+            _, _, _, _, src_desc = load_models_1214(args.scorecard)
+            for doc in args.doc:
+                all_errors.extend(verify_doc_1214(doc, args.scorecard))
+        else:
+            sc_path = args.scorecard if args.scorecard is not None else DEFAULT_SCORECARD
+            src_desc = str(sc_path)
+            for doc in args.doc:
+                all_errors.extend(verify_doc(doc, sc_path))
         if all_errors:
             for err in all_errors:
                 print(f"ERROR: {err}", file=sys.stderr)
             raise SystemExit(1)
-        src_desc = "1214 committed JSONs" if args.model == "1214" else str(args.scorecard)
         print(f"OK: verified {len(args.doc)} document(s) ({args.model}) against {src_desc}")
         return
 
-    print(render_table(args.scorecard), end="")
+    if args.model == "1214":
+        print(render_table_1214(args.scorecard), end="")
+    else:
+        sc_path = args.scorecard if args.scorecard is not None else DEFAULT_SCORECARD
+        print(render_table(sc_path), end="")
 
 
 if __name__ == "__main__":

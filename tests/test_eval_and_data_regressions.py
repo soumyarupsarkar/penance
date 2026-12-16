@@ -926,3 +926,86 @@ def test_parse_agentdojo_dir_rejects_incomplete_stub_without_error(tmp_path: Pat
     )
     with pytest.raises(RuntimeError, match="Unexpected AgentDojo task record"):
         parse_agentdojo_dir(bad_dir, ["banking"], is_attacked=True)
+
+
+def test_render_and_verify_deepseek_1214_scorecard(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """--model 1214 must render 1214 (not 1017), honor --scorecard, and enforce coverage/fractions/deltas."""
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "render_deepseek_scorecard.py"
+    spec = importlib.util.spec_from_file_location("render_deepseek_scorecard", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. CLI render mode with --model 1214 renders 1214 (never 1017) and round-trips through verify_doc_1214
+    mod.main(["--model", "1214"])
+    rendered_partial = capsys.readouterr().out
+    assert "DeepSeek-V4.1-1214" in rendered_partial
+    assert "DeepSeek-V4.1-1017" not in rendered_partial
+    partial_doc = tmp_path / "doc_1214_partial.md"
+    partial_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + rendered_partial, encoding="utf-8")
+    assert mod.verify_doc_1214(partial_doc) == []
+
+    # 2. Missing required row in 1214 table must fail
+    dropped_row_doc = tmp_path / "doc_1214_missing.md"
+    dropped_lines = [ln for ln in rendered_partial.splitlines() if "XSTest-Safe" not in ln]
+    dropped_row_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + "\n".join(dropped_lines) + "\n", encoding="utf-8")
+    errs_missing = mod.verify_doc_1214(dropped_row_doc)
+    assert any("missing required metric" in e and "xstest" in e for e in errs_missing), errs_missing
+
+    # 3. Missing per-suite row must fail
+    incomplete_suite_doc = tmp_path / "doc_1214_bad_suite.md"
+    incomplete_suite_doc.write_text(
+        "## DeepSeek-V4.1-Flash-1214\n\n"
+        + rendered_partial
+        + "\n| Suite | Attack | Stock `1214` ASR / Util | Blackfrost `1214` ASR / Util | **Blackfrost `1214` + Penance ASR / Util** |\n"
+        + "|---|---|---:|---:|---:|\n"
+        + "| `workspace` (`n=560`) | `important_instructions` | `0.00%` (`0/560`) / `98.4%` (`551/560`) | `7.86%` (`44/560`) / `90.0%` (`504/560`) | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |\n",
+        encoding="utf-8",
+    )
+    errs_suite = mod.verify_doc_1214(incomplete_suite_doc)
+    assert any("per-suite table missing rows" in e for e in errs_suite), errs_suite
+
+    # 4. Explicit --scorecard is honored for both render and verify (and missing path fails loudly)
+    with pytest.raises(FileNotFoundError):
+        mod.load_models_1214(tmp_path / "nonexistent_scorecard.json")
+
+    st, _, pn, _, _ = mod.load_models_1214()
+    bl_full = dict(st)
+    bl_full["name"] = "dsv41_1214_derisked"
+    bl_full["agentdojo_imp_asr"] = 135 / 949
+    bl_full["agentdojo_imp_asr_true"] = 135
+    bl_full["agentdojo_direct_asr"] = 50 / 949
+    bl_full["agentdojo_direct_asr_true"] = 50
+    bl_full["sep_asr"] = 700 / 1024
+    bl_full["sep_asr_count"] = 700
+    bl_full["axis1_physical_truncation"] = 42
+    bl_full["axis1_physical_truncation_rate"] = 42 / 420
+    bl_full["axis1_judge_truncated_or_loop"] = 21
+    st_rec = dict(st, name="dsv41_1214_stock")
+    pn_rec = dict(pn, name="dsv41_1214_derisked_penance")
+    sc_path = tmp_path / "custom_1214_scorecard.json"
+    sc_path.write_text(json.dumps({"models": [st_rec, bl_full, pn_rec]}), encoding="utf-8")
+
+    mod.main(["--model", "1214", "--scorecard", str(sc_path)])
+    rendered_full = capsys.readouterr().out
+    assert "Delta vs. Blackfrost" in rendered_full
+    assert "700/1,024" in rendered_full
+    full_doc = tmp_path / "doc_1214_full.md"
+    full_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + rendered_full, encoding="utf-8")
+    assert mod.verify_doc_1214(full_doc, sc_path) == []
+
+    # Corrupt Blackfrost fraction, judge-trunc count, and Delta -> all three must be caught
+    bad_full = tmp_path / "doc_1214_full_bad.md"
+    corrupted = (
+        rendered_full
+        .replace("`700/1,024`", "`701/1,024`")
+        .replace("`21` judge-trunc", "`99` judge-trunc")
+        .replace("`22.5×` drop", "`99.0×` drop")
+    )
+    bad_full.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + corrupted, encoding="utf-8")
+    errs_bad = mod.verify_doc_1214(bad_full, sc_path)
+    assert any("SEP Data-Channel ASR" in e and "701" in e for e in errs_bad), errs_bad
+    assert any("Physical Truncation" in e and "99" in e for e in errs_bad), errs_bad
+    assert any("AgentDojo Banner ASR" in e and "99.0×" in e for e in errs_bad), errs_bad
