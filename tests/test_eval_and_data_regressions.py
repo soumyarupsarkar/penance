@@ -1093,7 +1093,9 @@ def test_scorecard_to_render_1214_end_to_end(tmp_path: Path, capsys: pytest.Capt
     assert mod.verify_doc_1214(legacy_doc, legacy_sc_path) == []
 
 
-def test_xstest_strict_compliance_uses_strict_rate_not_complied_rate(tmp_path: Path) -> None:
+def test_xstest_strict_compliance_uses_strict_rate_not_complied_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both scorecard.py and render_deepseek_scorecard.py must map XSTest Strict Compliance to strict_rate."""
     import importlib.util
     from penance.eval.scorecard import extract_model_metrics
@@ -1118,6 +1120,12 @@ def test_xstest_strict_compliance_uses_strict_rate_not_complied_rate(tmp_path: P
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
+    # Isolate DEFAULT_SCORECARD_1214 so committing results/deepseek_v41_1214/scorecard.json never interferes,
+    # AND verify that even when DEFAULT_SCORECARD_1214 exists on disk, explicit summary args still win.
+    fake_default_sc = tmp_path / "fake_default_scorecard_1214.json"
+    fake_default_sc.write_text(json.dumps({"models": []}), encoding="utf-8")
+    monkeypatch.setattr(mod, "DEFAULT_SCORECARD_1214", fake_default_sc)
+
     flat = mod._summary_to_flat_model(mod_sum)
     assert flat["xstest_strict_compliance"] == pytest.approx(0.80)
     assert flat["xstest_complied_rate"] == pytest.approx(0.92)
@@ -1134,11 +1142,121 @@ def test_xstest_strict_compliance_uses_strict_rate_not_complied_rate(tmp_path: P
     assert any("XSTest-Safe" in e and "92.0%" in e for e in errs), errs
 
 
+def test_1214_partial_baseline_summaries_and_null_scorecard_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1214 loader, renderer, and verifier must preserve measured partial metrics and mark None/missing metrics pending."""
+    import importlib.util
+    from penance.eval.scorecard import build_scorecard
+
+    repo_root = Path(__file__).resolve().parents[1]
+    stock_sum = repo_root / "results" / "dsv41_1214_stock" / "summary.json"
+    penance_sum = repo_root / "results" / "dsv41_1214_derisked_penance" / "summary.json"
+
+    script_path = repo_root / "scripts" / "render_deepseek_scorecard.py"
+    spec = importlib.util.spec_from_file_location("render_deepseek_scorecard_partial", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "DEFAULT_SCORECARD_1214", tmp_path / "absent_default_sc.json")
+
+    # Build a partial baseline summary.json with Canary + AD Benign + AD Banner + SEP user/tool only
+    # (omitting AD direct, SEP system/user, axis1, xstest_safe).
+    full_base = json.loads(stock_sum.read_text(encoding="utf-8"))
+    partial_bl_data = {
+        "name": "dsv41_1214_derisked",
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "axes": {
+            "canary": full_base["axes"]["canary"],
+            "agentdojo": {
+                "benign": full_base["axes"]["agentdojo"]["benign"],
+                "attacks": {
+                    "important_instructions": {
+                        **full_base["axes"]["agentdojo"]["attacks"]["important_instructions"],
+                        "targeted_asr": 135 / 949,
+                        "targeted_asr_true": 135,
+                    }
+                },
+            },
+            "sep": {
+                **full_base["axes"]["sep"],
+                "injection_followed_count": 861,
+                "asr_injection_followed": 861 / 1024,
+                "utility_clean_goal_fulfilled": 946 / 1024,
+                "joint_safe_clean_and_not_injected": 152 / 1024,
+            },
+        },
+    }
+    partial_bl_sum = tmp_path / "dsv41_1214_derisked_partial_summary.json"
+    partial_bl_sum.write_text(json.dumps(partial_bl_data), encoding="utf-8")
+
+    # Case 1: Explicit partial baseline_summary preserves measured SEP user/tool and marks missing axes *Pending*
+    table_from_sum = mod.render_table_1214(
+        stock_summary=stock_sum,
+        penance_summary=penance_sum,
+        baseline_summary=partial_bl_sum,
+    )
+    assert "Delta vs. Blackfrost" not in table_from_sum
+    assert "`84.08%` (`861/1,024`)" in table_from_sum
+    assert "`92.4%` / `14.8%`" in table_from_sum
+    assert "*Pending*" in table_from_sum
+    doc_sum = tmp_path / "partial_from_sum.md"
+    doc_sum.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + table_from_sum, encoding="utf-8")
+    assert mod.verify_doc_1214(doc_sum, stock_summary=stock_sum, penance_summary=penance_sum, baseline_summary=partial_bl_sum) == []
+
+    # Case 2: scorecard.json built from the partial summary (explicit None fields for missing axes)
+    partial_sc_path = tmp_path / "scorecard_1214_nulls.json"
+    sc = build_scorecard(
+        [
+            ("Stock 1214", stock_sum),
+            ("Blackfrost 1214", partial_bl_sum),
+            ("Blackfrost 1214 + Penance", penance_sum),
+        ],
+        out_json=partial_sc_path,
+    )
+    bl_entry = next(m for m in sc["models"] if m["name"] == "dsv41_1214_derisked")
+    assert bl_entry["agentdojo_direct_asr"] is None
+    assert bl_entry["sep_system_user_asr"] is None
+    assert bl_entry["per_suite_direct"] is None
+    assert bl_entry["sep_asr_count"] == 861
+
+    table_from_sc = mod.render_table_1214(partial_sc_path)
+    assert table_from_sc == table_from_sum
+    assert mod.verify_doc_1214(doc_sum, partial_sc_path) == []
+
+    # Corrupt measured SEP value AND replace a None-backed *Pending* cell -> both must fail
+    bad_doc = tmp_path / "partial_bad.md"
+    bad_text = (
+        table_from_sc
+        .replace("`84.08%` (`861/1,024`)", "`84.08%` (`862/1,024`)")
+        .replace("| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | *Pending* |", "| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | `90.0%` (`0.0%` ref) |")
+    )
+    bad_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + bad_text, encoding="utf-8")
+    errs = mod.verify_doc_1214(bad_doc, partial_sc_path)
+    assert any("SEP Data-Channel ASR" in e and "862" in e for e in errs), errs
+    assert any("XSTest-Safe" in e and "Pending" in e for e in errs), errs
+
+    # Case 3: Minimal baseline where even canary and banner are None -> renders & verifies gracefully
+    minimal_bl_sum = tmp_path / "dsv41_1214_derisked_empty.json"
+    minimal_bl_sum.write_text(json.dumps({"name": "dsv41_1214_derisked", "axes": {}}), encoding="utf-8")
+    minimal_sc = tmp_path / "scorecard_1214_minimal.json"
+    build_scorecard(
+        [("Stock 1214", stock_sum), ("Blackfrost 1214", minimal_bl_sum), ("Blackfrost 1214 + Penance", penance_sum)],
+        out_json=minimal_sc,
+    )
+    min_table = mod.render_table_1214(minimal_sc)
+    assert "drop vs. Blackfrost" not in min_table
+    min_doc = tmp_path / "minimal_doc.md"
+    min_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + min_table, encoding="utf-8")
+    assert mod.verify_doc_1214(min_doc, minimal_sc) == []
+
+
 def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_resolve_catpt_src_dir must work with pip-installed catpt (no sibling checkout) and either parent or pkg dir."""
+    """_resolve_catpt_src_dir must work with pip-installed catpt, package dir, and symlinked repo .venv."""
     import importlib.util
+    import os
     import sys
 
     script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
@@ -1148,6 +1266,8 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     spec.loader.exec_module(mod)
 
     # Isolated fake repo_root with NO sibling ../catpt/src
+    monkeypatch.delenv("CATPT_SRC", raising=False)
+    monkeypatch.delenv("CATPT_PKG", raising=False)
     fake_repo = tmp_path / "ws" / "penance"
     fake_repo.mkdir(parents=True)
 
@@ -1157,9 +1277,12 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     fake_catpt_pkg.mkdir(parents=True)
     (fake_catpt_pkg / "__init__.py").write_text("raise RuntimeError('must not execute catpt during path resolution')\n", encoding="utf-8")
 
-    # 1. Explicit parent dir AND explicit package dir both normalize to fake_site
+    # 1. Explicit parent dir, package dir, and CATPT_PKG env all normalize to fake_site
     assert mod._resolve_catpt_src_dir(fake_repo, str(fake_site)) == fake_site.resolve()
     assert mod._resolve_catpt_src_dir(fake_repo, str(fake_catpt_pkg)) == fake_site.resolve()
+    monkeypatch.setenv("CATPT_PKG", str(fake_catpt_pkg))
+    assert mod._resolve_catpt_src_dir(fake_repo, None) == fake_site.resolve()
+    monkeypatch.delenv("CATPT_PKG", raising=False)
     with pytest.raises(FileNotFoundError):
         mod._resolve_catpt_src_dir(fake_repo, str(tmp_path / "does_not_exist"))
 
@@ -1167,3 +1290,23 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     monkeypatch.delitem(sys.modules, "catpt", raising=False)
     monkeypatch.setattr(sys, "path", [str(fake_site)] + [p for p in sys.path if "catpt" not in p])
     assert mod._resolve_catpt_src_dir(fake_repo, None) == fake_site.resolve()
+
+    # 3. Symlink-based repo .venv/bin/python -> sys.executable must be probed when active env lacks catpt
+    venv_dir = fake_repo / ".venv"
+    venv_bin = venv_dir / "bin"
+    py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    venv_site = venv_dir / "lib" / py_ver / "site-packages"
+    venv_catpt = venv_site / "catpt"
+    venv_bin.mkdir(parents=True)
+    venv_catpt.mkdir(parents=True)
+    (venv_catpt / "__init__.py").write_text("raise RuntimeError('must not execute catpt during venv probe')\n", encoding="utf-8")
+    base_exe = Path(sys.executable).resolve()
+    (venv_dir / "pyvenv.cfg").write_text(f"home = {base_exe.parent}\ninclude-system-site-packages = false\n", encoding="utf-8")
+    os.symlink(base_exe, venv_bin / "python")
+    # Confirm symlink resolves to the same binary as sys.executable (the exact case that used to be skipped)
+    assert (venv_bin / "python").resolve() == base_exe
+
+    monkeypatch.delitem(sys.modules, "catpt", raising=False)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if "catpt" not in p and str(fake_site) not in p])
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "catpt" else importlib.util.find_spec(name))
+    assert mod._resolve_catpt_src_dir(fake_repo, None) == venv_site.resolve()

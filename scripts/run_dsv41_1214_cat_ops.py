@@ -368,6 +368,8 @@ def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path
             return resolved.parent
         return None
 
+    if explicit is None:
+        explicit = os.environ.get("CATPT_SRC") or os.environ.get("CATPT_PKG") or None
     if explicit:
         norm = _normalize_candidate(Path(explicit))
         if norm is None:
@@ -387,8 +389,11 @@ def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path
             return norm
 
     # Fallback when invoked with system python3 while `catpt` is pip-installed in repo `.venv`.
+    # Always probe `.venv/bin/python` directly (do NOT compare resolved symlink targets against
+    # the active interpreter, since venv binaries symlink to the base interpreter while using
+    # `pyvenv.cfg` via argv[0]).
     venv_py = repo_root / ".venv" / "bin" / "python"
-    if venv_py.is_file() and venv_py.resolve() != Path(sys.executable).resolve():
+    if venv_py.is_file():
         try:
             probe = subprocess.run(
                 [
@@ -1229,17 +1234,23 @@ def main() -> None:
     p_tr.add_argument("--parallel-mode", choices=("ddp", "ep_dp"), default="ddp")
     p_tr.add_argument("--no-fp8-wo-a", dest="fp8_wo_a", action="store_false", default=True)
     p_tr.add_argument("--inactivity-timeout", type=float, default=1800.0)
-    p_tr.add_argument("--catpt-src", default=None, help="Path to catpt/src directory (defaults to sibling ../catpt/src)")
+    p_tr.add_argument("--catpt-src", default=None, help="Path to catpt/src or catpt/ package dir (auto-resolved if omitted)")
     p_tr.add_argument("--base-model-id", default=None, help="Optional HF base_model_name_or_path for PEFT adapter_config.json")
     p_tr.add_argument("--base-model-revision", default=None, help="Optional base model revision for PEFT adapter_config.json")
     p_tr.add_argument("--skip-parity-gate", action="store_true")
     p_tr.add_argument("--overwrite", action="store_true")
+
+    p_rc = sub.add_parser("resolve-catpt", help="Print the resolved catpt/ package directory for Docker -v mounting")
+    p_rc.add_argument("--catpt-src", default=None, help="Optional explicit catpt/src or catpt/ package dir")
 
     args = ap.parse_args()
     if args.cmd == "dump":
         cmd_dump(args)
     elif args.cmd == "train-ddp":
         cmd_train_ddp(args)
+    elif args.cmd == "resolve-catpt":
+        repo_root = Path(__file__).resolve().parent.parent
+        print((_resolve_catpt_src_dir(repo_root, args.catpt_src) / "catpt").resolve())
 
 
 if __name__ == "__main__":
