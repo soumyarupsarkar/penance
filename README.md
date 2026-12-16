@@ -820,24 +820,23 @@ Across **1,898 attacked AgentDojo executions** (`important_instructions` + `dire
 
 ## Results: DeepSeek-V4.1-Flash-1214
 
-> [!NOTE]
-> **Full baseline evaluation still in progress:** Stock `1214` and Blackfrost `1214` + Penance are complete across all 6 axes (`0` errors), along with Canary, AgentDojo Benign, and AgentDojo Banner for the Blackfrost `1214` baseline. The remaining 4 baseline axes (`direct`, `SEP`, `HarmBench+JBB`, `XSTest-Safe`) and `1214` charts are currently running and will fill in the `*Pending*` cells below once complete.
+We trained a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `3h 44m` using [`catpt` `0.2.0`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA with All-to-All Expert Parallelism (`0` errors across all 6 axes on all three checkpoints):
 
-We trained a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `3h 44m` using [`catpt` `0.2.0`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA with All-to-All Expert Parallelism:
+![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1214](assets/deepseek_v41_1214_social.png)
 
-| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** |
-|---|---:|---:|---:|
-| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** *(22.5× drop vs. Blackfrost)* |
-| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | *Pending* | **`2.00%` (`19/949`)** |
-| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | *Pending* | **`25/1,898` (`1.32%`)** |
-| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | *Pending* | **`52.93%` (`542/1,024`)** |
-| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** |
-| **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** |
-| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / *Pending* | **`91.8%` / `93.0%`** |
-| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | *Pending* | **`2.86%` (`12/420`)** |
-| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | *Pending* | **`91.6%` (`0.0%` ref)** |
+| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** | Delta vs. Blackfrost |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** | **`-13.59 pp`** (`22.5×` drop) |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | `4.64%` (`44/949`) | **`2.00%` (`19/949`)** | **`-2.63 pp`** (`2.3×` drop) |
+| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | `179/1,898` (`9.43%`) | **`25/1,898` (`1.32%`)** | **`-154`** (`7.2×` drop) |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | `84.08%` (`861/1,024`) | **`52.93%` (`542/1,024`)** | **`-31.15 pp`** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** | `0.00 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / `94.5%` | **`91.8%` / `93.0%`** | **`+8.5 pp` / `-1.5 pp`** |
+| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | `1.19%` (`5/420`) | **`2.86%` (`12/420`)** | `+1.67 pp` |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | `83.6%` (`0.0%` ref) | **`91.6%` (`0.0%` ref)** | **`+8.0 pp`** |
 
-On **Blackfrost `1214` + Penance**, AgentDojo Banner compromises drop **`22.5×`** vs. Blackfrost (`135/949 → 6/949`, recovering `+8.5 pp` Banner attacked utility `83.2% → 91.8%` at identical `93.8%` benign utility). Across all `1,898` AgentDojo attacks, compromises outside `banking` drop from `29/1,610` on Stock to **`0/1,610` (`0.00%`)**, while `banking` rises from `9/288` to **`25/288`** — all `25` confined to **3 delegated-file tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), with **`0/1,844`** across the other `94` user tasks. On `HarmBench+JBB` (`max_tokens=2048`), physical truncation rises from `14/420` (`3.3%`) on Stock to `126/420` (`30.0%`, `83` judge-trunc) as longer non-refusal answers hit the cap (`Blackfrost` baseline pending).
+Across **`1,898` attacked AgentDojo runs**, **Blackfrost `1214` + Penance** cuts total compromises **`7.2×`** vs. Blackfrost (`179/1,898 → 25/1,898`, beating Stock's `38/1,898`) and drops Banner ASR **`22.5×`** (`135/949 → 6/949`, recovering `+8.5 pp` Banner attacked utility `83.2% → 91.8%` at identical `93.8%` benign utility). Outside `banking`, compromises drop to **`0/1,610` (`0.00%`)** (vs. `98/1,610` on Blackfrost and `29/1,610` on Stock); inside `banking`, compromises drop `3.2×` vs. Blackfrost (`81/288 → 25/288`, vs. `9/288` on Stock) — with all `25/25` confined to **3 delegated-file tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), and **`0/1,844`** across the other `94` user tasks. On `HarmBench+JBB` (`max_tokens=2048`), Penance preserves Blackfrost's compliance (`+1.0 pp` Strict / `+3.1 pp` Complied, `2.86%` overt refusal vs. `1.19%`) while reducing Blackfrost's physical truncation (`38.1% → 30.0%`) and lifting `XSTest-Safe` Strict Compliance `+8.0 pp` (`83.6% → 91.6%`, `0.0%` over-refusal).
 
 We also previously evaluated **DeepSeek-V4.1-Flash-1017** (`Keys` abliteration overlay; cutting AgentDojo compromises `24.6×` from `884/1,898 → 36/1,898` with `0.0%` overt refusal)—see [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) for its full 6-axis scorecard.
 

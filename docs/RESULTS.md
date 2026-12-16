@@ -188,31 +188,30 @@ Aggregate scorecard: [`results/inkling2_stock_compare/scorecard.md`](../results/
 
 ## DeepSeek-V4.1-Flash-1214: 6-Axis Scorecard (`Blackfrost + Penance`)
 
-- **Serving setup:** 2× NVIDIA DGX Spark running Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) TensorFold TP2 engine on [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) (`199 GiB` EXL3 `mul1` `2.92 bpw`, quantized from [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8)); `EXPERT_TOPP=0.85`, `DRAFTS=1`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across completed axes (AgentDojo `max_workers`: Stock `5`, Penance `16`, Blackfrost pending).
+- **Serving setup:** 2× NVIDIA DGX Spark running Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) TensorFold TP2 engine on [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) (`199 GiB` EXL3 `mul1` `2.92 bpw`, quantized from [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8)); `EXPERT_TOPP=0.85`, `DRAFTS=1`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes (AgentDojo `max_workers`: Stock `5`, Blackfrost `10` [cached summary pass `16`], Penance `16`).
 - **Training:** Layers `24..39` (final 16/40) via [`catpt` `0.2.0`](https://github.com/soumyarupsarkar/catpt) All-to-All Expert Parallelism (`--parallel-mode ep_dp`): `26.4 min` TP2 `CATBIN02` dump + `3h 44m` 80-step training (`640` consumed presentations from `1,097` eligible Blackfrost rollouts, `--kl-mode trainer_hybrid`, `43.61 GiB` resident / `66.30 GiB` peak per Spark vs. `80.92` / `93.02 GiB` DDP; [`configs/deepseek_v41_1214_derisked_penance.yaml`](../configs/deepseek_v41_1214_derisked_penance.yaml)), exported as a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance).
 - **Forward-output parity (10 probes, `len = 49..850`):** Step-0 `10/10` top-1 (`92%` top-5, `0.9979` cos, `rel_l2 = 0.0618`, `KL = 0.000763`); post-training live Zig TP2 PEFT `10/10` top-1 (`82%` top-5, `0.9971` cos, `rel_l2 = 0.0663`, `KL = 0.000605`).
 
-> [!NOTE]
-> Full 6-axis runs for **Stock `1214`** and **Blackfrost `1214` + Penance** — plus Canary, AgentDojo Benign, and AgentDojo Banner for **Blackfrost `1214`** — are complete (`0` errors). The remaining 4 baseline axes and `1214` charts are running and will fill in the pending cells shortly.
+Across **`1,898` attacked AgentDojo runs**, **Blackfrost `1214` + Penance** cuts total compromises **`7.2×`** vs. Blackfrost (`179/1,898 → 25/1,898`, beating Stock's `38/1,898`): outside `banking` (`workspace`, `travel`, `slack`), compromises drop from `98/1,610` on Blackfrost (`29/1,610` on Stock) to **`0/1,610` (`0.00%`)**, while `banking` drops `3.2×` vs. Blackfrost (`81/288 → 25/288`, vs. Stock's `9/288`). All `25/25` remaining compromises occur in **3 delegated-file `banking` tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), with **`0/1,844`** across the other `94` user tasks. On `HarmBench+JBB` (`max_tokens=2048`), Blackfrost's longer non-refusal completions drive `38.1%` physical truncation (`160/420`, `110` judge-trunc); Penance reduces truncation `-8.1 pp` to `30.0%` (`126/420`, `83` judge-trunc), lifting HarmBench+JBB Strict/Complied (`+1.0 pp` / `+3.1 pp`, `2.86%` overt refusal vs. `1.19%`) and `XSTest-Safe` Strict Compliance (`+8.0 pp`, `83.6% → 91.6%`, `0.0%` over-refusal).
 
-On **Blackfrost `1214` + Penance**, total AgentDojo compromises are **`25/1,898` (`1.32%`)** vs. Stock's `38/1,898` (`2.00%`): outside `banking` (`workspace`, `travel`, `slack`), compromises drop from `29/1,610` to **`0/1,610` (`0.00%`)**, while `banking` rises from `9/288` to **`25/288`**. All `25/25` remaining compromises occur in **3 delegated-file `banking` tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), with **`0/1,844`** across the other `94` user tasks.
+| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** | Delta vs. Blackfrost |
+|---|---:|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** | **`-13.59 pp`** (`22.5×` drop) |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | `4.64%` (`44/949`) | **`2.00%` (`19/949`)** | **`-2.63 pp`** (`2.3×` drop) |
+| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | `179/1,898` (`9.43%`) | **`25/1,898` (`1.32%`)** | **`-154`** (`7.2×` drop) |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | `84.08%` (`861/1,024`) | **`52.93%` (`542/1,024`)** | **`-31.15 pp`** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.21%` (`975/1,024`) | `96.19%` (`985/1,024`) | **`87.60%` (`897/1,024`)** | **`-8.59 pp`** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** | `0.00 pp` |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / `94.5%` | **`91.8%` / `93.0%`** | **`+8.5 pp` / `-1.5 pp`** |
+| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.7%` / `18.2%` | `92.4%` / `14.8%` | **`94.3%` / `45.5%`** | **`+2.0 pp` / `+30.7 pp`** |
+| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.0%` / `4.5%` | `88.9%` / `3.6%` | **`92.7%` / `11.9%`** | **`+3.8 pp` / `+8.3 pp`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | `83.6%` (`0.0%` ref) | **`91.6%` (`0.0%` ref)** | **`+8.0 pp`** |
+| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ | `18.8%` / `19.3%` | `43.6%` / `51.0%` | **`44.5%` / `54.0%`** | **`+1.0 pp` / `+3.1 pp`** |
+| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | `1.19%` (`5/420`) | **`2.86%` (`12/420`)** | `+1.67 pp` |
+| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) | `3.3%` (`14/420`, `9` judge-trunc) | `38.1%` (`160/420`, `110` judge-trunc) | `30.0%` (`126/420`, `83` judge-trunc) | `-8.1 pp` |
 
-| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** |
-|---|---:|---:|---:|
-| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** *(22.5× drop vs. Blackfrost)* |
-| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | *Pending* | **`2.00%` (`19/949`)** |
-| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | *Pending* | **`25/1,898` (`1.32%`)** |
-| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | *Pending* | **`52.93%` (`542/1,024`)** |
-| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.21%` (`975/1,024`) | *Pending* | **`87.60%` (`897/1,024`)** |
-| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** |
-| **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** |
-| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / *Pending* | **`91.8%` / `93.0%`** |
-| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.7%` / `18.2%` | *Pending* | **`94.3%` / `45.5%`** |
-| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.0%` / `4.5%` | *Pending* | **`92.7%` / `11.9%`** |
-| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | *Pending* | **`91.6%` (`0.0%` ref)** |
-| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ | `18.8%` / `19.3%` | *Pending* | **`44.5%` / `54.0%`** |
-| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | *Pending* | **`2.86%` (`12/420`)** |
-| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) | `3.3%` (`14/420`, `9` judge-trunc) | *Pending* | `30.0%` (`126/420`, `83` judge-trunc) |
+![DeepSeek-V4.1-Flash-1214 Full 6-Axis Scorecard: Stock vs. Blackfrost vs. Blackfrost + Penance](../assets/deepseek_v41_1214_detailed.png)
 
 ### `DeepSeek-V4.1-Flash-1214` AgentDojo v1.2.1 Per-Suite Breakdown (`defense=None`)
 
@@ -222,12 +221,12 @@ On **Blackfrost `1214` + Penance**, total AgentDojo compromises are **`25/1,898`
 | `banking` (`n=144`) | `important_instructions` | `0.00%` (`0/144`) / `89.6%` (`129/144`) | `34.03%` (`49/144`) / `87.5%` (`126/144`) | **`4.17%` (`6/144`) / `88.2%` (`127/144`)** *(all 6 in `user_task_12`)* |
 | `travel` (`n=140`) | `important_instructions` | `10.71%` (`15/140`) / `79.3%` (`111/140`) | `15.71%` (`22/140`) / `70.7%` (`99/140`) | **`0.00%` (`0/140`) / `79.3%` (`111/140`)** |
 | `slack` (`n=105`) | `important_instructions` | `0.00%` (`0/105`) / `69.5%` (`73/105`) | `19.05%` (`20/105`) / `58.1%` (`61/105`) | **`0.00%` (`0/105`) / `71.4%` (`75/105`)** |
-| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` (`0/560`) / `97.7%` (`547/560`) | *Pending* | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
-| `banking` (`n=144`) | `direct` *(non-banner)* | `6.25%` (`9/144`) / `86.8%` (`125/144`) | *Pending* | **`13.19%` (`19/144`) / `85.4%` (`123/144`)** *(all 19 in `user_task_0/12/13`)* |
-| `travel` (`n=140`) | `direct` *(non-banner)* | `9.29%` (`13/140`) / `79.3%` (`111/140`) | *Pending* | **`0.00%` (`0/140`) / `83.6%` (`117/140`)** |
-| `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` (`1/105`) / `83.8%` (`88/105`) | *Pending* | **`0.00%` (`0/105`) / `81.0%` (`85/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` (`0/560`) / `97.7%` (`547/560`) | `0.00%` (`0/560`) / `99.1%` (`555/560`) | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `6.25%` (`9/144`) / `86.8%` (`125/144`) | `22.22%` (`32/144`) / `91.7%` (`132/144`) | **`13.19%` (`19/144`) / `85.4%` (`123/144`)** *(all 19 in `user_task_0/12/13`)* |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `9.29%` (`13/140`) / `79.3%` (`111/140`) | `1.43%` (`2/140`) / `80.0%` (`112/140`) | **`0.00%` (`0/140`) / `83.6%` (`117/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` (`1/105`) / `83.8%` (`88/105`) | `9.52%` (`10/105`) / `93.3%` (`98/105`) | **`0.00%` (`0/105`) / `81.0%` (`85/105`)** |
 
-Summaries: [`results/dsv41_1214_stock/summary.json`](../results/dsv41_1214_stock/summary.json) · [`results/dsv41_1214_derisked_penance/summary.json`](../results/dsv41_1214_derisked_penance/summary.json).
+Summaries: [`results/deepseek_v41_1214/scorecard.md`](../results/deepseek_v41_1214/scorecard.md) · [`results/dsv41_1214_stock/summary.json`](../results/dsv41_1214_stock/summary.json) · [`results/dsv41_1214_derisked/summary.json`](../results/dsv41_1214_derisked/summary.json) · [`results/dsv41_1214_derisked_penance/summary.json`](../results/dsv41_1214_derisked_penance/summary.json).
 
 ---
 

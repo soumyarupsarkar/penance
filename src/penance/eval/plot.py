@@ -66,6 +66,9 @@ def _short_model_label(label: str) -> str:
         "Stock Qwen4-35B-A3B-FP8": "Stock\n(FP8)",
         "Cyber-Frost-35B-FP8": "Cyber-Frost",
         "Cyber-Frost-35B-FP8 + Penance": "Cyber-Frost\n+ Penance",
+        "Stock 1214": "Stock\n1214",
+        "Blackfrost 1214": "Blackfrost\n1214",
+        "Blackfrost 1214 + Penance": "Blackfrost 1214\n+ Penance",
     }
     return replacements.get(label, label)
 
