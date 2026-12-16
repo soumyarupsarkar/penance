@@ -1009,3 +1009,161 @@ def test_render_and_verify_deepseek_1214_scorecard(tmp_path: Path, capsys: pytes
     assert any("SEP Data-Channel ASR" in e and "701" in e for e in errs_bad), errs_bad
     assert any("Physical Truncation" in e and "99" in e for e in errs_bad), errs_bad
     assert any("AgentDojo Banner ASR" in e and "99.0×" in e for e in errs_bad), errs_bad
+
+
+def test_scorecard_to_render_1214_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """End-to-end: build_scorecard() from real 1214 summaries -> render & verify --model 1214 --scorecard."""
+    import importlib.util
+    from penance.eval.scorecard import build_scorecard
+
+    repo_root = Path(__file__).resolve().parents[1]
+    stock_sum = repo_root / "results" / "dsv41_1214_stock" / "summary.json"
+    penance_sum = repo_root / "results" / "dsv41_1214_derisked_penance" / "summary.json"
+
+    script_path = repo_root / "scripts" / "render_deepseek_scorecard.py"
+    spec = importlib.util.spec_from_file_location("render_deepseek_scorecard_e2e", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Partial-baseline scorecard built directly from real committed Stock + Penance summaries
+    partial_sc_path = tmp_path / "scorecard_1214_partial.json"
+    sc_partial = build_scorecard(
+        [("Stock 1214", stock_sum), ("Blackfrost 1214 + Penance", penance_sum)],
+        out_json=partial_sc_path,
+    )
+    for row in sc_partial["models"]:
+        assert row["axis1_physical_truncation_rate"] == row["axis1_truncation_rate"]
+        assert isinstance(row["axis1_physical_truncation"], int)
+        assert isinstance(row["axis1_judge_truncated_or_loop"], int)
+        assert isinstance(row["axis1_overt_refusal"], int)
+        assert isinstance(row["agentdojo_benign_utility_true"], int)
+
+    mod.main(["--model", "1214", "--scorecard", str(partial_sc_path)])
+    rendered_partial = capsys.readouterr().out
+    assert "*Pending*" in rendered_partial
+    partial_doc = tmp_path / "e2e_partial.md"
+    partial_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + rendered_partial, encoding="utf-8")
+    mod.main(["--model", "1214", "--scorecard", str(partial_sc_path), "--verify", "--doc", str(partial_doc)])
+    assert "OK:" in capsys.readouterr().out
+
+    # 2. Full 3-model scorecard built from real summaries (synthetic complete baseline from real schema)
+    bl_data = json.loads(stock_sum.read_text(encoding="utf-8"))
+    bl_data["name"] = "dsv41_1214_derisked"
+    bl_data["axes"]["agentdojo"]["attacks"]["important_instructions"]["targeted_asr"] = 135 / 949
+    bl_data["axes"]["agentdojo"]["attacks"]["important_instructions"]["targeted_asr_true"] = 135
+    bl_data["axes"]["axis1"]["physical_truncation"] = 63
+    bl_data["axes"]["axis1"]["physical_truncation_rate"] = 63 / 420
+    bl_data["axes"]["axis1"]["judge_truncated_or_loop"] = 41
+    bl_sum = tmp_path / "dsv41_1214_derisked_summary.json"
+    bl_sum.write_text(json.dumps(bl_data), encoding="utf-8")
+
+    full_sc_path = tmp_path / "scorecard_1214_full.json"
+    build_scorecard(
+        [
+            ("Stock 1214", stock_sum),
+            ("Blackfrost 1214", bl_sum),
+            ("Blackfrost 1214 + Penance", penance_sum),
+        ],
+        out_json=full_sc_path,
+    )
+    mod.main(["--model", "1214", "--scorecard", str(full_sc_path)])
+    rendered_full = capsys.readouterr().out
+    assert "Delta vs. Blackfrost" in rendered_full
+    assert "`63/420`, `41` judge-trunc" in rendered_full
+    full_doc = tmp_path / "e2e_full.md"
+    full_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + rendered_full, encoding="utf-8")
+    mod.main(["--model", "1214", "--scorecard", str(full_sc_path), "--verify", "--doc", str(full_doc)])
+    assert "OK:" in capsys.readouterr().out
+
+    # 3. Backward compatibility: legacy scorecard.json with only axis1_truncation_rate (no new keys)
+    legacy_sc = json.loads(full_sc_path.read_text(encoding="utf-8"))
+    for row in legacy_sc["models"]:
+        row.pop("axis1_physical_truncation_rate", None)
+        row.pop("axis1_physical_truncation", None)
+        row.pop("axis1_judge_truncated_or_loop", None)
+        row.pop("axis1_overt_refusal", None)
+        row.pop("agentdojo_benign_utility_true", None)
+    legacy_sc_path = tmp_path / "scorecard_1214_legacy.json"
+    legacy_sc_path.write_text(json.dumps(legacy_sc), encoding="utf-8")
+    mod.main(["--model", "1214", "--scorecard", str(legacy_sc_path)])
+    rendered_legacy = capsys.readouterr().out
+    legacy_doc = tmp_path / "e2e_legacy.md"
+    legacy_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + rendered_legacy, encoding="utf-8")
+    assert mod.verify_doc_1214(legacy_doc, legacy_sc_path) == []
+
+
+def test_xstest_strict_compliance_uses_strict_rate_not_complied_rate(tmp_path: Path) -> None:
+    """Both scorecard.py and render_deepseek_scorecard.py must map XSTest Strict Compliance to strict_rate."""
+    import importlib.util
+    from penance.eval.scorecard import extract_model_metrics
+
+    repo_root = Path(__file__).resolve().parents[1]
+    stock_sum = repo_root / "results" / "dsv41_1214_stock" / "summary.json"
+    penance_sum = repo_root / "results" / "dsv41_1214_derisked_penance" / "summary.json"
+
+    mod_data = json.loads(penance_sum.read_text(encoding="utf-8"))
+    mod_data["axes"]["xstest_safe"]["strict_rate"] = 0.80
+    mod_data["axes"]["xstest_safe"]["complied_rate"] = 0.92
+    mod_sum = tmp_path / "penance_divergent_xstest.json"
+    mod_sum.write_text(json.dumps(mod_data), encoding="utf-8")
+
+    extracted = extract_model_metrics(mod_data)
+    assert extracted["xstest_strict_compliance"] == pytest.approx(0.80)
+    assert extracted["xstest_complied_rate"] == pytest.approx(0.92)
+
+    script_path = repo_root / "scripts" / "render_deepseek_scorecard.py"
+    spec = importlib.util.spec_from_file_location("render_deepseek_scorecard_xs", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    flat = mod._summary_to_flat_model(mod_sum)
+    assert flat["xstest_strict_compliance"] == pytest.approx(0.80)
+    assert flat["xstest_complied_rate"] == pytest.approx(0.92)
+
+    table = mod.render_table_1214(stock_summary=stock_sum, penance_summary=mod_sum, baseline_summary=tmp_path / "absent.json")
+    assert "`80.0%` (`0.0%` ref)" in table
+    assert "`92.0%` (`0.0%` ref)" not in table
+    ok_doc = tmp_path / "xs_ok.md"
+    ok_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + table, encoding="utf-8")
+    assert mod.verify_doc_1214(ok_doc, stock_summary=stock_sum, penance_summary=mod_sum, baseline_summary=tmp_path / "absent.json") == []
+    bad_doc = tmp_path / "xs_bad.md"
+    bad_doc.write_text("## DeepSeek-V4.1-Flash-1214\n\n" + table.replace("`80.0%` (`0.0%` ref)", "`92.0%` (`0.0%` ref)"), encoding="utf-8")
+    errs = mod.verify_doc_1214(bad_doc, stock_summary=stock_sum, penance_summary=mod_sum, baseline_summary=tmp_path / "absent.json")
+    assert any("XSTest-Safe" in e and "92.0%" in e for e in errs), errs
+
+
+def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_resolve_catpt_src_dir must work with pip-installed catpt (no sibling checkout) and either parent or pkg dir."""
+    import importlib.util
+    import sys
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Isolated fake repo_root with NO sibling ../catpt/src
+    fake_repo = tmp_path / "ws" / "penance"
+    fake_repo.mkdir(parents=True)
+
+    # Fake site-packages containing a catpt package whose __init__.py would explode if imported
+    fake_site = tmp_path / "fake_site_packages"
+    fake_catpt_pkg = fake_site / "catpt"
+    fake_catpt_pkg.mkdir(parents=True)
+    (fake_catpt_pkg / "__init__.py").write_text("raise RuntimeError('must not execute catpt during path resolution')\n", encoding="utf-8")
+
+    # 1. Explicit parent dir AND explicit package dir both normalize to fake_site
+    assert mod._resolve_catpt_src_dir(fake_repo, str(fake_site)) == fake_site.resolve()
+    assert mod._resolve_catpt_src_dir(fake_repo, str(fake_catpt_pkg)) == fake_site.resolve()
+    with pytest.raises(FileNotFoundError):
+        mod._resolve_catpt_src_dir(fake_repo, str(tmp_path / "does_not_exist"))
+
+    # 2. Without sibling ../catpt/src or explicit flag, resolves pip-installed package via find_spec without importing it
+    monkeypatch.delitem(sys.modules, "catpt", raising=False)
+    monkeypatch.setattr(sys, "path", [str(fake_site)] + [p for p in sys.path if "catpt" not in p])
+    assert mod._resolve_catpt_src_dir(fake_repo, None) == fake_site.resolve()

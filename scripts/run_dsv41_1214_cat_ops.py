@@ -357,26 +357,62 @@ def peft_adapter_provenance_stdlib(adapter_dir: Path | None) -> dict[str, Any] |
 
 
 def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path:
-    """Locate canonical un-vendored `catpt/src` for immutable Docker staging."""
-    if explicit:
-        p = Path(explicit).resolve()
-        if not (p / "catpt" / "__init__.py").is_file():
-            raise FileNotFoundError(f"--catpt-src {p} does not contain catpt/__init__.py")
-        return p
-    sibling = (repo_root.parent / "catpt" / "src").resolve()
-    if (sibling / "catpt" / "__init__.py").is_file():
-        return sibling
-    try:
-        import catpt as _catpt_mod  # type: ignore[import-not-found]
+    """Locate canonical un-vendored `catpt` parent directory (containing `catpt/__init__.py`) for Docker staging."""
+    import importlib.util
 
-        pkg_src = Path(_catpt_mod.__file__).resolve().parent.parent
-        if (pkg_src / "catpt" / "__init__.py").is_file():
-            return pkg_src
-    except Exception:
-        pass
+    def _normalize_candidate(p: Path) -> Path | None:
+        resolved = p.resolve()
+        if (resolved / "catpt" / "__init__.py").is_file():
+            return resolved
+        if resolved.name == "catpt" and (resolved / "__init__.py").is_file():
+            return resolved.parent
+        return None
+
+    if explicit:
+        norm = _normalize_candidate(Path(explicit))
+        if norm is None:
+            raise FileNotFoundError(
+                f"--catpt-src {Path(explicit).resolve()} does not contain catpt/__init__.py (or __init__.py inside a catpt/ dir)"
+            )
+        return norm
+
+    sibling = _normalize_candidate(repo_root.parent / "catpt" / "src")
+    if sibling is not None:
+        return sibling
+
+    spec = importlib.util.find_spec("catpt")
+    if spec is not None and spec.origin:
+        norm = _normalize_candidate(Path(spec.origin).resolve().parent)
+        if norm is not None:
+            return norm
+
+    # Fallback when invoked with system python3 while `catpt` is pip-installed in repo `.venv`.
+    venv_py = repo_root / ".venv" / "bin" / "python"
+    if venv_py.is_file() and venv_py.resolve() != Path(sys.executable).resolve():
+        try:
+            probe = subprocess.run(
+                [
+                    str(venv_py),
+                    "-c",
+                    "import importlib.util, pathlib; s = importlib.util.find_spec('catpt'); "
+                    "print(pathlib.Path(s.origin).resolve().parent.parent if (s and s.origin) else '')",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            out = probe.stdout.strip()
+            if probe.returncode == 0 and out:
+                norm = _normalize_candidate(Path(out))
+                if norm is not None:
+                    return norm
+        except Exception:
+            pass
+
     raise FileNotFoundError(
-        "Could not locate catpt/src (checked sibling ../catpt/src and installed catpt package); "
-        "pass --catpt-src /path/to/catpt/src"
+        "Could not locate catpt package (checked sibling ../catpt/src, active Python env, and .venv); "
+        "install via `pip install -e \".[catpt]\"` or pass --catpt-src /path/to/catpt/src"
     )
 
 

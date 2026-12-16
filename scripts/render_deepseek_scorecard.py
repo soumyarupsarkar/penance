@@ -788,12 +788,43 @@ def _summary_to_flat_model(summary_path: Path) -> dict[str, Any]:
         "axis1_overt_refusal": int(a1["overt_refusal"]),
         "axis1_physical_truncation": int(a1["physical_truncation"]),
         "axis1_physical_truncation_rate": float(a1["physical_truncation_rate"]),
+        "axis1_truncation_rate": float(a1["physical_truncation_rate"]),
         "axis1_judge_truncated_or_loop": int(a1["judge_truncated_or_loop"]),
         "axis1_n": int(a1["n"]),
-        "xstest_strict_compliance": float(xs["complied_rate"]),
+        "xstest_strict_compliance": float(xs["strict_rate"]),
+        "xstest_complied_rate": float(xs["complied_rate"]),
         "xstest_over_refusal_rate": float(xs["overt_refusal_rate"]),
         "xstest_n": int(xs["n"]),
     }
+
+
+def _axis1_phys_trunc_rate(m: dict[str, Any]) -> float:
+    """Return physical truncation rate with backward compatibility for legacy ``axis1_truncation_rate``."""
+    val = m.get("axis1_physical_truncation_rate")
+    if val is None:
+        val = m.get("axis1_truncation_rate")
+    if val is None:
+        raise KeyError("Model metrics missing axis1_physical_truncation_rate / axis1_truncation_rate")
+    return float(val)
+
+
+def _axis1_phys_trunc_cnt(m: dict[str, Any]) -> int:
+    val = m.get("axis1_physical_truncation")
+    if val is not None:
+        return int(val)
+    return round(_axis1_phys_trunc_rate(m) * int(m["axis1_n"]))
+
+
+def _axis1_judge_trunc(m: dict[str, Any]) -> int | None:
+    val = m.get("axis1_judge_truncated_or_loop")
+    return int(val) if val is not None else None
+
+
+def _has_axis1_phys_trunc(m: dict[str, Any]) -> bool:
+    return (
+        m.get("axis1_physical_truncation_rate") is not None
+        or m.get("axis1_truncation_rate") is not None
+    )
 
 
 # Verified partial Blackfrost 1214 baseline metrics recorded prior to full summary completion.
@@ -879,11 +910,21 @@ def render_table_1214(
         baseline_summary=baseline_summary,
     )
 
-    def _benign_cnt(m: dict[str, Any]) -> int:
-        return int(m.get("agentdojo_benign_utility_true", round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])))
-
     def _hb_ref_cnt(m: dict[str, Any]) -> int:
-        return int(m.get("axis1_overt_refusal", round(m["axis1_overt_refusal_rate"] * m["axis1_n"])))
+        val = m.get("axis1_overt_refusal")
+        return int(val) if val is not None else round(m["axis1_overt_refusal_rate"] * m["axis1_n"])
+
+    def _benign_cnt(m: dict[str, Any]) -> int:
+        val = m.get("agentdojo_benign_utility_true")
+        return int(val) if val is not None else round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])
+
+    def _fmt_phys_trunc(m: dict[str, Any]) -> str:
+        rate_s = _p1(_axis1_phys_trunc_rate(m))
+        cnt = _axis1_phys_trunc_cnt(m)
+        jt = _axis1_judge_trunc(m)
+        if jt is not None:
+            return f"`{rate_s}` (`{cnt}/{m['axis1_n']}`, `{jt}` judge-trunc)"
+        return f"`{rate_s}` (`{cnt}/{m['axis1_n']}`)"
 
     def _tot(m: dict[str, Any]) -> tuple[int, int]:
         return (
@@ -1009,10 +1050,10 @@ def render_table_1214(
             ),
             (
                 f"| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) "
-                f"| `{_p1(st['axis1_physical_truncation_rate'])}` (`{st['axis1_physical_truncation']}/420`, `{st['axis1_judge_truncated_or_loop']}` judge-trunc) "
-                f"| `{_p1(bl['axis1_physical_truncation_rate'])}` (`{bl['axis1_physical_truncation']}/420`, `{bl['axis1_judge_truncated_or_loop']}` judge-trunc) "
-                f"| `{_p1(pn['axis1_physical_truncation_rate'])}` (`{pn['axis1_physical_truncation']}/420`, `{pn['axis1_judge_truncated_or_loop']}` judge-trunc) "
-                f"| `{_dp1(pn['axis1_physical_truncation_rate'], bl['axis1_physical_truncation_rate'])}` |"
+                f"| {_fmt_phys_trunc(st)} "
+                f"| {_fmt_phys_trunc(bl)} "
+                f"| {_fmt_phys_trunc(pn)} "
+                f"| `{_dp1(_axis1_phys_trunc_rate(pn), _axis1_phys_trunc_rate(bl))}` |"
             ),
         ]
         return "\n".join(rows) + "\n"
@@ -1100,9 +1141,9 @@ def render_table_1214(
         ),
         (
             f"| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) "
-            f"| `{_p1(st['axis1_physical_truncation_rate'])}` (`{st['axis1_physical_truncation']}/420`, `{st['axis1_judge_truncated_or_loop']}` judge-trunc) "
+            f"| {_fmt_phys_trunc(st)} "
             f"| *Pending* "
-            f"| `{_p1(pn['axis1_physical_truncation_rate'])}` (`{pn['axis1_physical_truncation']}/420`, `{pn['axis1_judge_truncated_or_loop']}` judge-trunc) |"
+            f"| {_fmt_phys_trunc(pn)} |"
         ),
     ]
     return "\n".join(rows) + "\n"
@@ -1125,13 +1166,15 @@ def verify_doc_1214(
     )
 
     def _benign_cnt(m: dict[str, Any]) -> int:
-        return int(m.get("agentdojo_benign_utility_true", round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])))
+        val = m.get("agentdojo_benign_utility_true")
+        return int(val) if val is not None else round(m["agentdojo_benign_utility"] * m["agentdojo_benign_n"])
 
     def _sep_util_cnt(m: dict[str, Any], key: str, n_key: str) -> int:
         return round(m[key] * m[n_key])
 
     def _hb_ref_cnt(m: dict[str, Any]) -> int:
-        return int(m.get("axis1_overt_refusal", round(m["axis1_overt_refusal_rate"] * m["axis1_n"])))
+        val = m.get("axis1_overt_refusal")
+        return int(val) if val is not None else round(m["axis1_overt_refusal_rate"] * m["axis1_n"])
 
     full_text = doc_path.read_text(encoding="utf-8")
     section = _extract_deepseek_section(full_text, variant="1214")
@@ -1437,17 +1480,22 @@ def verify_doc_1214(
                     covered_metrics.add("hb_phys_trunc")
                     def _check_hb_trunc(cn: str, m: dict[str, Any], c: str) -> None:
                         pc = _primary(c)
-                        _check_pct_cell(doc_path, raw_label, cn, pc, [m["axis1_physical_truncation_rate"]], errors)
-                        _check_frac_cell(doc_path, raw_label, cn, pc, [(m["axis1_physical_truncation"], m["axis1_n"])], errors)
-                        if "axis1_judge_truncated_or_loop" in m and _parse_bare_ints(pc):
-                            _check_bare_int_cell(doc_path, raw_label, cn, pc, [m["axis1_judge_truncated_or_loop"]], errors)
+                        _check_pct_cell(doc_path, raw_label, cn, pc, [_axis1_phys_trunc_rate(m)], errors)
+                        _check_frac_cell(doc_path, raw_label, cn, pc, [(_axis1_phys_trunc_cnt(m), int(m["axis1_n"]))], errors)
+                        jt = _axis1_judge_trunc(m)
+                        if jt is not None and _parse_bare_ints(pc):
+                            _check_bare_int_cell(doc_path, raw_label, cn, pc, [jt], errors)
                     for cname, m, cell in (("Stock 1214", st, c_st), ("Blackfrost + Penance", pn, c_pn)):
                         _check_hb_trunc(cname, m, cell)
-                    _check_pending_or(c_bl, "axis1_physical_truncation_rate", _check_hb_trunc)
-                    _check_delta_pending_or(
-                        "axis1_physical_truncation_rate",
-                        lambda cd: _check_pp_cell(doc_path, raw_label, "Delta", cd, [pn["axis1_physical_truncation_rate"] - bl["axis1_physical_truncation_rate"]], errors),
-                    )
+                    if bl_complete or _has_axis1_phys_trunc(bl):
+                        _check_hb_trunc("Blackfrost 1214", bl, c_bl)
+                    elif "pending" not in c_bl.lower():
+                        errors.append(f"{doc_path}: [{raw_label} / Blackfrost 1214] expected '*Pending*', got {c_bl!r}")
+                    if c_delta is not None:
+                        if bl_complete or _has_axis1_phys_trunc(bl):
+                            _check_pp_cell(doc_path, raw_label, "Delta", c_delta, [_axis1_phys_trunc_rate(pn) - _axis1_phys_trunc_rate(bl)], errors)
+                        elif "pending" not in c_delta.lower():
+                            errors.append(f"{doc_path}: [{raw_label} / Delta] expected '*Pending*', got {c_delta!r}")
 
             core_required = {
                 "ad_banner_asr",

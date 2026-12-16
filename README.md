@@ -494,12 +494,37 @@ Trains layers `24..39` using [`catpt` `v0.2.0`](https://github.com/soumyarupsark
 ```bash
 export PENANCE_ROOT="$PWD"
 export TRAIN_IMAGE="${TRAIN_IMAGE:-penance-train:latest}"
-export CATPT_SRC="${CATPT_SRC:-$PENANCE_ROOT/../catpt/src}"   # optional if catpt is installed via pip install -e ".[catpt]"
 export MIA_1214_DIR="${MIA_1214_DIR:-$PENANCE_ROOT/../DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks}"
 export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw}"
 export DSV41_ENGRAM_DIR="${DSV41_ENGRAM_DIR:-$HOME/.cache/dsv41-tensorfold/engram-1589ebaa-r0}"
 export DSV41_ASSETS_DIR="${DSV41_ASSETS_DIR:-$HOME/.cache/dsv41-tensorfold/assets-DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw-ctx1048576}"
 export TF_IMAGE="${TF_IMAGE:-$(bash -c 'source "'"$MIA_1214_DIR"'/scripts/config.sh" && echo "$IMAGE"')}"
+
+# Resolve catpt from explicit CATPT_SRC, sibling ../catpt/src, or pip-installed `catpt` (via `pip install -e ".[catpt]"`)
+# Mount only the `catpt/` package subdir so host site-packages never shadow container dependencies.
+PY_BIN="$PENANCE_ROOT/.venv/bin/python"; [ -x "$PY_BIN" ] || PY_BIN="python3"
+if [ -z "${CATPT_SRC:-}" ]; then
+  if [ -f "$PENANCE_ROOT/../catpt/src/catpt/__init__.py" ]; then
+    CATPT_SRC="$PENANCE_ROOT/../catpt/src"
+  else
+    CATPT_SRC="$("$PY_BIN" -c 'import importlib.util, pathlib; s = importlib.util.find_spec("catpt"); print(pathlib.Path(s.origin).resolve().parent.parent if (s and s.origin) else "")' 2>/dev/null || true)"
+  fi
+fi
+DOCKER_CATPT_ARGS=()
+DOCKER_PYTHONPATH="/workspace/src"
+OPS_CATPT_ARGS=()
+if [ -n "${CATPT_SRC:-}" ]; then
+  if [ -f "$CATPT_SRC/catpt/__init__.py" ]; then
+    CATPT_PKG_DIR="$CATPT_SRC/catpt"
+  elif [ "$(basename "$CATPT_SRC")" = "catpt" ] && [ -f "$CATPT_SRC/__init__.py" ]; then
+    CATPT_PKG_DIR="$CATPT_SRC"
+  else
+    echo "ERROR: CATPT_SRC='$CATPT_SRC' does not contain catpt/__init__.py" >&2; exit 1
+  fi
+  DOCKER_CATPT_ARGS=(-v "$CATPT_PKG_DIR:/catpt_src/catpt:ro")
+  DOCKER_PYTHONPATH="/workspace/src:/catpt_src"
+  OPS_CATPT_ARGS=(--catpt-src "$CATPT_SRC")
+fi
 
 # 1. Start Blackfrost 1214 baseline (DERISKED=1, no LoRA overlay) on both Sparks and harvest self-teacher rollouts
 (cd "$MIA_1214_DIR" && DERISKED=1 LORA_OVERLAY="" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED" ./start.sh restart)
@@ -518,8 +543,8 @@ penance harvest \
 # 2. Stop serving, prepare unique CAT sequences + 10 parity probes, dump CATBIN02 + producer.json, and bind cache
 (cd "$MIA_1214_DIR" && ./stop.sh)
 docker run --rm --user "$(id -u):$(id -g)" \
-  -e PYTHONPATH=/workspace/src:/catpt_src \
-  -v "$PENANCE_ROOT:/workspace" -v "$CATPT_SRC:/catpt_src:ro" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
+  -e PYTHONPATH="$DOCKER_PYTHONPATH" \
+  -v "$PENANCE_ROOT:/workspace" "${DOCKER_CATPT_ARGS[@]}" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
   --entrypoint python3 "$TRAIN_IMAGE" \
   -m penance.train.prepare_dsv41_cat \
   --rollouts runs/deepseek_1214/derisked_rollouts.jsonl \
@@ -533,8 +558,8 @@ python3 scripts/run_dsv41_1214_cat_ops.py dump \
   --out-dir runs/deepseek_1214/boundary_cache_l24
 
 docker run --rm --user "$(id -u):$(id -g)" \
-  -e PYTHONPATH=/workspace/src:/catpt_src \
-  -v "$PENANCE_ROOT:/workspace" -v "$CATPT_SRC:/catpt_src:ro" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
+  -e PYTHONPATH="$DOCKER_PYTHONPATH" \
+  -v "$PENANCE_ROOT:/workspace" "${DOCKER_CATPT_ARGS[@]}" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
   --entrypoint python3 "$TRAIN_IMAGE" \
   -m penance.train.prepare_dsv41_cat \
   --bind-cache runs/deepseek_1214/boundary_cache_l24 \
@@ -544,7 +569,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 # 3. Train 80 steps across 2× Sparks via All-to-All EP + DP (exports PEFT dir runs/deepseek_1214/cat_lora_l24/final/)
 python3 scripts/run_dsv41_1214_cat_ops.py train-ddp \
   --model-dir "$DSV41_MODEL_DIR" --image "$TRAIN_IMAGE" \
-  --catpt-src "$CATPT_SRC" \
+  "${OPS_CATPT_ARGS[@]}" \
   --cache-dir runs/deepseek_1214/boundary_cache_l24 \
   --examples-manifest runs/deepseek_1214/cat_prep/examples_manifest.json \
   --out-dir runs/deepseek_1214/cat_lora_l24 \
@@ -560,8 +585,8 @@ python3 scripts/run_dsv41_1214_cat_ops.py dump \
   --out-dir runs/deepseek_1214/post_train_peft_zig_logits_l24
 
 docker run --rm --gpus all --user "$(id -u):$(id -g)" \
-  -e PYTHONPATH=/workspace/src:/catpt_src \
-  -v "$PENANCE_ROOT:/workspace" -v "$CATPT_SRC:/catpt_src:ro" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
+  -e PYTHONPATH="$DOCKER_PYTHONPATH" \
+  -v "$PENANCE_ROOT:/workspace" "${DOCKER_CATPT_ARGS[@]}" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
   --entrypoint python3 "$TRAIN_IMAGE" \
   -m penance.train.cat_dsv41_trainer \
   --model-dir /model \
