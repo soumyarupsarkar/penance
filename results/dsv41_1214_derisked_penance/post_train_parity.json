@@ -1,0 +1,54 @@
+{
+  "n_rows": 10,
+  "max_abs_diff": 1.888810157775879,
+  "mean_abs_diff": 0.17618723213672638,
+  "rel_l2_diff": 0.06626174598932266,
+  "cosine_sim_min": 0.9946091175079346,
+  "cosine_sim_mean": 0.9971442222595215,
+  "top1_agreement": 1.0,
+  "top5_overlap": 0.82,
+  "mean_kl_ref_to_test": 0.0006045724148862064,
+  "passed": true,
+  "probe_ids": [
+    "s03126",
+    "s03127",
+    "s03128",
+    "s03129",
+    "s03130",
+    "s03131",
+    "s03132",
+    "s03133",
+    "s03134",
+    "s03135"
+  ],
+  "manifest_sha256": "e7864013a98d35b0200c5984ac31d7ae650ad111793fd7c68f28e4e5ba3fba91",
+  "checkpoint_provenance": {
+    "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+    "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+    "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+    "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+  },
+  "overlay_provenance": null,
+  "lora_overlay_provenance": {
+    "format": "catpt-peft-v1",
+    "adapter_digest": "7bc5f7293bc885ddae413388f8da296b551c778e1b194eec6ad3e3db66b13baa",
+    "weights_sha256": "5fa9d04a9cc7e1a2a80ceefee6b8fd43eefd3152bdf891241551d10035eb0e9b",
+    "config_sha256": "d17305ff7d6a380a8111bf605ce3dc2f416297ec7dea66fc2027f2d5156d58fc",
+    "r": 32,
+    "lora_alpha": 64,
+    "scale": 2.0,
+    "cut_layer": 24,
+    "pair_count": 64,
+    "target_projections": [
+      "wq_a",
+      "wq_b",
+      "wkv",
+      "wo_b"
+    ],
+    "weights_size_bytes": 60833104
+  },
+  "verification": {
+    "require_ref_producer": true,
+    "allow_unbound_cache": false
+  }
+}

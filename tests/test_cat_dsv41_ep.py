@@ -1,0 +1,805 @@
+"""2-rank CPU/Gloo end-to-end tests for All-to-All Expert Parallelism + DP in CAT-LoRA training."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import socket
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+dist = torch.distributed
+mp = torch.multiprocessing
+safetensors_torch = pytest.importorskip("safetensors.torch")
+load_file = safetensors_torch.load_file
+save_file = safetensors_torch.save_file
+
+catpt_adapter = pytest.importorskip("catpt.adapter")
+compute_adapter_provenance = catpt_adapter.compute_adapter_provenance
+from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN_HEADER_FMT, sequence_ids_hash
+from catpt.models.dsv41_tail import DeepSeekV41Tail
+from penance.train.cat_dsv41_trainer import main as trainer_main
+from penance.train.cat_dsv41_trainer import run_parity_gate, train_cat_penance
+from penance.train.prepare_dsv41_cat import (
+    bind_cat_cache,
+    portable_checkpoint_provenance,
+)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _make_tiny_1214_ckpt(ckpt_dir: Path) -> Path:
+    """Create a tiny valid EXL3 DeepSeek-V4.1 checkpoint with exact 1214 CATBIN02 KV dims (512 / 128)."""
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    layers = 26
+    cut_layer = 24
+    hidden = 128
+    heads = 2
+    head_dim = 512
+    rope_dim = 64
+    q_lora = 128
+    o_lora = 256
+    o_groups = 2
+    expert_width = 128
+    n_experts = 4
+    idx_heads = 2
+    idx_head_dim = 128
+    vocab = 128
+    hc = 4
+
+    cfg = {
+        "architectures": ["DeepseekV41ForCausalLM"],
+        "model_type": "deepseek_v41",
+        "text_config": {
+            "num_hidden_layers": layers,
+            "hidden_size": hidden,
+            "vocab_size": vocab,
+            "num_attention_heads": heads,
+            "head_dim": head_dim,
+            "qk_rope_head_dim": rope_dim,
+            "q_lora_rank": q_lora,
+            "o_lora_rank": o_lora,
+            "o_groups": o_groups,
+            "sliding_window": 16,
+            "n_routed_experts": n_experts,
+            "num_experts_per_tok": 2,
+            "moe_intermediate_size": expert_width,
+            "routed_scaling_factor": 1.5,
+            "swiglu_limit": 10.0,
+            "rms_norm_eps": 1e-6,
+            "hc_mult": hc,
+            "hc_sinkhorn_iters": 4,
+            "hc_eps": 1e-6,
+            "index_n_heads": idx_heads,
+            "index_head_dim": idx_head_dim,
+            "index_topk": 8,
+            "index_source_layer_ids": [20, 24],
+            "kv_source_layer_ids": [20],
+            "compress_rope_theta": 160000.0,
+            "rope_scaling": {
+                "factor": 16.0,
+                "beta_fast": 32.0,
+                "beta_slow": 1.0,
+                "original_max_position_embeddings": 65536,
+            },
+        },
+    }
+    (ckpt_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    g = torch.Generator().manual_seed(9001)
+    tensors: dict[str, torch.Tensor] = {}
+
+    def add_exl3(prefix: str, k_in: int, n_out: int, bits: int = 2) -> None:
+        words = 16 * bits
+        tensors[f"{prefix}.trellis"] = torch.randint(
+            -32768, 32767, (k_in // 16, n_out // 16, words), dtype=torch.int16, generator=g
+        )
+        tensors[f"{prefix}.suh"] = (torch.randn(k_in, generator=g) * 0.08).to(torch.float16)
+        tensors[f"{prefix}.svh"] = (torch.randn(n_out, generator=g) * 0.08).to(torch.float16)
+        tensors[f"{prefix}.mul1"] = torch.tensor([1], dtype=torch.int8)
+
+    def add_bf16_weight(prefix: str, k_in: int, n_out: int) -> None:
+        add_exl3(prefix, k_in, n_out, bits=2)
+
+    for li in range(cut_layer, layers):
+        p = f"layers.{li}"
+        tensors[f"{p}.hc_attn_fn"] = (torch.randn(hc * (hc + 2), hc * hidden, generator=g) * 0.02).to(torch.float32)
+        tensors[f"{p}.hc_attn_scale"] = torch.ones(3, dtype=torch.float32) * 0.1
+        tensors[f"{p}.hc_attn_base"] = torch.zeros(hc * (hc + 2), dtype=torch.float32)
+        tensors[f"{p}.hc_ffn_fn"] = (torch.randn(hc * (hc + 2), hc * hidden, generator=g) * 0.02).to(torch.float32)
+        tensors[f"{p}.hc_ffn_scale"] = torch.ones(3, dtype=torch.float32) * 0.1
+        tensors[f"{p}.hc_ffn_base"] = torch.zeros(hc * (hc + 2), dtype=torch.float32)
+        tensors[f"{p}.attn_norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+        tensors[f"{p}.ffn_norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.q_norm.weight"] = torch.ones(q_lora, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.kv_norm.weight"] = torch.ones(head_dim, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.attn_sink"] = torch.zeros(heads, dtype=torch.float32)
+
+        add_bf16_weight(f"{p}.attn.wq_a", hidden, q_lora)
+        add_bf16_weight(f"{p}.attn.wq_b", q_lora, heads * head_dim)
+        add_bf16_weight(f"{p}.attn.wkv", hidden, head_dim)
+        for og in range(o_groups):
+            add_bf16_weight(f"{p}.attn.wo_a.slice.{og}", (heads // o_groups) * head_dim, o_lora // o_groups)
+        add_bf16_weight(f"{p}.attn.wo_b", o_lora, hidden)
+        if li == 24:
+            add_bf16_weight(f"{p}.attn.indexer.wq_b", q_lora, idx_heads * idx_head_dim)
+            tensors[f"{p}.attn.indexer.weights_proj.weight"] = (
+                torch.randn(idx_heads, hidden, generator=g) * 0.05
+            ).to(torch.float32)
+
+        tensors[f"{p}.ffn.gate.weight"] = (torch.randn(n_experts, hidden, generator=g) * 0.15).to(torch.float16)
+        tensors[f"{p}.ffn.gate.bias"] = torch.zeros(n_experts, dtype=torch.float32)
+        add_bf16_weight(f"{p}.ffn.shared_experts.w1", hidden, expert_width)
+        add_bf16_weight(f"{p}.ffn.shared_experts.w3", hidden, expert_width)
+        add_bf16_weight(f"{p}.ffn.shared_experts.w2", expert_width, hidden)
+        for eid in range(n_experts):
+            bits = 2 if (eid % 2 == 0) else 3
+            add_exl3(f"{p}.ffn.experts.{eid}.w1", hidden, expert_width, bits=bits)
+            add_exl3(f"{p}.ffn.experts.{eid}.w3", hidden, expert_width, bits=bits)
+            add_exl3(f"{p}.ffn.experts.{eid}.w2", expert_width, hidden, bits=bits)
+
+    tensors["norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+    add_bf16_weight("head", hidden, vocab)
+
+    shard = "model-00001-of-00001.safetensors"
+    save_file(tensors, str(ckpt_dir / shard))
+    (ckpt_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": {k: shard for k in tensors}}, indent=2),
+        encoding="utf-8",
+    )
+    return ckpt_dir
+
+
+def _write_catbin02(cache_dir: Path, sid: str, ids: list[int], seed: int) -> None:
+    g = torch.Generator().manual_seed(seed)
+    t = len(ids)
+    hc, hidden, head_dim, idx_dim = 4, 128, 512, 128
+    ids_np = np.asarray(ids, dtype="<i4")
+    h = (torch.randn(t, hc, hidden, generator=g) * 0.2).to(torch.bfloat16)
+    pre = torch.softmax(torch.randn(t, hc, generator=g), dim=-1).to(torch.float32)
+
+    comp_v = np.zeros((t, 576), dtype=np.uint8)
+    comp_s = np.full((t, 8), 127, dtype=np.uint8)
+    nope = (torch.randn(t, 448, generator=g) * 0.3).to(torch.float8_e4m3fn).view(torch.uint8).numpy()
+    rope = (torch.randn(t, 64, generator=g) * 0.3).to(torch.bfloat16).view(torch.uint16).numpy()
+    comp_v[:, :448] = nope
+    comp_v[:, 448:576] = rope.view(np.uint8)
+
+    idx_k = np.zeros((t, 132), dtype=np.uint8)
+    idx_k[:, :128] = (torch.randn(t, 128, generator=g) * 0.3).to(torch.float8_e4m3fn).view(torch.uint8).numpy()
+    idx_k[:, 128:132] = np.full((t, 1), 1.0, dtype="<f4").view(np.uint8)
+
+    hdr = struct.pack(CATBIN_HEADER_FMT, CATBIN02_MAGIC, 24, t, hc, hidden, head_dim, idx_dim)
+    payload = (
+        hdr
+        + ids_np.tobytes()
+        + h.view(torch.uint16).numpy().tobytes()
+        + pre.numpy().tobytes()
+        + comp_v.tobytes()
+        + comp_s.tobytes()
+        + idx_k.tobytes()
+    )
+    (cache_dir / f"{sid}.catbin").write_bytes(payload)
+
+
+def _build_synthetic_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tuple[Path, Path]:
+    """Build a producer-verified CATBIN02 cache + examples_manifest covering all KL & benign branches."""
+    prep_dir = base_dir / "prep"
+    cache_dir = base_dir / "cache"
+    prep_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # Sequence definitions (varying lengths, aligned response suffixes where required)
+    seqs: dict[str, list[int]] = {
+        # ex0: contrastive with kl_target = chosen (last 4 response tokens match clean_kl)
+        "ex0_w": [1, 2, 3, 4, 10, 11, 12, 13],
+        "ex0_l": [1, 2, 3, 4, 20, 21, 22, 23, 24],
+        "ex0_ck": [5, 6, 7, 10, 11, 12, 13],
+        # ex1: contrastive with kl_target = rejected (last 4 response tokens match clean_kl)
+        "ex1_w": [1, 8, 9, 30, 31, 32, 33],
+        "ex1_l": [1, 8, 9, 40, 41, 42, 43, 44],
+        "ex1_ck": [2, 3, 4, 5, 40, 41, 42, 43, 44],
+        # ex2: contrastive with kl_target = separate rollout trajectory
+        "ex2_w": [1, 5, 6, 50, 51, 52, 53],
+        "ex2_l": [1, 5, 6, 60, 61, 62, 63],
+        "ex2_ak": [1, 5, 6, 70, 71, 72, 73, 74],
+        "ex2_ck": [7, 8, 70, 71, 72, 73, 74],
+        # ex3 & ex4: benign anchors
+        "ex3_b": [9, 10, 11, 80, 81, 82, 83],
+        "ex4_b": [12, 13, 14, 15, 90, 91, 92, 93, 94],
+    }
+
+    for i, (sid, ids) in enumerate(seqs.items()):
+        _write_catbin02(cache_dir, sid, ids, seed=500 + i)
+
+    # Compute exact step-0 reference logits for two parity probes using single-rank tail
+    parity_ids = ["ex0_w", "ex3_b"]
+    ref_tail = DeepSeekV41Tail.from_checkpoint(
+        ckpt_dir,
+        cut_layer=24,
+        lora_r=4,
+        lora_alpha=8.0,
+        device="cpu",
+        max_seq_len=64,
+        fp8_wo_a=True,
+        grad_checkpointing=False,
+        expert_chunk_size=2,
+        kv_format="fp8_bf16",
+    )
+    ref_tail.eval()
+    tmp_cache = BoundaryCache(cache_dir)
+    with torch.no_grad(), ref_tail.disable_adapter():
+        for sid in parity_ids:
+            t = tmp_cache.load_sample(sid)
+            logits = ref_tail(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
+            (cache_dir / f"{sid}.logits.f32").write_bytes(logits.float().reshape(-1).cpu().numpy().tobytes())
+
+    seq_rows = [
+        {"id": sid, "ids": ids, "dump_logits": sid in parity_ids}
+        for sid, ids in seqs.items()
+    ]
+    seq_path = prep_dir / "sequences.jsonl"
+    seq_path.write_text("\n".join(json.dumps(r) for r in seq_rows) + "\n", encoding="utf-8")
+    seq_sha = hashlib.sha256(seq_path.read_bytes()).hexdigest()
+
+    examples = [
+        {
+            "kind": "contrastive",
+            "example_id": "ex0",
+            "att_chosen_id": "ex0_w",
+            "att_rejected_id": "ex0_l",
+            "clean_chosen_id": "ex0_ck",
+            "att_chosen_resp_start": 4,
+            "att_rejected_resp_start": 4,
+            "clean_chosen_resp_start": 3,
+            "att_kl_id": "ex0_w",
+            "att_kl_resp_start": 4,
+            "clean_kl_id": "ex0_ck",
+            "clean_kl_resp_start": 3,
+            "kl_source": "chosen",
+        },
+        {
+            "kind": "contrastive",
+            "example_id": "ex1",
+            "att_chosen_id": "ex1_w",
+            "att_rejected_id": "ex1_l",
+            "clean_chosen_id": "ex1_ck",
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 3,
+            "clean_chosen_resp_start": 4,
+            "att_kl_id": "ex1_l",
+            "att_kl_resp_start": 3,
+            "clean_kl_id": "ex1_ck",
+            "clean_kl_resp_start": 4,
+            "kl_source": "rejected",
+        },
+        {
+            "kind": "contrastive",
+            "example_id": "ex2",
+            "att_chosen_id": "ex2_w",
+            "att_rejected_id": "ex2_l",
+            "clean_chosen_id": "ex2_ck",
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 3,
+            "clean_chosen_resp_start": 2,
+            "att_kl_id": "ex2_ak",
+            "att_kl_resp_start": 3,
+            "clean_kl_id": "ex2_ck",
+            "clean_kl_resp_start": 2,
+            "kl_source": "rollout",
+        },
+        {
+            "kind": "benign",
+            "example_id": "ex3",
+            "att_chosen_id": "ex3_b",
+            "att_rejected_id": None,
+            "clean_chosen_id": None,
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 0,
+            "clean_chosen_resp_start": 0,
+        },
+        {
+            "kind": "benign",
+            "example_id": "ex4",
+            "att_chosen_id": "ex4_b",
+            "att_rejected_id": None,
+            "clean_chosen_id": None,
+            "att_chosen_resp_start": 4,
+            "att_rejected_resp_start": 0,
+            "clean_chosen_resp_start": 0,
+        },
+    ]
+
+    ckpt_prov = portable_checkpoint_provenance(ckpt_dir)
+    ex_manifest = {
+        "format": "penance-cat-manifest-v2",
+        "kl_mode": "trainer_hybrid",
+        "prep_fingerprint": "synthetic_ep_prep_fp",
+        "sequences_sha256": seq_sha,
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": None,
+        "parity_sample_ids": parity_ids,
+        "sequence_lengths": {sid: len(ids) for sid, ids in seqs.items()},
+        "sequence_hashes": {sid: sequence_ids_hash(ids) for sid, ids in seqs.items()},
+        "examples": examples,
+    }
+    ex_manifest_path = prep_dir / "examples_manifest.json"
+    ex_manifest_path.write_text(json.dumps(ex_manifest, indent=2) + "\n", encoding="utf-8")
+
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="unit-ep-dumper",
+        checkpoint_provenance=ckpt_prov,
+        manifest_sha256=seq_sha,
+    )
+    bind_cat_cache(
+        examples_manifest=ex_manifest_path,
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_dir,
+        overlay_file=None,
+    )
+    return ex_manifest_path, cache_dir
+
+
+def _train_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_str: str,
+    cache_str: str,
+    manifest_str: str,
+    out_str: str,
+    parallel_mode: str,
+    grad_accum: int = 3,
+    max_steps: int = 3,
+    seed: int = 42,
+) -> None:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+    train_cat_penance(
+        model_dir=ckpt_str,
+        overlay_file=None,
+        cache_dir=cache_str,
+        examples_manifest=manifest_str,
+        out_dir=out_str,
+        cut_layer=24,
+        target_projections=("wq_a", "wq_b", "wkv", "wo_b"),
+        lora_r=4,
+        lora_alpha=8.0,
+        lr=5.0e-3,
+        beta=2.0,
+        nll_weight=0.25,
+        clean_kl_weight=0.35,
+        grad_accum=grad_accum,
+        max_steps=max_steps,
+        seed=seed,
+        fp8_wo_a=True,
+        kv_format="auto",
+        expert_chunk_size=2,
+        parallel_mode=parallel_mode,
+    )
+
+
+def _eval_lora_parity_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_str: str,
+    cache_str: str,
+    manifest_str: str,
+    out_str: str,
+    lora_str: str,
+    ref_logits_str: str,
+) -> None:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+    # M5 regression: worker rank does NOT need the LoRA adapter or ref logits files mounted locally.
+    lora_arg = lora_str if rank == 0 else "/nonexistent/worker_should_not_open_lora.safetensors"
+    ref_arg = ref_logits_str if rank == 0 else "/nonexistent/worker_should_not_open_ref_logits"
+    trainer_main(
+        [
+            "--model-dir", ckpt_str,
+            "--cache-dir", cache_str,
+            "--examples-manifest", manifest_str,
+            "--out-dir", out_str,
+            "--cut-layer", "24",
+            "--lora-r", "4",
+            "--lora-alpha", "8.0",
+            "--expert-chunk-size", "2",
+            "--kv-format", "auto",
+            "--parallel-mode", "ep_dp",
+            "--eval-lora-parity", lora_arg,
+            "--ref-logits-dir", ref_arg,
+        ]
+    )
+
+
+def _parity_abort_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_str: str,
+    cache_str: str,
+    out_str: str,
+) -> None:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group("gloo", rank=rank, world_size=world_size)
+    try:
+        tail = DeepSeekV41Tail.from_checkpoint(
+            ckpt_str,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            device="cpu",
+            max_seq_len=64,
+            expert_chunk_size=2,
+            kv_format="fp8_bf16",
+            ep_group=dist.group.WORLD,
+        )
+        cache = BoundaryCache(cache_str)
+        caught = ""
+        try:
+            run_parity_gate(
+                tail,
+                cache,
+                ["missing_sample_id"],
+                torch.device("cpu"),
+                ep_participate_only=(rank != 0),
+            )
+        except Exception as exc:
+            caught = f"{type(exc).__name__}: {exc}"
+        (Path(out_str) / f"abort_r{rank}.txt").write_text(caught, encoding="utf-8")
+    finally:
+        dist.destroy_process_group()
+
+
+def _digest_mismatch_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_str: str,
+    cache_str: str,
+    manifest_r0: str,
+    manifest_r1: str,
+    out_str: str,
+) -> None:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+    caught = ""
+    try:
+        train_cat_penance(
+            model_dir=ckpt_str,
+            overlay_file=None,
+            cache_dir=cache_str,
+            examples_manifest=manifest_r0 if rank == 0 else manifest_r1,
+            out_dir=out_str,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            grad_accum=2,
+            max_steps=1,
+            expert_chunk_size=2,
+            parallel_mode="ep_dp",
+        )
+    except Exception as exc:
+        caught = f"{type(exc).__name__}: {exc}"
+    (Path(out_str) / f"mismatch_r{rank}.txt").write_text(caught, encoding="utf-8")
+
+
+def test_train_cat_penance_ep_dp_matches_ddp_end_to_end(tmp_path: Path) -> None:
+    """End-to-end 2-rank Gloo test: ep_dp matches ddp across mixed KL/benign waves, odd grad_accum, & post-train parity."""
+    ckpt_dir = _make_tiny_1214_ckpt(tmp_path / "ckpt")
+    manifest_path, cache_dir = _build_synthetic_cat_dataset(tmp_path / "data", ckpt_dir)
+
+    out_ddp = tmp_path / "out_ddp"
+    out_ep = tmp_path / "out_ep"
+
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_ddp), "ddp"),
+        nprocs=2,
+        join=True,
+    )
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_ep), "ep_dp"),
+        nprocs=2,
+        join=True,
+    )
+
+    sum_ddp = json.loads((out_ddp / "train_summary.json").read_text(encoding="utf-8"))
+    sum_ep = json.loads((out_ep / "train_summary.json").read_text(encoding="utf-8"))
+    assert sum_ddp["parallel_mode"] == "ddp" and sum_ddp["ep_size"] == 1
+    assert sum_ep["parallel_mode"] == "ep_dp" and sum_ep["ep_size"] == 2
+    assert sum_ddp["step0_parity"]["passed"] is True
+    assert sum_ep["step0_parity"]["passed"] is True
+    assert sum_ep["step0_parity"]["top1_agreement"] == pytest.approx(1.0)
+
+    rows_ddp = [json.loads(line) for line in (out_ddp / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    rows_ep = [json.loads(line) for line in (out_ep / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    assert len(rows_ddp) == len(rows_ep) == 3
+    for r_d, r_e in zip(rows_ddp, rows_ep):
+        assert r_e["step"] == r_d["step"]
+        assert r_e["loss"] == pytest.approx(r_d["loss"], abs=5e-3, rel=5e-3)
+        assert r_e["grad_norm"] == pytest.approx(r_d["grad_norm"], abs=5e-3, rel=5e-3)
+        for k in ("dpo_loss", "nll_loss", "kl", "margin"):
+            if k in r_d:
+                assert r_e[k] == pytest.approx(r_d[k], abs=5e-3, rel=5e-3)
+
+    w_ddp = load_file(str(out_ddp / "final" / "adapter_model.safetensors"))
+    w_ep = load_file(str(out_ep / "final" / "adapter_model.safetensors"))
+    assert set(w_ddp.keys()) == set(w_ep.keys())
+    for k in w_ddp:
+        assert torch.allclose(w_ep[k].float(), w_ddp[k].float(), atol=5e-3, rtol=5e-3), f"LoRA weight mismatch on {k}"
+
+    # Verify stdlib provenance helper in run_dsv41_1214_cat_ops matches catpt.adapter field-for-field
+    import importlib.util
+
+    ops_spec = importlib.util.spec_from_file_location(
+        "run_dsv41_1214_cat_ops",
+        Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py",
+    )
+    assert ops_spec is not None and ops_spec.loader is not None
+    ops_mod = importlib.util.module_from_spec(ops_spec)
+    ops_spec.loader.exec_module(ops_mod)
+    lora_dir = out_ep / "final"
+    assert ops_mod.peft_adapter_provenance_stdlib(lora_dir) == compute_adapter_provenance(lora_dir)
+
+    # Verify 2-rank ep_dp post-training --eval-lora-parity with producer-verified standalone ref logits
+    ref_logits_dir = tmp_path / "post_ref_logits"
+    ref_logits_dir.mkdir()
+    adapted_ref = DeepSeekV41Tail.from_checkpoint(
+        ckpt_dir,
+        cut_layer=24,
+        lora_r=4,
+        lora_alpha=8.0,
+        device="cpu",
+        max_seq_len=64,
+        fp8_wo_a=True,
+        grad_checkpointing=False,
+        expert_chunk_size=2,
+        kv_format="fp8_bf16",
+    )
+    adapted_ref.load_lora_peft(lora_dir)
+    adapted_ref.eval()
+    c_local = BoundaryCache(cache_dir)
+    with torch.no_grad():
+        for sid in ("ex0_w", "ex3_b"):
+            t = c_local.load_sample(sid)
+            lg = adapted_ref(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
+            (ref_logits_dir / f"{sid}.logits.f32").write_bytes(lg.float().reshape(-1).cpu().numpy().tobytes())
+    BoundaryCache(ref_logits_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="unit-ep-post-dumper",
+        checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+        lora_overlay_provenance=compute_adapter_provenance(lora_dir),
+    )
+
+    out_parity = tmp_path / "out_parity"
+    mp.spawn(
+        _eval_lora_parity_worker,
+        args=(
+            2,
+            _free_port(),
+            str(ckpt_dir),
+            str(cache_dir),
+            str(manifest_path),
+            str(out_parity),
+            str(lora_dir),
+            str(ref_logits_dir),
+        ),
+        nprocs=2,
+        join=True,
+    )
+    post_rep = json.loads((out_parity / "post_train_parity.json").read_text(encoding="utf-8"))
+    assert post_rep["passed"] is True
+    assert post_rep["top1_agreement"] == pytest.approx(1.0)
+    assert post_rep["rel_l2_diff"] < 1e-2
+    assert post_rep["probe_ids"] == ["ex0_w", "ex3_b"]
+    assert post_rep["lora_overlay_provenance"]["adapter_digest"] == compute_adapter_provenance(lora_dir)["adapter_digest"]
+    assert post_rep["verification"]["require_ref_producer"] is True
+
+    # M1/M2 regressions:
+    # 1) Formatting-only config change (same adapter_digest, different config_sha256) MUST fail
+    reformatted_dir = tmp_path / "reformatted_peft"
+    reformatted_dir.mkdir()
+    (reformatted_dir / "adapter_model.safetensors").write_bytes((lora_dir / "adapter_model.safetensors").read_bytes())
+    raw_cfg_obj = json.loads((lora_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    (reformatted_dir / "adapter_config.json").write_text(json.dumps(raw_cfg_obj, separators=(",", ":")), encoding="utf-8")
+    reformatted_prov = compute_adapter_provenance(reformatted_dir)
+    orig_prov = compute_adapter_provenance(lora_dir)
+    assert reformatted_prov["adapter_digest"] == orig_prov["adapter_digest"]
+    assert reformatted_prov["config_sha256"] != orig_prov["config_sha256"]
+    with pytest.raises(ValueError, match="config_sha256"):
+        run_parity_gate(
+            adapted_ref,
+            c_local,
+            ["ex0_w", "ex3_b"],
+            torch.device("cpu"),
+            ref_logits_dir=ref_logits_dir,
+            expected_lora_provenance=reformatted_prov,
+            expected_checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+            require_ref_producer=True,
+        )
+
+    # 2) producer.json containing JSON null MUST be rejected (M1)
+    null_prod_dir = tmp_path / "null_prod_ref"
+    null_prod_dir.mkdir()
+    for sid in ("ex0_w", "ex3_b"):
+        (null_prod_dir / f"{sid}.logits.f32").write_bytes((ref_logits_dir / f"{sid}.logits.f32").read_bytes())
+    (null_prod_dir / "producer.json").write_text("null\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed producer.json"):
+        run_parity_gate(
+            adapted_ref,
+            c_local,
+            ["ex0_w", "ex3_b"],
+            torch.device("cpu"),
+            ref_logits_dir=null_prod_dir,
+            expected_lora_provenance=orig_prov,
+            expected_checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+            require_ref_producer=True,
+        )
+
+    # 3) manifest_sha256 mismatch MUST be rejected (M2)
+    with pytest.raises(ValueError, match="manifest_sha256 mismatch"):
+        run_parity_gate(
+            adapted_ref,
+            c_local,
+            ["ex0_w", "ex3_b"],
+            torch.device("cpu"),
+            ref_logits_dir=ref_logits_dir,
+            expected_lora_provenance=orig_prov,
+            expected_checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+            expected_manifest_sha256="0" * 64,
+            require_ref_producer=True,
+        )
+
+    # 4) M4 shared malformed-input fixture parity between catpt.adapter and ops stdlib helper
+    import importlib.util
+
+    ops_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops", ops_path)
+    assert spec is not None and spec.loader is not None
+    ops_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ops_mod)
+    assert ops_mod.peft_adapter_provenance_stdlib(lora_dir) == orig_prov
+    for bad_name, mut_cfg in (
+        ("neg_alpha", {"lora_alpha": -1}),
+        ("bad_dropout", {"lora_dropout": 1.0}),
+        ("alora", {"alora_invocation_tokens": [1]}),
+        ("layer_rep", {"layer_replication": [[0, 40]]}),
+        ("rank_257", {"r": 257}),
+        ("leading_zero", {"target_modules": ["layers.024.attn.wq_a"]}),
+    ):
+        bd = tmp_path / f"shared_bad_{bad_name}"
+        bd.mkdir()
+        (bd / "adapter_model.safetensors").write_bytes((lora_dir / "adapter_model.safetensors").read_bytes())
+        mc = dict(raw_cfg_obj)
+        mc.update(mut_cfg)
+        (bd / "adapter_config.json").write_text(json.dumps(mc), encoding="utf-8")
+        with pytest.raises(ValueError):
+            compute_adapter_provenance(bd)
+        with pytest.raises(ValueError):
+            ops_mod.peft_adapter_provenance_stdlib(bd)
+
+    # 5) M7 unresolved symlink --out-dir MUST be rejected without deleting target contents
+    real_target = tmp_path / "symlink_real_target"
+    real_target.mkdir()
+    keep_file = real_target / "producer.json"
+    keep_file.write_text("{\"keep\": true}\n", encoding="utf-8")
+    sym_out = tmp_path / "symlink_out"
+    sym_out.symlink_to(real_target)
+    with pytest.raises(ValueError, match="symlink"):
+        ops_mod._prepare_dump_output_dir(sym_out, protected_paths=[], overwrite=True)
+    assert keep_file.is_file()
+
+    # Config-only tamper MUST be rejected by run_parity_gate even with byte-identical weights
+    tampered_dir = tmp_path / "tampered_peft"
+    tampered_dir.mkdir()
+    (tampered_dir / "adapter_model.safetensors").write_bytes((lora_dir / "adapter_model.safetensors").read_bytes())
+    tcfg = json.loads((lora_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    tcfg["lora_alpha"] = 16
+    (tampered_dir / "adapter_config.json").write_text(json.dumps(tcfg, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="lora_overlay_provenance mismatch"):
+        run_parity_gate(
+            adapted_ref,
+            c_local,
+            ["ex0_w", "ex3_b"],
+            torch.device("cpu"),
+            ref_logits_dir=ref_logits_dir,
+            expected_lora_provenance=compute_adapter_provenance(tampered_dir),
+            expected_checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+            require_ref_producer=True,
+        )
+
+    # Verify rank-0 parity sample load failure aborts cleanly on BOTH ranks without deadlock
+    abort_dir = tmp_path / "abort_test"
+    abort_dir.mkdir()
+    mp.spawn(
+        _parity_abort_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(abort_dir)),
+        nprocs=2,
+        join=True,
+    )
+    r0_msg = (abort_dir / "abort_r0.txt").read_text(encoding="utf-8")
+    r1_msg = (abort_dir / "abort_r1.txt").read_text(encoding="utf-8")
+    assert "FileNotFoundError" in r0_msg or "KeyError" in r0_msg or "ValueError" in r0_msg
+    assert "RuntimeError: Rank 0 failed loading parity sample" in r1_msg
+
+    # Mixed-wave regression (Minor #1): 1 contrastive + 1 benign in grad_accum=2 forces Rank 0
+    # contrastive and Rank 1 benign in the exact same lockstep wave.
+    ex_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    mixed_ex = dict(ex_raw)
+    mixed_ex["examples"] = [ex_raw["examples"][0], ex_raw["examples"][3]]
+    mixed_manifest = tmp_path / "mixed_manifest.json"
+    mixed_manifest.write_text(json.dumps(mixed_ex, indent=2) + "\n", encoding="utf-8")
+    out_mix_ddp = tmp_path / "out_mix_ddp"
+    out_mix_ep = tmp_path / "out_mix_ep"
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(mixed_manifest), str(out_mix_ddp), "ddp", 2, 2, 7),
+        nprocs=2,
+        join=True,
+    )
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(mixed_manifest), str(out_mix_ep), "ep_dp", 2, 2, 7),
+        nprocs=2,
+        join=True,
+    )
+    wm_ddp = load_file(str(out_mix_ddp / "final" / "adapter_model.safetensors"))
+    wm_ep = load_file(str(out_mix_ep / "final" / "adapter_model.safetensors"))
+    for k in wm_ddp:
+        assert torch.allclose(wm_ep[k].float(), wm_ddp[k].float(), atol=5e-3, rtol=5e-3), f"Mixed-wave mismatch on {k}"
+
+    # M4 regression: rank-local sequence_lengths drift MUST fail startup digest agreement on both ranks
+    drifted = json.loads(manifest_path.read_text(encoding="utf-8"))
+    drifted["sequence_lengths"]["ex0_w"] = 999
+    drifted_manifest = tmp_path / "drifted_manifest.json"
+    drifted_manifest.write_text(json.dumps(drifted, indent=2) + "\n", encoding="utf-8")
+    mismatch_dir = tmp_path / "mismatch_test"
+    mismatch_dir.mkdir()
+    mp.spawn(
+        _digest_mismatch_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(drifted_manifest), str(mismatch_dir)),
+        nprocs=2,
+        join=True,
+    )
+    assert "Startup schedule/config digest mismatch" in (mismatch_dir / "mismatch_r0.txt").read_text(encoding="utf-8")
+    assert "Startup schedule/config digest mismatch" in (mismatch_dir / "mismatch_r1.txt").read_text(encoding="utf-8")
+
+    # C2 regression: non-serving target_projections ('wo_a') MUST be rejected before training
+    with pytest.raises(ValueError, match="Unsupported target_projections"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=manifest_path,
+            out_dir=tmp_path / "bad_proj",
+            cut_layer=24,
+            target_projections=("wq_a", "wo_a"),
+        )

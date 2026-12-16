@@ -111,9 +111,17 @@ class AsyncChatClient:
     ) -> ChatResult:
         assert self._client is not None, "Use `async with AsyncChatClient(...)`"
         eff = self.reasoning_effort if reasoning_effort == "__DEFAULT__" else reasoning_effort
+        norm_messages = [
+            (
+                {**m, "tool_call_id": f"call_{i}"}
+                if m.get("role") == "tool" and not m.get("tool_call_id")
+                else m
+            )
+            for i, m in enumerate(messages)
+        ]
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": norm_messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }

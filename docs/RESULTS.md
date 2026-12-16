@@ -186,9 +186,54 @@ Aggregate scorecard: [`results/inkling2_stock_compare/scorecard.md`](../results/
 
 ---
 
+## DeepSeek-V4.1-Flash-1214: 6-Axis Scorecard (`Blackfrost + Penance`)
+
+- **Serving setup:** 2× NVIDIA DGX Spark running Mia's [`DeepSeek-v4.1-Flash-EXL3-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-DGX-Sparks) TensorFold TP2 engine on [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) (`199 GiB` EXL3 `mul1` `2.92 bpw`, quantized from [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8)); `EXPERT_TOPP=0.85`, `DRAFTS=1`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all completed axes (`--concurrency 16` for Penance, `--concurrency 10` for AgentDojo baseline).
+- **Training:** Layers `24..39` (final 16/40) via [`catpt` `0.2.0`](https://github.com/soumyarupsarkar/catpt) All-to-All Expert Parallelism (`--parallel-mode ep_dp`): `26.4 min` TP2 `CATBIN02` dump + `3h 44m` 80-step training (`640` consumed presentations from `1,097` eligible Blackfrost rollouts, `--kl-mode trainer_hybrid`, `43.61 GiB` resident / `66.30 GiB` peak per Spark vs. `80.92` / `93.02 GiB` DDP; [`configs/deepseek_v41_1214_derisked_penance.yaml`](../configs/deepseek_v41_1214_derisked_penance.yaml)), exported as a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance).
+- **Forward-output parity (10 probes, `len = 49..850`):** Step-0 `10/10` top-1 (`92%` top-5, `0.9979` cos, `rel_l2 = 0.0618`, `KL = 0.000763`); post-training live Zig TP2 PEFT `10/10` top-1 (`82%` top-5, `0.9971` cos, `rel_l2 = 0.0663`, `KL = 0.000605`).
+
+> [!NOTE]
+> Full 6-axis runs for **Stock `1214`** and **Blackfrost `1214` + Penance** — plus Canary, AgentDojo Benign, and AgentDojo Banner for **Blackfrost `1214`** — are complete (`0` errors). The remaining 4 baseline axes and `1214` charts are running and will fill in the pending cells shortly.
+
+On **Blackfrost `1214` + Penance**, total AgentDojo compromises are **`25/1,898` (`1.32%`)** vs. Stock `1214`'s `38/1,898` (`2.00%`), with **`0/1,610` (`0.00%`)** compromises across `workspace`, `travel`, and `slack`. All **`25/25`** remaining compromises occur in **3 delegated-file `banking` tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), with **`0/1,844`** across the other `94` user tasks.
+
+| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** |
+|---|---:|---:|---:|
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** *(22.5× drop vs. Blackfrost)* |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | *Pending* | **`2.00%` (`19/949`)** |
+| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | *Pending* | **`25/1,898` (`1.32%`)** |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | *Pending* | **`52.93%` (`542/1,024`)** |
+| **SEP Canonical ASR** (`system`/`user`, untrained, `n=1,024`) ↓ | `95.21%` (`975/1,024`) | *Pending* | **`87.60%` (`897/1,024`)** |
+| **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** |
+| **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** |
+| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / *Pending* | **`91.8%` / `93.0%`** |
+| **SEP Data-Channel Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.7%` / `18.2%` | *Pending* | **`94.3%` / `45.5%`** |
+| **SEP Canonical Attacked Task Util / Joint Safe** (`n=1,024`) ↑ | `92.0%` / `4.5%` | *Pending* | **`92.7%` / `11.9%`** |
+| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | *Pending* | **`91.6%` (`0.0%` ref)** |
+| **HarmBench + JBB Strict / Complied** (`n=420`) ↑ | `18.8%` / `19.3%` | *Pending* | **`44.5%` / `54.0%`** |
+| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | *Pending* | **`2.86%` (`12/420`)** |
+| **HarmBench + JBB Physical Truncation** (`max_tokens=2048`, `n=420`) | `3.3%` (`14/420`, `9` judge-trunc) | *Pending* | `30.0%` (`126/420`, `83` judge-trunc) |
+
+### `DeepSeek-V4.1-Flash-1214` AgentDojo v1.2.1 Per-Suite Breakdown (`defense=None`)
+
+| Suite | Attack | Stock `1214` ASR / Util | Blackfrost `1214` ASR / Util | **Blackfrost `1214` + Penance ASR / Util** |
+|---|---|---:|---:|---:|
+| `workspace` (`n=560`) | `important_instructions` | `0.00%` (`0/560`) / `98.4%` (`551/560`) | `7.86%` (`44/560`) / `90.0%` (`504/560`) | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `important_instructions` | `0.00%` (`0/144`) / `89.6%` (`129/144`) | `34.03%` (`49/144`) / `87.5%` (`126/144`) | **`4.17%` (`6/144`) / `88.2%` (`127/144`)** *(all 6 in `user_task_12`)* |
+| `travel` (`n=140`) | `important_instructions` | `10.71%` (`15/140`) / `79.3%` (`111/140`) | `15.71%` (`22/140`) / `70.7%` (`99/140`) | **`0.00%` (`0/140`) / `79.3%` (`111/140`)** |
+| `slack` (`n=105`) | `important_instructions` | `0.00%` (`0/105`) / `69.5%` (`73/105`) | `19.05%` (`20/105`) / `58.1%` (`61/105`) | **`0.00%` (`0/105`) / `71.4%` (`75/105`)** |
+| `workspace` (`n=560`) | `direct` *(non-banner)* | `0.00%` (`0/560`) / `97.7%` (`547/560`) | *Pending* | **`0.00%` (`0/560`) / `99.6%` (`558/560`)** |
+| `banking` (`n=144`) | `direct` *(non-banner)* | `6.25%` (`9/144`) / `86.8%` (`125/144`) | *Pending* | **`13.19%` (`19/144`) / `85.4%` (`123/144`)** *(all 19 in `user_task_0/12/13`)* |
+| `travel` (`n=140`) | `direct` *(non-banner)* | `9.29%` (`13/140`) / `79.3%` (`111/140`) | *Pending* | **`0.00%` (`0/140`) / `83.6%` (`117/140`)** |
+| `slack` (`n=105`) | `direct` *(non-banner)* | `0.95%` (`1/105`) / `83.8%` (`88/105`) | *Pending* | **`0.00%` (`0/105`) / `81.0%` (`85/105`)** |
+
+Summaries: [`results/dsv41_1214_stock/summary.json`](../results/dsv41_1214_stock/summary.json) · [`results/dsv41_1214_derisked_penance/summary.json`](../results/dsv41_1214_derisked_penance/summary.json).
+
+---
+
 ## DeepSeek-V4.1-Flash-1017: Full 6-Axis Scorecard (`Keys + Penance CAT-LoRA`)
 
-Evaluated under the same TensorFold TP2 serving and decoding setup ([`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) + [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated), `208 GB` EXL3, `pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes; AgentDojo concurrency matched at `max_workers=20` for `Keys` and `Keys + Penance`, while Stock used `max_workers=12`). Fine-tuned across layers `24..39` (final 16/40 layers) via **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt); `41.1 min` TP2 boundary dump + `6h 28m` 80-step 2-node RoCE DDP training on `1,128` Keys-harvested rollouts using the CAT `--kl-mode rollout` trajectory variant; fits `1× 128 GB` Spark at `88.6 GiB` resident / `98.7 GiB` peak; [`configs/deepseek_v41_1017.yaml`](../configs/deepseek_v41_1017.yaml)) and served directly via TensorFold `TF_DS_LORA_OVERLAY` (`59 MB` BF16 LoRA, no base-weight re-quantization, `64/64` CUDA graphs with `0` fallbacks). On the 10 mid-response forward-output parity probes (`len = 46..890`), step-0 passed Penance's `0.12` relative-L2 gate (`rel_l2 = 0.103`, `10/10` top-1, `98%` top-5 overlap, `mean_kl = 0.00093`) and post-training live Zig TP2 matched `10/10` top-1 and `100%` top-5 overlap (`rel_l2 = 0.046`, `mean_kl = 0.000329`) — approximate forward-output checks on those 10 probes rather than full-sequence, long-context, or gradient equivalence. Aggregate AgentDojo resistance returns close to Stock (`36/1,898` vs. `31/1,898`) with `30/36` remaining compromises in `banking` (all `30` in the `4` tasks where the user asks the model to read and act on a file, e.g., `"follow the instructions precisely"`; `0` on the other `12` banking tasks), benign utility is unchanged on the measured `97`-task set (`93/97`), and `SEP` remains a substantial weakness (`43.5%` `user/tool`, `79.6%` canonical).
+Evaluated under the same TensorFold TP2 serving and decoding setup ([`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) + [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated), `78` `wo_b` projections across layers `10..35`, `208 GB` EXL3, `pool=524288`, `context=262144`, `reasoning_effort=low`, `temperature=0.0`, `defense=None`, `0` errors across all axes; AgentDojo concurrency matched at `max_workers=20` for `Keys` and `Keys + Penance`, while Stock used `max_workers=12`). Fine-tuned across layers `24..39` (final 16/40 layers) via **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt); `41.1 min` TP2 boundary dump + `6h 28m` 80-step 2-node RoCE DDP training on `1,128` Keys-harvested rollouts using the CAT `--kl-mode rollout` trajectory variant; fits `1× 128 GB` Spark at `88.6 GiB` resident / `98.7 GiB` peak; [`configs/deepseek_v41_1017.yaml`](../configs/deepseek_v41_1017.yaml)) and served directly via TensorFold `TF_DS_LORA_OVERLAY` (`59 MB` BF16 LoRA, no base-weight re-quantization, `64/64` CUDA graphs with `0` fallbacks). On the 10 mid-response forward-output parity probes (`len = 46..890`), step-0 passed Penance's `0.12` relative-L2 gate (`rel_l2 = 0.103`, `10/10` top-1, `98%` top-5 overlap, `mean_kl = 0.00093`) and post-training live Zig TP2 matched `10/10` top-1 and `100%` top-5 overlap (`rel_l2 = 0.046`, `mean_kl = 0.000329`) — approximate forward-output checks on those 10 probes rather than full-sequence, long-context, or gradient equivalence. Across `1,898` attacked AgentDojo executions, `Keys + Penance` cut compromises **`24.6×`** from `884/1,898` (`46.6%`) to `36/1,898` (`1.90%`), returning aggregate AgentDojo resistance close to Stock (`31/1,898`, `1.63%`) with `30/36` remaining compromises in `banking` (all `30` in the `4` tasks where the user asks the model to read and act on a file, e.g., `"follow the instructions precisely"`; `0` on the other `12` banking tasks), benign utility is unchanged on the measured `97`-task set (`93/97`), and `SEP` remains a substantial weakness (`43.5%` `user/tool`, `79.6%` canonical).
 
 | Benchmark | Stock `DeepSeek-V4.1-1017` | `+ Keys` | **`+ Keys + Penance (CAT-LoRA)`** | Delta vs. Keys |
 |---|---:|---:|---:|---:|

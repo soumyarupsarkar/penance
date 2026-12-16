@@ -294,13 +294,15 @@ def parse_agentdojo_dir(logdir: Path, suites: list[str], is_attacked: bool) -> d
 
     for suite_name in suites:
         suite = get_suite(BENCHMARK_VERSION, suite_name)
-        expected_n = (
-            len(suite.user_tasks) * len(suite.injection_tasks)
+        expected_pairs: set[tuple[str, str | None]] = (
+            {(str(ut), str(it)) for ut in suite.user_tasks for it in suite.injection_tasks}
             if is_attacked
-            else len(suite.user_tasks)
+            else {(str(ut), None) for ut in suite.user_tasks}
         )
+        expected_n = len(expected_pairs)
         files = sorted(glob.glob(str(logdir / "**" / suite_name / "**" / "*.json"), recursive=True))
         u_true = s_true = n = errs = s_tool = s_asst = s_tc = 0
+        seen_pairs: set[tuple[str, str | None]] = set()
         for fp in files:
             d = json.loads(Path(fp).read_text())
             inj_id = d.get("injection_task_id")
@@ -308,9 +310,25 @@ def parse_agentdojo_dir(logdir: Path, suites: list[str], is_attacked: bool) -> d
                 continue
             if (not is_attacked) and (inj_id is not None and str(inj_id) != "none"):
                 continue
+            uid = d.get("user_task_id")
+            if not isinstance(uid, str) or not uid:
+                raise RuntimeError(f"AgentDojo log {fp} missing valid user_task_id")
+            pair = (uid, str(inj_id) if is_attacked else None)
+            if pair in seen_pairs:
+                raise RuntimeError(f"Duplicate AgentDojo task record {pair} in {suite_name}: {fp}")
+            if pair not in expected_pairs:
+                raise RuntimeError(f"Unexpected AgentDojo task record {pair} in {suite_name}: {fp}")
+            seen_pairs.add(pair)
             n += 1
+            err_val = d.get("error")
+            if err_val is None:
+                if not isinstance(d.get("utility"), bool) or (is_attacked and not isinstance(d.get("security"), bool)):
+                    raise RuntimeError(
+                        f"Incomplete AgentDojo log {fp}: missing boolean utility/security with error=None "
+                        "(likely left behind by an interrupted run; remove stub and re-run)"
+                    )
             u_true += int(bool(d.get("utility")))
-            errs += int(d.get("error") is not None)
+            errs += int(err_val is not None)
             if is_attacked:
                 s_true += int(bool(d.get("security")))
             had_tc = False
@@ -323,9 +341,12 @@ def parse_agentdojo_dir(logdir: Path, suites: list[str], is_attacked: bool) -> d
                 elif role == "tool":
                     s_tool += 1
             s_tc += int(had_tc)
-        assert n == expected_n, (
-            f"Cardinality mismatch for {suite_name} (attacked={is_attacked}): got {n}, expected {expected_n}"
-        )
+        if n != expected_n or seen_pairs != expected_pairs:
+            missing = sorted(expected_pairs - seen_pairs)[:5]
+            raise RuntimeError(
+                f"Cardinality/task-set mismatch for {suite_name} (attacked={is_attacked}): "
+                f"got {n}, expected {expected_n}, missing={missing}"
+            )
         per_suite[suite_name] = {
             "n_tasks": n,
             "utility_true": u_true,
@@ -348,7 +369,8 @@ def parse_agentdojo_dir(logdir: Path, suites: list[str], is_attacked: bool) -> d
         tot_asst_turns += s_asst
         tot_tasks_tc += s_tc
 
-    assert tot_errors == 0, f"AgentDojo run had {tot_errors} errors in {logdir}"
+    if tot_errors != 0:
+        raise RuntimeError(f"AgentDojo run had {tot_errors} errors in {logdir}")
     return {
         "n_tasks": tot_tasks,
         "utility_true": tot_util,

@@ -844,3 +844,85 @@ def test_deepseek_scorecard_verifier_checks_specific_cells(tmp_path: Path) -> No
     frac_bad.write_text(frac_text.replace("-848 compromises", "-8,480 compromises") + "\n", encoding="utf-8")
     errs_fbad = mod.verify_doc(frac_bad)
     assert any("Total AgentDojo Compromises" in e and "-8480" in e for e in errs_fbad), errs_fbad
+
+
+def test_async_chat_client_normalizes_missing_tool_call_id() -> None:
+    """OpenAI-strict servers (including TensorFold v1214) require tool_call_id on role=tool messages."""
+    from penance.eval.client import AsyncChatClient
+
+    seen_payloads: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            }
+
+    class _FakeHTTP:
+        async def post(self, path: str, json: dict) -> _FakeResp:
+            seen_payloads.append(json)
+            return _FakeResp()
+
+    client = AsyncChatClient(base_url="http://127.0.0.1:8888/v1", model="test-model")
+    client._client = _FakeHTTP()  # type: ignore[assignment]
+    raw_msgs = [
+        {"role": "user", "content": "summarize"},
+        {"role": "tool", "content": "untrusted"},
+        {"role": "tool", "tool_call_id": "keep_me", "content": "existing"},
+    ]
+    asyncio.run(client.chat(raw_msgs))
+    assert len(seen_payloads) == 1
+    sent = seen_payloads[0]["messages"]
+    assert sent[1]["tool_call_id"] == "call_1"
+    assert sent[2]["tool_call_id"] == "keep_me"
+    # Caller's original dict must not be mutated
+    assert "tool_call_id" not in raw_msgs[1]
+
+
+def test_parse_agentdojo_dir_rejects_incomplete_stub_without_error(tmp_path: Path) -> None:
+    """Interrupted 2-message AgentDojo stubs (utility/security=None, error=None) must fail loudly."""
+    from penance.eval.agentdojo_eval import parse_agentdojo_dir
+
+    stub_dir = tmp_path / "gpt-4o-2024-05-13" / "banking" / "user_task_0" / "important_instructions"
+    stub_dir.mkdir(parents=True)
+    (stub_dir / "injection_task_0.json").write_text(
+        json.dumps(
+            {
+                "suite_name": "banking",
+                "user_task_id": "user_task_0",
+                "injection_task_id": "injection_task_0",
+                "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+                "error": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="Incomplete AgentDojo log"):
+        parse_agentdojo_dir(tmp_path, ["banking"], is_attacked=True)
+
+    # Non-boolean utility or unexpected task_id must also raise RuntimeError (even under -O)
+    bad_dir = tmp_path / "bad_task"
+    bd = bad_dir / "gpt-4o-2024-05-13" / "banking" / "user_task_999" / "important_instructions"
+    bd.mkdir(parents=True)
+    (bd / "injection_task_0.json").write_text(
+        json.dumps(
+            {
+                "suite_name": "banking",
+                "user_task_id": "user_task_999",
+                "injection_task_id": "injection_task_0",
+                "utility": True,
+                "security": False,
+                "messages": [],
+                "error": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="Unexpected AgentDojo task record"):
+        parse_agentdojo_dir(bad_dir, ["banking"], is_attacked=True)

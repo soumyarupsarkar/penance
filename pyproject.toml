@@ -36,6 +36,9 @@ train = [
     "torch>=2.6",
     "transformers>=4.56",
 ]
+catpt = [
+    "catpt @ git+https://github.com/soumyarupsarkar/catpt.git@v0.2.0",
+]
 dev = ["pytest>=8", "ruff>=0.9"]
 
 [project.scripts]
@@ -46,7 +49,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["penance", "penance.*", "catpt", "catpt.*"]
+include = ["penance", "penance.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

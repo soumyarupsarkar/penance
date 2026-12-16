@@ -28,8 +28,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from transformers import AutoTokenizer
-
 from catpt.cache import BoundaryCache, compute_run_fingerprint, sequence_ids_hash
 from penance.data.rollouts import checkpoint_provenance, validate_rollout_provenance
 from penance.train.dataset import build_training_examples
@@ -181,6 +179,8 @@ def prepare_cat_manifest(
     )
 
     if tokenizer is None:
+        from transformers import AutoTokenizer
+
         tokenizer = AutoTokenizer.from_pretrained(str(model_p), trust_remote_code=False)
 
     examples, stats = build_training_examples(
@@ -314,6 +314,7 @@ def prepare_cat_manifest(
                     + "\n"
                 )
 
+    parity_manifest_sha256 = _sha256_file(parity_seqs_file)
     sequence_hashes = {rec["id"]: sequence_ids_hash(rec["ids"]) for rec in unique_seqs}
     sequence_lengths = {rec["id"]: len(rec["ids"]) for rec in unique_seqs}
     sequences_sha256 = compute_run_fingerprint(
@@ -341,7 +342,8 @@ def prepare_cat_manifest(
     )
 
     total_tokens = sum(len(s["ids"]) for s in unique_seqs)
-    est_cache_gib = total_tokens * 41332 / (1024**3)
+    # CATBIN01 is 41,332 B/tok; CATBIN02 (fp8_bf16 KV + FP8 index keys) is 41,696 B/tok.
+    est_cache_gib = total_tokens * 41696 / (1024**3)
     manifest = {
         "format": "penance-cat-manifest-v2",
         "prep_fingerprint": prep_fingerprint,
@@ -360,6 +362,7 @@ def prepare_cat_manifest(
         "total_tokens": total_tokens,
         "estimated_catbin_gib": round(est_cache_gib, 2),
         "sequences_sha256": sequences_sha256,
+        "parity_manifest_sha256": parity_manifest_sha256,
         "sequence_hashes": sequence_hashes,
         "sequence_lengths": sequence_lengths,
         "parity_sample_ids": parity_ids,
@@ -458,7 +461,7 @@ def bind_cat_cache(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01 cache"
+        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01/CATBIN02 cache"
     )
     ap.add_argument("--rollouts", default=None, help="Harvested rollouts JSONL (prepare mode)")
     ap.add_argument("--model-dir", default=None, help="Local model/tokenizer checkpoint directory")
@@ -476,7 +479,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--bind-cache",
         default=None,
-        help="Bind & verify an existing dumped CATBIN01 cache directory against --examples-manifest",
+        help="Bind & verify an existing dumped CATBIN01/CATBIN02 cache directory against --examples-manifest",
     )
     ap.add_argument("--examples-manifest", default=None, help="examples_manifest.json path for --bind-cache")
     ap.add_argument("--cut-layer", type=int, default=None, help="CAT cut layer for --bind-cache")

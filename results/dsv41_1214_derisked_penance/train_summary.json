@@ -1,0 +1,52 @@
+{
+  "method": "cat_lora_hybrid",
+  "kl_mode": "trainer_hybrid",
+  "cache_run_fingerprint": "ed912bf25f0d9d2a3de29ee80f11c434739aaf55295ef462af4adbb332c88637",
+  "cache_binding_mode": "producer_verified",
+  "world_size": 2,
+  "parallel_mode": "ep_dp",
+  "ep_size": 2,
+  "resident_cuda_gib": 43.614,
+  "peak_cuda_gib": 66.303,
+  "cut_layer": 24,
+  "target_projections": [
+    "wq_a",
+    "wq_b",
+    "wkv",
+    "wo_b"
+  ],
+  "lora_r": 32,
+  "lora_alpha": 64.0,
+  "trainable_params": 30408704,
+  "steps": 80,
+  "grad_accum": 8,
+  "lr": 0.0001,
+  "beta": 2.0,
+  "nll_weight": 0.25,
+  "clean_kl_weight": 0.35,
+  "eligible_examples": 1097,
+  "step0_parity": {
+    "n_rows": 10,
+    "max_abs_diff": 1.8409013748168945,
+    "mean_abs_diff": 0.18257971107959747,
+    "rel_l2_diff": 0.06184850260615349,
+    "cosine_sim_min": 0.9964663982391357,
+    "cosine_sim_mean": 0.9978589415550232,
+    "top1_agreement": 1.0,
+    "top5_overlap": 0.9200000000000002,
+    "mean_kl_ref_to_test": 0.0007625379948876798,
+    "passed": true
+  },
+  "last_metrics": {
+    "step": 80,
+    "loss": 0.1746586341410875,
+    "lr": 4.5051689765929214e-08,
+    "grad_norm": 0.376953125,
+    "step_time_s": 173.90347057022154,
+    "dpo_loss": 0.09204544748977891,
+    "nll_loss": 0.20849595245506083,
+    "margin": 4.08691622529711,
+    "reward_acc": 1.0,
+    "kl": 0.13860108016524464
+  }
+}
