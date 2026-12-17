@@ -63,6 +63,9 @@ def _load_mia_recipe_config(
     detect_link: bool = False,
     worker_override: str | None = None,
     derisked_override: bool | None = None,
+    model_dir_override: str | None = None,
+    worker_model_dir_override: str | None = None,
+    strip_env_model_dir: bool = False,
 ) -> dict[str, Any]:
     """Read cluster and path settings from Mia's ``scripts/config.sh`` (and optional ``nodes.sh`` ``detect_link``)."""
     if recipe_dir is None:
@@ -110,8 +113,16 @@ def _load_mia_recipe_config(
     ]
     script = "\n".join(bash_lines[:-1] + export_lines + [bash_lines[-1]])
     sub_env = dict(os.environ)
+    if strip_env_model_dir:
+        sub_env.pop("MODEL_DIR", None)
+        sub_env.pop("MODEL_NAME", None)
     if derisked_override is not None:
         sub_env["DERISKED"] = "1" if derisked_override else "0"
+    if model_dir_override is not None:
+        sub_env["MODEL_DIR"] = model_dir_override
+        sub_env.pop("MODEL_NAME", None)
+    if worker_model_dir_override is not None:
+        sub_env["WORKER_MODEL_DIR"] = worker_model_dir_override
     proc = subprocess.run(
         ["bash", "-c", script],
         check=False,
@@ -121,7 +132,8 @@ def _load_mia_recipe_config(
         timeout=30,
     )
     if proc.returncode != 0:
-        return {}
+        err = (proc.stderr or proc.stdout or "").strip()
+        raise ValueError(f"Mia scripts/config.sh failed in {recipe_dir}: {err}")
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     if not lines:
         return {}
@@ -164,11 +176,26 @@ def _resolve_cluster_settings(
         v is None for v in (head_ip_pre, hcas_pre, iface_pre, gid_pre, worker_hcas_pre, worker_iface_pre, worker_gid_pre)
     )
     cli_derisked = getattr(args, "derisked", None)
+    cli_model_dir = getattr(args, "model_dir", None)
+    cli_worker_model_dir = getattr(args, "worker_model_dir", None)
+    env_model_dir = _env_or_none("MODEL_DIR")
+    dsv41_env_model_dir = _env_or_none("DSV41_MODEL_DIR")
+
+    # Resolve the effective checkpoint BEFORE sourcing Mia's scripts/config.sh so Mia
+    # computes WORKER_MODEL_DIR, ASSETS_DIR, WORKER_ASSETS_DIR, PREPARED_DIR, and
+    # WORKER_PREPARED_DIR consistently from the effective MODEL_DIR.
+    # When --stock / --derisked is passed without --model-dir, strip any inherited shell
+    # MODEL_DIR while sourcing Mia's config so Mia resolves the requested variant cleanly,
+    # then validate against any exported MODEL_DIR / DSV41_MODEL_DIR for explicit conflicts.
+    strip_env_model = cli_derisked is not None and cli_model_dir is None
     mia = _load_mia_recipe_config(
         recipe_dir,
         detect_link=need_link,
         worker_override=worker_pre,
         derisked_override=cli_derisked,
+        model_dir_override=cli_model_dir,
+        worker_model_dir_override=cli_worker_model_dir,
+        strip_env_model_dir=strip_env_model,
     )
 
     def _mia(key: str) -> str | None:
@@ -193,21 +220,29 @@ def _resolve_cluster_settings(
     worker_iface = worker_iface_pre or _mia("WORKER_DEV") or iface
     worker_gid = worker_gid_pre if worker_gid_pre is not None else (_mia_int("WORKER_GID") if _mia_int("WORKER_GID") is not None else gid)
 
-    cli_model_dir = getattr(args, "model_dir", None)
     mia_model_dir = _mia("MODEL_DIR")
-    dsv41_env_model_dir = _env_or_none("DSV41_MODEL_DIR")
-    if cli_model_dir is None and dsv41_env_model_dir and mia_model_dir:
-        norm_env_dir = str(Path(dsv41_env_model_dir).expanduser().resolve(strict=False))
+    if cli_model_dir is None and mia_model_dir:
         norm_mia_dir = str(Path(mia_model_dir).expanduser().resolve(strict=False))
-        if norm_env_dir != norm_mia_dir:
-            raise ValueError(
-                f"DSV41_MODEL_DIR ({dsv41_env_model_dir}) does not match Mia's resolved MODEL_DIR "
-                f"({mia_model_dir}, DERISKED={_mia('DERISKED') or 'unset'}). "
-                "Export DERISKED=1 and MODEL_DIR consistently (or pass --derisked / --model-dir explicitly) "
-                "to prevent dumping or training against the wrong checkpoint."
-            )
+        if strip_env_model and env_model_dir:
+            norm_env_model_dir = str(Path(env_model_dir).expanduser().resolve(strict=False))
+            if norm_env_model_dir != norm_mia_dir:
+                flag = "--derisked" if cli_derisked else "--stock"
+                raise ValueError(
+                    f"Conflicting checkpoint settings: {flag} selected DERISKED={_mia('DERISKED') or ('1' if cli_derisked else '0')} "
+                    f"(Mia MODEL_DIR={mia_model_dir}), but environment MODEL_DIR={env_model_dir} points elsewhere. "
+                    "Unset MODEL_DIR/DSV41_MODEL_DIR or pass --model-dir explicitly."
+                )
+        if dsv41_env_model_dir:
+            norm_dsv41_dir = str(Path(dsv41_env_model_dir).expanduser().resolve(strict=False))
+            if norm_dsv41_dir != norm_mia_dir:
+                raise ValueError(
+                    f"DSV41_MODEL_DIR ({dsv41_env_model_dir}) does not match Mia's resolved MODEL_DIR "
+                    f"({mia_model_dir}, DERISKED={_mia('DERISKED') or 'unset'}). "
+                    "Export DERISKED=1 and MODEL_DIR consistently (or pass --derisked / --stock / --model-dir explicitly) "
+                    "to prevent dumping or training against the wrong checkpoint."
+                )
     model_dir = cli_model_dir or mia_model_dir or dsv41_env_model_dir
-    worker_model_dir = getattr(args, "worker_model_dir", None) or _mia("WORKER_MODEL_DIR")
+    worker_model_dir = cli_worker_model_dir or _mia("WORKER_MODEL_DIR")
     derisked_val = _mia("DERISKED")
     if derisked_val is None and cli_derisked is not None:
         derisked_val = "1" if cli_derisked else "0"

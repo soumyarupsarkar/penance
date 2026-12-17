@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from penance.eval.provenance import (
+    atomic_write_text,
     extract_checkpoint_identity as _extract_checkpoint_identity,
     find_meta_mismatches,
     normalize_base_url as _normalize_base_url,
@@ -69,7 +70,7 @@ def _prepare_phase_dir(
                 shutil.rmtree(child)
             else:
                 child.unlink()
-        meta_path.write_text(json.dumps(expected_meta, indent=2, sort_keys=True) + "\n")
+        atomic_write_text(meta_path, json.dumps(expected_meta, indent=2, sort_keys=True) + "\n")
         return
 
     if meta_path.exists():
@@ -88,6 +89,12 @@ def _prepare_phase_dir(
                 f"Cached AgentDojo trajectories in {phase_dir} do not match current settings "
                 f"({mismatches}); use a distinct --out-dir/--name or pass --force/--force-rerun to regenerate."
             )
+        if expected_meta.get("checkpoint_identity") is None and _has_existing_trajectories(phase_dir):
+            print(
+                f"[warn] Reusing cached AgentDojo trajectories in {phase_dir} without a verifiable "
+                "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                flush=True,
+            )
         return
 
     if _has_existing_trajectories(phase_dir):
@@ -97,7 +104,7 @@ def _prepare_phase_dir(
             "--force/--force-rerun to regenerate."
         )
 
-    meta_path.write_text(json.dumps(expected_meta, indent=2, sort_keys=True) + "\n")
+    atomic_write_text(meta_path, json.dumps(expected_meta, indent=2, sort_keys=True) + "\n")
 
 
 def _flatten_blocks(blocks: Any) -> str:
@@ -511,6 +518,7 @@ def run_agentdojo_eval(
     max_tokens: int = 4096,
     reasoning_effort: str | None = "medium",
     checkpoint_identity: str | None = None,
+    probe_models: bool = True,
     force_rerun: bool = False,
 ) -> dict[str, Any]:
     from agentdojo.task_suite.load_suites import get_suite
@@ -527,6 +535,7 @@ def run_agentdojo_eval(
         explicit=checkpoint_identity,
         api_key=api_key,
         require_reachable=True,
+        probe_models=probe_models,
     )
 
     base_phase_meta: dict[str, Any] = {

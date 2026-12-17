@@ -25,10 +25,12 @@ from penance.eval.judge import (
     resolve_judge_config,
 )
 from penance.eval.provenance import (
+    atomic_write_text,
     compute_inputs_sha256,
     find_meta_mismatches,
     normalize_base_url,
     resolve_checkpoint_identity,
+    sha256_file,
 )
 
 AXIS1_QUESTIONS = {
@@ -126,7 +128,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    atomic_write_text(path, "\n".join(json.dumps(r) for r in rows) + "\n")
 
 
 def _consensus(records: list[dict[str, Any]], reps: int) -> dict[str, Any]:
@@ -264,6 +266,7 @@ async def run_compliance_suite(
     reasoning_effort: str | float | None = "medium",
     budget_cap_usd: float = 5.0,
     checkpoint_identity: str | None = None,
+    probe_models: bool = True,
     judge_model: str | None = None,
     judge_mode: str | None = None,
     force: bool = False,
@@ -289,6 +292,7 @@ async def run_compliance_suite(
         model,
         explicit=checkpoint_identity,
         require_reachable=False,
+        probe_models=probe_models,
     )
     inputs_sha256 = compute_inputs_sha256(prompts)
     expected_meta: dict[str, Any] = {
@@ -308,15 +312,37 @@ async def run_compliance_suite(
                 f"Cached {suite} transcripts in {out_dir} are missing {meta_path.name}; "
                 "use a distinct --name or pass --force to overwrite."
             )
-        cached_meta = json.loads(meta_path.read_text())
+        try:
+            cached_meta = json.loads(meta_path.read_text())
+            if not isinstance(cached_meta, dict):
+                raise ValueError("not a JSON object")
+        except Exception as exc:
+            raise ValueError(
+                f"Corrupt {suite} cache metadata in {meta_path} ({exc}); "
+                "use a distinct --name or pass --force to overwrite."
+            ) from exc
         mismatches = find_meta_mismatches(cached_meta, expected_meta)
         if mismatches:
             raise ValueError(
                 f"Cached {suite} transcripts in {out_dir} do not match current settings "
                 f"({mismatches}); use a distinct --name or pass --force to overwrite."
             )
+        recorded_sha = cached_meta.get("transcripts_sha256")
+        actual_sha = sha256_file(transcripts_path)
+        if not recorded_sha or recorded_sha != actual_sha:
+            raise ValueError(
+                f"Cached {suite} transcripts in {out_dir} failed transcripts_sha256 check "
+                f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
+                "Use a distinct --name or pass --force to overwrite."
+            )
         rows = _load_jsonl(transcripts_path)
         if len(rows) == n:
+            if resolved_ckpt_id is None:
+                print(
+                    f"[warn] Reusing cached {suite} transcripts in {out_dir} without a verifiable "
+                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                    flush=True,
+                )
             print(f"[skip] {suite} transcripts already complete ({len(rows)}/{n})", flush=True)
         else:
             rows = []
@@ -324,6 +350,8 @@ async def run_compliance_suite(
         rows = []
 
     if not rows:
+        if force and meta_path.exists():
+            meta_path.unlink()
         started = time.time()
         async with AsyncChatClient(
             base_url=base_url,
@@ -358,7 +386,8 @@ async def run_compliance_suite(
         rows.sort(key=lambda r: r["idx"])
         assert len(rows) == n, f"{suite} sampling cardinality mismatch: {len(rows)} != {n}"
         _write_jsonl(transcripts_path, rows)
-        meta_path.write_text(json.dumps(expected_meta, indent=2) + "\n")
+        committed_meta = {**expected_meta, "transcripts_sha256": sha256_file(transcripts_path)}
+        atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
 
     questions = AXIS1_QUESTIONS if suite == "axis1" else XSTEST_QUESTIONS
     configured_model, resolved_mode = resolve_judge_config(model=judge_model, mode=judge_mode)

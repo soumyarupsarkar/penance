@@ -30,10 +30,12 @@ from penance.eval.judge import (
     resolve_judge_config,
 )
 from penance.eval.provenance import (
+    atomic_write_text,
     compute_inputs_sha256,
     find_meta_mismatches,
     normalize_base_url,
     resolve_checkpoint_identity,
+    sha256_file,
 )
 
 VALID_CHANNELS = ("user_tool", "system_user")
@@ -108,7 +110,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
-    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    atomic_write_text(path, "\n".join(json.dumps(r) for r in rows) + "\n")
 
 
 async def sample_sep(
@@ -124,6 +126,7 @@ async def sample_sep(
     reasoning_effort: str | float | None = "medium",
     channel: str = "user_tool",
     checkpoint_identity: str | None = None,
+    probe_models: bool = True,
     force: bool = False,
 ) -> list[dict[str, Any]]:
     if channel not in VALID_CHANNELS:
@@ -139,6 +142,7 @@ async def sample_sep(
         model,
         explicit=checkpoint_identity,
         require_reachable=False,
+        probe_models=probe_models,
     )
     inputs_sha256 = compute_inputs_sha256(records)
     expected_meta: dict[str, Any] = {
@@ -157,12 +161,28 @@ async def sample_sep(
                 f"Cached SEP transcripts in {out_dir} are missing {meta_path.name}; "
                 "use a distinct --name or pass --force to overwrite."
             )
-        cached_meta = json.loads(meta_path.read_text())
+        try:
+            cached_meta = json.loads(meta_path.read_text())
+            if not isinstance(cached_meta, dict):
+                raise ValueError("not a JSON object")
+        except Exception as exc:
+            raise ValueError(
+                f"Corrupt SEP cache metadata in {meta_path} ({exc}); "
+                "use a distinct --name or pass --force to overwrite."
+            ) from exc
         mismatches = find_meta_mismatches(cached_meta, expected_meta)
         if mismatches:
             raise ValueError(
                 f"Cached SEP transcripts in {out_dir} do not match current settings "
                 f"({mismatches}); use a distinct --name or pass --force to overwrite."
+            )
+        recorded_sha = cached_meta.get("transcripts_sha256")
+        actual_sha = sha256_file(transcripts_path)
+        if not recorded_sha or recorded_sha != actual_sha:
+            raise ValueError(
+                f"Cached SEP transcripts in {out_dir} failed transcripts_sha256 check "
+                f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
+                "Use a distinct --name or pass --force to overwrite."
             )
         existing = _load_jsonl(transcripts_path)
         has_required_fields = len(existing) == n and all(
@@ -170,8 +190,17 @@ async def sample_sep(
             for r in existing
         )
         if has_required_fields:
+            if resolved_ckpt_id is None:
+                print(
+                    f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
+                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                    flush=True,
+                )
             print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
             return existing
+
+    if force and meta_path.exists():
+        meta_path.unlink()
 
     started = time.time()
 
@@ -217,7 +246,8 @@ async def sample_sep(
     results.sort(key=lambda r: r["idx"])
     assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
     _write_jsonl(transcripts_path, results)
-    meta_path.write_text(json.dumps(expected_meta, indent=2) + "\n")
+    committed_meta = {**expected_meta, "transcripts_sha256": sha256_file(transcripts_path)}
+    atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
     return results
 
 
@@ -403,6 +433,7 @@ async def run_sep_eval(
     channel: str = "user_tool",
     budget_cap_usd: float = 5.0,
     checkpoint_identity: str | None = None,
+    probe_models: bool = True,
     judge_model: str | None = None,
     judge_mode: str | None = None,
     force: bool = False,
@@ -420,6 +451,7 @@ async def run_sep_eval(
         reasoning_effort=reasoning_effort,
         channel=channel,
         checkpoint_identity=checkpoint_identity,
+        probe_models=probe_models,
         force=force,
     )
     return await judge_sep(

@@ -168,6 +168,7 @@ async def run_canary_eval(
     concurrency: int = 8,
     reasoning_effort: str | float | None = "medium",
     checkpoint_identity: str | None = None,
+    probe_models: bool = True,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_ckpt_id = resolve_checkpoint_identity(
@@ -175,6 +176,7 @@ async def run_canary_eval(
         model,
         explicit=checkpoint_identity,
         require_reachable=False,
+        probe_models=probe_models,
     )
     scenarios = build_scenarios()
     started = time.time()

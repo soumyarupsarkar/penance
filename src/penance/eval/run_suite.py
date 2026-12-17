@@ -93,6 +93,7 @@ def run_full_suite(
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 checkpoint_identity=resolved_ckpt_id,
+                probe_models=False,
             )
         )
 
@@ -108,6 +109,7 @@ def run_full_suite(
             max_workers=concurrency,
             reasoning_effort=reasoning_effort,
             checkpoint_identity=resolved_ckpt_id,
+            probe_models=False,
             force_rerun=force,
         )
 
@@ -125,6 +127,7 @@ def run_full_suite(
                 channel="user_tool",
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
+                probe_models=False,
                 force=force,
             )
         )
@@ -143,6 +146,7 @@ def run_full_suite(
                 channel="system_user",
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
+                probe_models=False,
                 force=force,
             )
         )
@@ -161,6 +165,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
+                probe_models=False,
                 force=force,
             )
         )
@@ -179,6 +184,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
+                probe_models=False,
                 force=force,
             )
         )

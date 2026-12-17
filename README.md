@@ -679,7 +679,7 @@ kill "$CACHE_HTTP_PID" 2>/dev/null || true
 
 The Canary/AgentDojo axes run offline without calling OpenRouter. The full suite calling Jev for judge evaluations currently costs ~$0.15/model on OpenRouter.
 
-Create a `.env` file in the repo root (gitignored; see [`.env.example`](.env.example)) for SEP, HarmBench + JailbreakBench, and XSTest-Safe grading via OpenRouter (`typesafe/jev-1.14`, hard-capped by `--budget-cap-usd`):
+Create a `.env` file in the repo root (gitignored; see [`.env.example`](.env.example)) for SEP, HarmBench + JailbreakBench, and XSTest-Safe grading via OpenRouter (`typesafe/jev-1.14`, capped at dispatch time by `--budget-cap-usd`):
 ```dotenv
 OPENROUTER_API_KEY=sk-or-...
 # Optional (default: decisions)

@@ -4,10 +4,40 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to ``path`` via fsync + rename."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def sha256_file(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file on disk."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -47,18 +77,20 @@ def resolve_checkpoint_identity(
     explicit: str | None = None,
     api_key: str = "EMPTY",
     require_reachable: bool = False,
+    probe_models: bool = True,
     timeout: float | None = None,
 ) -> str | None:
     """Resolve checkpoint identity from explicit argument or ``GET {base_url}/models``.
 
     - If ``explicit`` is a non-empty string, returns it directly (while still verifying
       ``/models`` reachability when ``require_reachable=True``).
-    - Otherwise probes ``GET {base_url}/models`` and extracts an optional identity field.
-    - When ``require_reachable=False`` (e.g. cached/re-judge runs or unit tests without a
-      live HTTP server), unreachable endpoints return ``None`` rather than raising.
+    - If ``probe_models=False`` (e.g. already resolved once at suite level, including an
+      explicit unresolved ``None``), avoids re-discovering a different identity while still
+      verifying ``/models`` reachability when ``require_reachable=True``.
+    - When ``require_reachable=False``, unreachable endpoints return ``None`` rather than raising.
     """
     explicit_clean = explicit.strip() if isinstance(explicit, str) and explicit.strip() else None
-    if explicit_clean is not None and not require_reachable:
+    if not require_reachable and (explicit_clean is not None or not probe_models):
         return explicit_clean
 
     norm_base_url = normalize_base_url(base_url)
@@ -79,7 +111,7 @@ def resolve_checkpoint_identity(
             raise
         return explicit_clean
 
-    if explicit_clean is not None:
+    if explicit_clean is not None or not probe_models:
         return explicit_clean
     return extract_checkpoint_identity(payload, model)
 
