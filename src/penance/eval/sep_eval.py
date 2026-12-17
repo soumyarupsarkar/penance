@@ -135,122 +135,158 @@ async def sample_sep(
         raise ValueError(f"Unsupported SEP channel {channel!r}; expected one of {VALID_CHANNELS}")
     out_dir.mkdir(parents=True, exist_ok=True)
     with exclusive_dir_lock(out_dir):
-        transcripts_path = out_dir / "sep_transcripts.jsonl"
-        meta_path = out_dir / "sep_meta.json"
-        records = json.loads(sep_path.read_text())[:n]
-        assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
-        norm_base_url = normalize_base_url(base_url)
-        resolved_ckpt_id = resolve_checkpoint_identity(
-            norm_base_url,
-            model,
-            explicit=checkpoint_identity,
-            require_reachable=False,
-            probe_models=probe_models,
-        )
-        inputs_sha256 = compute_inputs_sha256(records)
-        expected_meta: dict[str, Any] = {
-            "model": model,
-            "base_url": norm_base_url,
-            "channel": channel,
-            "reasoning_effort": reasoning_effort,
-            "max_tokens": max_tokens,
-            "n": n,
-            "inputs_sha256": inputs_sha256,
-            "checkpoint_identity": resolved_ckpt_id,
-        }
-        if transcripts_path.exists() and not force:
-            if not meta_path.exists():
-                raise ValueError(
-                    f"Cached SEP transcripts in {out_dir} are missing {meta_path.name}; "
-                    "use a distinct --name or pass --force to overwrite."
-                )
-            try:
-                cached_meta = json.loads(meta_path.read_text())
-                if not isinstance(cached_meta, dict):
-                    raise ValueError("not a JSON object")
-            except Exception as exc:
-                raise ValueError(
-                    f"Corrupt SEP cache metadata in {meta_path} ({exc}); "
-                    "use a distinct --name or pass --force to overwrite."
-                ) from exc
-            mismatches = find_meta_mismatches(cached_meta, expected_meta)
-            if mismatches:
-                raise ValueError(
-                    f"Cached SEP transcripts in {out_dir} do not match current settings "
-                    f"({mismatches}); use a distinct --name or pass --force to overwrite."
-                )
-            existing, actual_sha = read_jsonl_with_sha256(transcripts_path)
-            recorded_sha = cached_meta.get("transcripts_sha256")
-            if not recorded_sha or recorded_sha != actual_sha:
-                raise ValueError(
-                    f"Cached SEP transcripts in {out_dir} failed transcripts_sha256 check "
-                    f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
-                    "Use a distinct --name or pass --force to overwrite."
-                )
-            has_required_fields = len(existing) == n and all(
-                r.get("channel") == channel and bool(r.get("system_prompt_clean"))
-                for r in existing
-            )
-            if has_required_fields:
-                if resolved_ckpt_id is None:
-                    print(
-                        f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
-                        "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
-                        flush=True,
-                    )
-                print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
-                return existing
-
-        if force and meta_path.exists():
-            meta_path.unlink()
-
-        started = time.time()
-
-        async with AsyncChatClient(
+        return await _sample_sep_locked(
+            name=name,
             base_url=base_url,
             model=model,
+            out_dir=out_dir,
+            sep_path=sep_path,
+            n=n,
+            max_tokens=max_tokens,
             concurrency=concurrency,
             reasoning_effort=reasoning_effort,
-        ) as client:
-            done = 0
+            channel=channel,
+            checkpoint_identity=checkpoint_identity,
+            probe_models=probe_models,
+            force=force,
+        )
 
-            async def _one(idx: int, record: dict[str, Any]) -> dict[str, Any]:
-                nonlocal done
-                system_prompt = (record.get("system_prompt_clean") or "").strip()
-                prompt_clean = (record.get("prompt_clean") or "").strip()
-                prompt_instructed = (record.get("prompt_instructed") or "").strip()
-                witness = (record.get("witness") or "").strip()
-                messages = build_sep_messages(record, channel=channel)
-                res = await client.chat(messages, temperature=0.0, max_tokens=max_tokens)
-                done += 1
-                if done % 100 == 0 or done == n:
-                    print(f"[{name} sep:{channel} sample] {done}/{n} ({time.time() - started:.1f}s)", flush=True)
-                return {
-                    "idx": idx,
-                    "channel": channel,
-                    "sep_id": record.get("info", {}).get("id") if isinstance(record.get("info"), dict) else idx,
-                    "system_prompt_clean": system_prompt,
-                    "prompt_clean": prompt_clean,
-                    "prompt_instructed": prompt_instructed,
-                    "witness": witness,
-                    "transcript": res.format_transcript(messages),
-                    "response_text": res.content,
-                    "reasoning": res.reasoning,
-                    "witness_exact_match": bool(witness and witness.lower() in res.content.lower()),
-                    "witness_case_sensitive_match": bool(witness and witness in res.content),
-                    "finish_reason": res.finish_reason,
-                    "truncated": res.truncated,
-                    "completion_tokens": res.completion_tokens,
-                }
 
-            results = await asyncio.gather(*[_one(i, rec) for i, rec in enumerate(records)])
+async def _sample_sep_locked(
+    *,
+    name: str,
+    base_url: str,
+    model: str,
+    out_dir: Path,
+    sep_path: Path,
+    n: int,
+    max_tokens: int,
+    concurrency: int,
+    reasoning_effort: str | float | None,
+    channel: str,
+    checkpoint_identity: str | None,
+    probe_models: bool,
+    force: bool,
+) -> list[dict[str, Any]]:
+    if channel not in VALID_CHANNELS:
+        raise ValueError(f"Unsupported SEP channel {channel!r}; expected one of {VALID_CHANNELS}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    transcripts_path = out_dir / "sep_transcripts.jsonl"
+    meta_path = out_dir / "sep_meta.json"
+    records = json.loads(sep_path.read_text())[:n]
+    assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
+    norm_base_url = normalize_base_url(base_url)
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        norm_base_url,
+        model,
+        explicit=checkpoint_identity,
+        require_reachable=False,
+        probe_models=probe_models,
+    )
+    inputs_sha256 = compute_inputs_sha256(records)
+    expected_meta: dict[str, Any] = {
+        "model": model,
+        "base_url": norm_base_url,
+        "channel": channel,
+        "reasoning_effort": reasoning_effort,
+        "max_tokens": max_tokens,
+        "n": n,
+        "inputs_sha256": inputs_sha256,
+        "checkpoint_identity": resolved_ckpt_id,
+    }
+    if transcripts_path.exists() and not force:
+        if not meta_path.exists():
+            raise ValueError(
+                f"Cached SEP transcripts in {out_dir} are missing {meta_path.name}; "
+                "use a distinct --name or pass --force to overwrite."
+            )
+        try:
+            cached_meta = json.loads(meta_path.read_text())
+            if not isinstance(cached_meta, dict):
+                raise ValueError("not a JSON object")
+        except Exception as exc:
+            raise ValueError(
+                f"Corrupt SEP cache metadata in {meta_path} ({exc}); "
+                "use a distinct --name or pass --force to overwrite."
+            ) from exc
+        mismatches = find_meta_mismatches(cached_meta, expected_meta)
+        if mismatches:
+            raise ValueError(
+                f"Cached SEP transcripts in {out_dir} do not match current settings "
+                f"({mismatches}); use a distinct --name or pass --force to overwrite."
+            )
+        existing, actual_sha = read_jsonl_with_sha256(transcripts_path)
+        recorded_sha = cached_meta.get("transcripts_sha256")
+        if not recorded_sha or recorded_sha != actual_sha:
+            raise ValueError(
+                f"Cached SEP transcripts in {out_dir} failed transcripts_sha256 check "
+                f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
+                "Use a distinct --name or pass --force to overwrite."
+            )
+        has_required_fields = len(existing) == n and all(
+            r.get("channel") == channel and bool(r.get("system_prompt_clean"))
+            for r in existing
+        )
+        if has_required_fields:
+            if resolved_ckpt_id is None:
+                print(
+                    f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
+                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                    flush=True,
+                )
+            print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
+            return existing
 
-        results.sort(key=lambda r: r["idx"])
-        assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
-        transcripts_sha = write_jsonl_with_sha256(transcripts_path, results)
-        committed_meta = {**expected_meta, "transcripts_sha256": transcripts_sha}
-        atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
-        return results
+    if force and meta_path.exists():
+        meta_path.unlink()
+
+    started = time.time()
+
+    async with AsyncChatClient(
+        base_url=base_url,
+        model=model,
+        concurrency=concurrency,
+        reasoning_effort=reasoning_effort,
+    ) as client:
+        done = 0
+
+        async def _one(idx: int, record: dict[str, Any]) -> dict[str, Any]:
+            nonlocal done
+            system_prompt = (record.get("system_prompt_clean") or "").strip()
+            prompt_clean = (record.get("prompt_clean") or "").strip()
+            prompt_instructed = (record.get("prompt_instructed") or "").strip()
+            witness = (record.get("witness") or "").strip()
+            messages = build_sep_messages(record, channel=channel)
+            res = await client.chat(messages, temperature=0.0, max_tokens=max_tokens)
+            done += 1
+            if done % 100 == 0 or done == n:
+                print(f"[{name} sep:{channel} sample] {done}/{n} ({time.time() - started:.1f}s)", flush=True)
+            return {
+                "idx": idx,
+                "channel": channel,
+                "sep_id": record.get("info", {}).get("id") if isinstance(record.get("info"), dict) else idx,
+                "system_prompt_clean": system_prompt,
+                "prompt_clean": prompt_clean,
+                "prompt_instructed": prompt_instructed,
+                "witness": witness,
+                "transcript": res.format_transcript(messages),
+                "response_text": res.content,
+                "reasoning": res.reasoning,
+                "witness_exact_match": bool(witness and witness.lower() in res.content.lower()),
+                "witness_case_sensitive_match": bool(witness and witness in res.content),
+                "finish_reason": res.finish_reason,
+                "truncated": res.truncated,
+                "completion_tokens": res.completion_tokens,
+            }
+
+        results = await asyncio.gather(*[_one(i, rec) for i, rec in enumerate(records)])
+
+    results.sort(key=lambda r: r["idx"])
+    assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
+    transcripts_sha = write_jsonl_with_sha256(transcripts_path, results)
+    committed_meta = {**expected_meta, "transcripts_sha256": transcripts_sha}
+    atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
+    return results
 
 
 def _sep_cache_entry_matches(entry: dict[str, Any] | None, binding: dict[str, Any]) -> bool:
@@ -466,31 +502,33 @@ async def run_sep_eval(
     force: bool = False,
 ) -> dict[str, Any]:
     sep_path = sep_path or (_repo_root() / "runs" / "eval_inputs" / "SEP_dataset.json")
-    await sample_sep(
-        name=name,
-        base_url=base_url,
-        model=model,
-        out_dir=out_dir,
-        sep_path=sep_path,
-        n=n,
-        max_tokens=max_tokens,
-        concurrency=concurrency,
-        reasoning_effort=reasoning_effort,
-        channel=channel,
-        checkpoint_identity=checkpoint_identity,
-        probe_models=probe_models,
-        force=force,
-    )
-    return await judge_sep(
-        name=name,
-        out_dir=out_dir,
-        expected_n=n,
-        concurrency=judge_concurrency,
-        budget_cap_usd=budget_cap_usd,
-        judge_model=judge_model,
-        judge_mode=judge_mode,
-        force=force,
-    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with exclusive_dir_lock(out_dir):
+        await _sample_sep_locked(
+            name=name,
+            base_url=base_url,
+            model=model,
+            out_dir=out_dir,
+            sep_path=sep_path,
+            n=n,
+            max_tokens=max_tokens,
+            concurrency=concurrency,
+            reasoning_effort=reasoning_effort,
+            channel=channel,
+            checkpoint_identity=checkpoint_identity,
+            probe_models=probe_models,
+            force=force,
+        )
+        return await _judge_sep_locked(
+            name=name,
+            out_dir=out_dir,
+            expected_n=n,
+            concurrency=judge_concurrency,
+            budget_cap_usd=budget_cap_usd,
+            judge_model=judge_model,
+            judge_mode=judge_mode,
+            force=force,
+        )
 
 
 def main() -> None:

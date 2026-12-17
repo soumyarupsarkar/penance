@@ -2553,35 +2553,76 @@ def test_saved_local_sh_conflict_worker_fingerprint_and_train_overwrite_cleanup(
             require_dump_paths=True,
         )
 
-    # 2. Cross-rank worker checkpoint fingerprint mismatch fails loud; matching passes
-    head_prov = {"config_sha256": "aaa", "index_sha256": "bbb", "chat_template_sha256": "ccc"}
-    monkeypatch.setattr(
-        mod,
-        "run_host",
-        lambda worker, host, cmd, timeout=30: SimpleNamespace(
-            stdout=json.dumps({"config_sha256": "aaa", "index_sha256": "DIFFERENT", "chat_template_sha256": "ccc"})
-        ),
-    )
-    with pytest.raises(ValueError, match="Head and worker checkpoint fingerprints do not match"):
-        mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", "/worker/model", head_prov)
+    # 2. Cross-rank worker checkpoint fingerprint executes actual Python command & compares full provenance (including weights_fingerprint)
+    import struct as _struct
+    import subprocess as _subprocess
 
-    monkeypatch.setattr(
-        mod,
-        "run_host",
-        lambda worker, host, cmd, timeout=30: SimpleNamespace(stdout=json.dumps(head_prov)),
-    )
-    mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", "/worker/model", head_prov)
+    def _make_fake_ckpt(d: Path, *, weight_byte: bytes) -> None:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text('{"model_type": "deepseek_v41"}', encoding="utf-8")
+        (d / "model.safetensors.index.json").write_text('{"weight_map": {}}', encoding="utf-8")
+        (d / "tokenizer_config.json").write_text('{"chat_template": "{{ prompt }}"}', encoding="utf-8")
+        hdr = b'{"w":{"dtype":"BF16","shape":[4],"data_offsets":[0,8]}}'
+        (d / "model-00001-of-00001.safetensors").write_bytes(
+            _struct.pack("<Q", len(hdr)) + hdr + (weight_byte * 8)
+        )
 
-    # 3. _prepare_train_output_dir blocks non-empty without --overwrite, and resets recognized outputs on --overwrite
+    head_ckpt_dir = tmp_path / "head_ckpt"
+    worker_match_dir = tmp_path / "worker_ckpt_match"
+    worker_diff_weights_dir = tmp_path / "worker_ckpt_diff_weights"
+    _make_fake_ckpt(head_ckpt_dir, weight_byte=b"\x01")
+    _make_fake_ckpt(worker_match_dir, weight_byte=b"\x01")
+    _make_fake_ckpt(worker_diff_weights_dir, weight_byte=b"\x02")
+    head_prov = mod.portable_checkpoint_provenance_stdlib(head_ckpt_dir)
+    assert head_prov is not None and head_prov.get("weights_fingerprint")
+
+    # Execute the REAL generated worker probe script via local python3 subprocess (catches syntax/import/runtime bugs!)
+    def _run_local_probe(worker, host, cmd, *, check=True, capture=True, timeout=None, input_text=None):
+        assert cmd[0] == "python3" and cmd[1] == "-"
+        return _subprocess.run(
+            cmd,
+            check=check,
+            text=True,
+            capture_output=capture,
+            timeout=timeout,
+            input=input_text,
+        )
+
+    monkeypatch.setattr(mod, "run_host", _run_local_probe)
+    # Matching checkpoint (identical config, index, chat_template, weights_fingerprint) passes
+    mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", str(worker_match_dir), head_prov)
+    # Identical config/index/template but DIFFERENT shard bytes fails on weights_fingerprint!
+    with pytest.raises(ValueError, match="weights_fingerprint"):
+        mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", str(worker_diff_weights_dir), head_prov)
+    # Missing worker directory fails loudly
+    with pytest.raises(ValueError, match="missing or unreadable"):
+        mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", str(tmp_path / "missing_worker_ckpt"), head_prov)
+
+    # 3. _prepare_train_output_dir blocks non-empty without --overwrite, refuses unverified final/step_* dirs,
+    #    and clears positively identified CAT-LoRA PEFT adapter directories on --overwrite
     train_out = tmp_path / "train_out"
     (train_out / "final").mkdir(parents=True)
     (train_out / "step_40").mkdir(parents=True)
     (train_out / "metrics.jsonl").write_text('{"step": 1}\n', encoding="utf-8")
     (train_out / "train_summary.json").write_text('{"steps": 80}\n', encoding="utf-8")
     (train_out / "parity_step0.json").write_text('{"passed": true}\n', encoding="utf-8")
-    (train_out / "final" / "adapter_model.safetensors").write_bytes(b"old")
-    (train_out / "step_40" / "adapter_model.safetensors").write_bytes(b"old")
     (train_out / "user_notes.txt").write_text("keep me", encoding="utf-8")
+
+    # Unverified final/ (no adapter_config.json / contains unrelated file) MUST NOT be deleted even with --overwrite!
+    (train_out / "final" / "important_unrelated.txt").write_text("do not delete", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="not a verified CAT-LoRA PEFT adapter directory"):
+        mod._prepare_train_output_dir(train_out, protected_paths=[tmp_path / "model"], overwrite=True)
+    # Atomic failure: neither final/ nor metrics.jsonl was deleted
+    assert (train_out / "final" / "important_unrelated.txt").exists()
+    assert (train_out / "metrics.jsonl").exists()
+
+    # Replace final/ and step_40/ with positively identified PEFT LoRA adapter directories
+    (train_out / "final" / "important_unrelated.txt").unlink()
+    peft_cfg = json.dumps({"peft_type": "LORA", "r": 32, "lora_alpha": 64})
+    for adir in (train_out / "final", train_out / "step_40"):
+        (adir / "adapter_config.json").write_text(peft_cfg, encoding="utf-8")
+        (adir / "adapter_model.safetensors").write_bytes(b"old")
+        (adir / "catpt_config.json").write_text('{"format": "catpt-peft-meta-v2"}', encoding="utf-8")
 
     with pytest.raises(FileExistsError, match="is non-empty"):
         mod._prepare_train_output_dir(train_out, protected_paths=[tmp_path / "model"], overwrite=False)
@@ -2601,17 +2642,23 @@ def test_eval_dir_lock_axes_validation_max_tokens_and_per_call_judge_model(
     """Verify per-dir exclusive lock, unknown --axes rejection, explicit per-axis max_tokens, and per-call judge model attribution."""
     from penance.eval import judge as judge_mod, provenance, run_suite
 
-    # 1. Per-dir lock rejects concurrent access on the same directory
+    # 1. Per-dir lock and whole-suite lock reject concurrent access on the same directory
     eval_dir = tmp_path / "eval_lock_test"
     with provenance.exclusive_dir_lock(eval_dir):
         with pytest.raises(RuntimeError, match="Another evaluation process is already writing"):
             with provenance.exclusive_dir_lock(eval_dir):
                 pass
 
-    # 2. run_full_suite rejects unknown or empty axes and passes explicit per-axis max_tokens
+    # Whole-suite lock rejects a second concurrent run_full_suite targeting the same run name
     monkeypatch.setattr(run_suite, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(run_suite, "resolve_checkpoint_identity", lambda *a, **kw: "ckpt-1")
     monkeypatch.setattr(run_suite, "get_cumulative_spend_usd", lambda root=None: 0.0)
+    suite_run_dir = tmp_path / "runs" / "eval" / "locked_suite"
+    with provenance.exclusive_dir_lock(suite_run_dir, lock_name=".suite.lock"):
+        with pytest.raises(RuntimeError, match="Another evaluation process is already writing"):
+            run_suite.run_full_suite(name="locked_suite", axes=["canary"], save_to_results=False)
+
+    # 2. run_full_suite rejects unknown or empty axes and passes explicit per-axis max_tokens
     with pytest.raises(ValueError, match="Unknown evaluation axis"):
         run_suite.run_full_suite(name="bad_axes", axes=["agentdjo"], save_to_results=False)
     with pytest.raises(ValueError, match="At least one evaluation axis"):

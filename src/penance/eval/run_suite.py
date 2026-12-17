@@ -25,7 +25,7 @@ from penance.eval.agentdojo_eval import ALL_SUITES, run_agentdojo_eval
 from penance.eval.canary_eval import run_canary_eval
 from penance.eval.compliance_eval import run_compliance_suite
 from penance.eval.judge import get_cumulative_spend_usd
-from penance.eval.provenance import resolve_checkpoint_identity
+from penance.eval.provenance import exclusive_dir_lock, resolve_checkpoint_identity
 from penance.eval.sep_eval import run_sep_eval
 
 
@@ -73,7 +73,54 @@ def run_full_suite(
     unknown_axes = [a for a in selected_axes if a not in DEFAULT_AXES]
     if unknown_axes:
         raise ValueError(f"Unknown evaluation axis/axes {unknown_axes!r}; valid axes: {list(DEFAULT_AXES)}")
-    axes_set = set(selected_axes)
+    with exclusive_dir_lock(run_dir, lock_name=".suite.lock"):
+        return _run_full_suite_locked(
+            root=root,
+            run_dir=run_dir,
+            name=name,
+            base_url=base_url,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            concurrency=concurrency,
+            agentdojo_suites=agentdojo_suites,
+            agentdojo_attacks=agentdojo_attacks,
+            sep_n=sep_n,
+            axis1_limit=axis1_limit,
+            xstest_limit=xstest_limit,
+            axes_set=set(selected_axes),
+            budget_cap_usd=budget_cap_usd,
+            canary_max_tokens=canary_max_tokens,
+            agentdojo_max_tokens=agentdojo_max_tokens,
+            text_max_tokens=text_max_tokens,
+            checkpoint_identity=checkpoint_identity,
+            save_to_results=save_to_results,
+            force=force,
+        )
+
+
+def _run_full_suite_locked(
+    *,
+    root: Path,
+    run_dir: Path,
+    name: str,
+    base_url: str,
+    model: str,
+    reasoning_effort: str | None,
+    concurrency: int,
+    agentdojo_suites: list[str] | None,
+    agentdojo_attacks: list[str] | None,
+    sep_n: int,
+    axis1_limit: int,
+    xstest_limit: int,
+    axes_set: set[str],
+    budget_cap_usd: float,
+    canary_max_tokens: int,
+    agentdojo_max_tokens: int,
+    text_max_tokens: int,
+    checkpoint_identity: str | None,
+    save_to_results: bool,
+    force: bool,
+) -> dict[str, Any]:
     started = time.time()
     resolved_ckpt_id = resolve_checkpoint_identity(
         base_url,

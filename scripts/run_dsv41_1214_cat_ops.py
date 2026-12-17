@@ -16,6 +16,7 @@ import argparse
 import functools
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import inspect
 import json
 import math
 import os
@@ -807,10 +808,18 @@ def run_host(
     check: bool = True,
     capture: bool = True,
     timeout: float | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess:
     full = [*SSH_BASE, worker, shlex.join(cmd)] if host == "worker" else cmd
     try:
-        return subprocess.run(full, check=check, text=True, capture_output=capture, timeout=timeout)
+        return subprocess.run(
+            full,
+            check=check,
+            text=True,
+            capture_output=capture,
+            timeout=timeout,
+            input=input_text,
+        )
     except subprocess.TimeoutExpired:
         if check:
             raise
@@ -869,13 +878,43 @@ def _prepare_dump_output_dir(
     out_res.mkdir(parents=True, exist_ok=True)
 
 
+_RECOGNIZED_ADAPTER_FILES = frozenset(
+    {"adapter_config.json", "adapter_model.safetensors", "catpt_config.json"}
+)
+_RECOGNIZED_ADAPTER_TMP_RE = re.compile(
+    r"^\.(?:adapter_config\.json|adapter_model\.safetensors|catpt_config\.json)\..*\.tmp$"
+)
+
+
+def _is_verified_cat_adapter_dir(path: Path) -> bool:
+    """Return True iff ``path`` contains only positively identified CAT-LoRA PEFT adapter files."""
+    if not path.is_dir() or path.is_symlink():
+        return False
+    cfg_path = path / "adapter_config.json"
+    weights_path = path / "adapter_model.safetensors"
+    if not cfg_path.is_file() or cfg_path.is_symlink() or not weights_path.is_file() or weights_path.is_symlink():
+        return False
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict) or cfg.get("peft_type") != "LORA":
+            return False
+    except Exception:
+        return False
+    for entry in path.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            return False
+        if entry.name not in _RECOGNIZED_ADAPTER_FILES and not _RECOGNIZED_ADAPTER_TMP_RE.fullmatch(entry.name):
+            return False
+    return True
+
+
 def _prepare_train_output_dir(
     out_local: Path,
     *,
     protected_paths: list[Path],
     overwrite: bool = False,
 ) -> None:
-    """Validate ``out_local`` and safely clear recognized training artifacts on ``--overwrite``."""
+    """Validate ``out_local`` and safely clear positively identified training artifacts on ``--overwrite``."""
     out_res = out_local.resolve()
     for prot in protected_paths:
         if _paths_overlap(out_res, prot):
@@ -888,45 +927,89 @@ def _prepare_train_output_dir(
             raise FileExistsError(
                 f"Training output directory {out_res} is non-empty; pass --overwrite or choose a fresh --out-dir"
             )
-        # Safely reset only recognized training artifacts so stale summaries/metrics/checkpoints cannot mix
+        # Validate every candidate checkpoint directory BEFORE deleting anything
+        adapter_dirs_to_clear: list[Path] = []
+        final_dir = out_res / "final"
+        if final_dir.exists() or final_dir.is_symlink():
+            if not _is_verified_cat_adapter_dir(final_dir):
+                raise FileExistsError(
+                    f"Refusing to --overwrite {out_res}: {final_dir} is not a verified CAT-LoRA PEFT adapter directory "
+                    "(contains unexpected files or lacks valid PEFT adapter_config.json + adapter_model.safetensors). "
+                    "Remove it manually or choose a fresh --out-dir."
+                )
+            adapter_dirs_to_clear.append(final_dir)
+        for step_dir in sorted(out_res.glob("step_*")):
+            if re.fullmatch(r"step_\d+", step_dir.name):
+                if not _is_verified_cat_adapter_dir(step_dir):
+                    raise FileExistsError(
+                        f"Refusing to --overwrite {out_res}: {step_dir} is not a verified CAT-LoRA PEFT adapter directory. "
+                        "Remove it manually or choose a fresh --out-dir."
+                    )
+                adapter_dirs_to_clear.append(step_dir)
+
         for fname in ("metrics.jsonl", "train_summary.json", "parity_step0.json", "post_train_parity.json"):
             p = out_res / fname
             if p.is_file() or p.is_symlink():
                 p.unlink(missing_ok=True)
-        final_dir = out_res / "final"
-        if final_dir.is_dir() and not final_dir.is_symlink():
-            shutil.rmtree(final_dir)
-        for step_dir in sorted(out_res.glob("step_*")):
-            if step_dir.is_dir() and not step_dir.is_symlink() and re.fullmatch(r"step_\d+", step_dir.name):
-                shutil.rmtree(step_dir)
+        for adir in adapter_dirs_to_clear:
+            shutil.rmtree(adir)
     out_res.mkdir(parents=True, exist_ok=True)
+
+
+def _build_worker_checkpoint_probe_script() -> str:
+    """Build a standalone multiline Python script reusing head's exact stdlib provenance helpers."""
+    return (
+        "\n\n".join(
+            [
+                "from __future__ import annotations",
+                (
+                    "import hashlib\n"
+                    "import json\n"
+                    "import struct\n"
+                    "import sys\n"
+                    "from pathlib import Path\n"
+                    "from typing import Any"
+                ),
+                inspect.getsource(_sha256_file).rstrip(),
+                inspect.getsource(_weights_fingerprint_stdlib).rstrip(),
+                inspect.getsource(portable_checkpoint_provenance_stdlib).rstrip(),
+                "print(json.dumps(portable_checkpoint_provenance_stdlib(Path(sys.argv[1]))))",
+            ]
+        )
+        + "\n"
+    )
 
 
 def _verify_worker_checkpoint_provenance(
     worker: str,
     model_worker: str,
-    head_ckpt_prov: dict[str, Any],
+    head_ckpt_prov: dict[str, Any] | None,
 ) -> None:
-    """Verify worker's checkpoint config/index/template hashes match head before starting a TP2 dump."""
-    py_probe = (
-        "import hashlib, json, sys; from pathlib import Path; "
-        "d = Path(sys.argv[1]); "
-        "out = {}; "
-        "for key, fn in [('config_sha256', 'config.json'), ('index_sha256', 'model.safetensors.index.json'), ('chat_template_sha256', 'chat_template.jinja')]: "
-        " p = d / fn; "
-        " out[key] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None; "
-        "print(json.dumps(out))"
+    """Verify worker's full checkpoint provenance matches head before starting a TP2 dump."""
+    if not head_ckpt_prov:
+        raise ValueError("Head checkpoint provenance is missing; cannot verify worker checkpoint")
+    probe_script = _build_worker_checkpoint_probe_script()
+    proc = run_host(
+        worker,
+        "worker",
+        ["python3", "-", model_worker],
+        timeout=60,
+        input_text=probe_script,
     )
-    proc = run_host(worker, "worker", ["python3", "-c", py_probe, model_worker], timeout=30)
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     if not lines:
         raise RuntimeError(f"Failed to read checkpoint provenance on worker {worker}:{model_worker}")
     worker_prov = json.loads(lines[-1])
+    if not isinstance(worker_prov, dict):
+        raise ValueError(
+            f"Worker checkpoint directory missing or unreadable on {worker}:{model_worker}"
+        )
+    keys = ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint")
     mismatches = {}
-    for key in ("config_sha256", "index_sha256", "chat_template_sha256"):
+    for key in keys:
         head_val = head_ckpt_prov.get(key)
         worker_val = worker_prov.get(key)
-        if head_val is not None and worker_val != head_val:
+        if head_val != worker_val:
             mismatches[key] = (head_val, worker_val)
     if mismatches:
         raise ValueError(
