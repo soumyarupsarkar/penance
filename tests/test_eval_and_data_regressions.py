@@ -2488,3 +2488,221 @@ def test_openrouter_judge_spend_cap_stops_queued_batch_requests(
     assert sum(1 for v in stag_results.values() if v["ok"]) == 3
     assert sum(1 for v in stag_results.values() if not v["ok"] and "spend cap reached" in v["error"]) == 7
 
+
+def test_saved_local_sh_conflict_worker_fingerprint_and_train_overwrite_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved local.sh MODEL_DIR under --stock fails loud, worker fingerprint mismatch fails loud, and train-ddp --overwrite clears stale outputs."""
+    import argparse
+    import importlib.util
+    from types import SimpleNamespace
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_hardening_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    for env_key in ("DERISKED", "MODEL_DIR", "DSV41_MODEL_DIR"):
+        monkeypatch.delenv(env_key, raising=False)
+
+    fake_mia = tmp_path / "mia_saved_cfg"
+    (fake_mia / "scripts").mkdir(parents=True)
+    stock_dir = str(tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw")
+    derisked_dir = str(tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw")
+    (fake_mia / "scripts" / "local.sh").write_text(
+        f'MODEL_DIR="{derisked_dir}"\n',
+        encoding="utf-8",
+    )
+    (fake_mia / "scripts" / "config.sh").write_text(
+        "\n".join(
+            [
+                'if [[ -f scripts/local.sh ]]; then',
+                "  declare -A _env_before=()",
+                '  while IFS= read -r _n; do _env_before[$_n]=${!_n}; done < <(compgen -e)',
+                "  source scripts/local.sh",
+                '  for _n in "${!_env_before[@]}"; do printf -v "$_n" %s "${_env_before[$_n]}"; done',
+                "fi",
+                'DERISKED="${DERISKED:-0}"',
+                'if [[ "$DERISKED" == 1 ]]; then',
+                f'  MODEL_DIR="${{MODEL_DIR:-{derisked_dir}}}"',
+                "else",
+                f'  MODEL_DIR="${{MODEL_DIR:-{stock_dir}}}"',
+                "fi",
+                'WORKER_MODEL_DIR="${WORKER_MODEL_DIR:-$MODEL_DIR}"',
+                "WORKER=alice@10.42.0.2",
+                "IMAGE=tensorfold-dsv41:v142-test",
+                "HEAD_ENGRAM_DIR=/data/engram-r0",
+                "ASSETS_DIR=/data/assets",
+                "STATE_DIR=/data/state",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_mia / "scripts" / "nodes.sh").write_text(
+        "check_workers() { return 0; }\n"
+        "detect_link() { LINK_HEAD_ADDR=('' '10.42.0.1'); NODE_DEV=('eth0' 'eth1'); NODE_HCAS=('mlx5_0' 'mlx5_1'); NODE_GID=(3 3); }\n",
+        encoding="utf-8",
+    )
+
+    # 1. Saved Blackfrost MODEL_DIR in scripts/local.sh + --stock MUST fail loudly instead of silently serving Blackfrost
+    with pytest.raises(ValueError, match="saved in scripts/local.sh"):
+        mod._resolve_cluster_settings(
+            argparse.Namespace(recipe_dir=str(fake_mia), derisked=False),
+            require_dump_paths=True,
+        )
+
+    # 2. Cross-rank worker checkpoint fingerprint mismatch fails loud; matching passes
+    head_prov = {"config_sha256": "aaa", "index_sha256": "bbb", "chat_template_sha256": "ccc"}
+    monkeypatch.setattr(
+        mod,
+        "run_host",
+        lambda worker, host, cmd, timeout=30: SimpleNamespace(
+            stdout=json.dumps({"config_sha256": "aaa", "index_sha256": "DIFFERENT", "chat_template_sha256": "ccc"})
+        ),
+    )
+    with pytest.raises(ValueError, match="Head and worker checkpoint fingerprints do not match"):
+        mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", "/worker/model", head_prov)
+
+    monkeypatch.setattr(
+        mod,
+        "run_host",
+        lambda worker, host, cmd, timeout=30: SimpleNamespace(stdout=json.dumps(head_prov)),
+    )
+    mod._verify_worker_checkpoint_provenance("alice@10.42.0.2", "/worker/model", head_prov)
+
+    # 3. _prepare_train_output_dir blocks non-empty without --overwrite, and resets recognized outputs on --overwrite
+    train_out = tmp_path / "train_out"
+    (train_out / "final").mkdir(parents=True)
+    (train_out / "step_40").mkdir(parents=True)
+    (train_out / "metrics.jsonl").write_text('{"step": 1}\n', encoding="utf-8")
+    (train_out / "train_summary.json").write_text('{"steps": 80}\n', encoding="utf-8")
+    (train_out / "parity_step0.json").write_text('{"passed": true}\n', encoding="utf-8")
+    (train_out / "final" / "adapter_model.safetensors").write_bytes(b"old")
+    (train_out / "step_40" / "adapter_model.safetensors").write_bytes(b"old")
+    (train_out / "user_notes.txt").write_text("keep me", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="is non-empty"):
+        mod._prepare_train_output_dir(train_out, protected_paths=[tmp_path / "model"], overwrite=False)
+
+    mod._prepare_train_output_dir(train_out, protected_paths=[tmp_path / "model"], overwrite=True)
+    assert not (train_out / "metrics.jsonl").exists()
+    assert not (train_out / "train_summary.json").exists()
+    assert not (train_out / "parity_step0.json").exists()
+    assert not (train_out / "final").exists()
+    assert not (train_out / "step_40").exists()
+    assert (train_out / "user_notes.txt").read_text(encoding="utf-8") == "keep me"
+
+
+def test_eval_dir_lock_axes_validation_max_tokens_and_per_call_judge_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify per-dir exclusive lock, unknown --axes rejection, explicit per-axis max_tokens, and per-call judge model attribution."""
+    from penance.eval import judge as judge_mod, provenance, run_suite
+
+    # 1. Per-dir lock rejects concurrent access on the same directory
+    eval_dir = tmp_path / "eval_lock_test"
+    with provenance.exclusive_dir_lock(eval_dir):
+        with pytest.raises(RuntimeError, match="Another evaluation process is already writing"):
+            with provenance.exclusive_dir_lock(eval_dir):
+                pass
+
+    # 2. run_full_suite rejects unknown or empty axes and passes explicit per-axis max_tokens
+    monkeypatch.setattr(run_suite, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(run_suite, "resolve_checkpoint_identity", lambda *a, **kw: "ckpt-1")
+    monkeypatch.setattr(run_suite, "get_cumulative_spend_usd", lambda root=None: 0.0)
+    with pytest.raises(ValueError, match="Unknown evaluation axis"):
+        run_suite.run_full_suite(name="bad_axes", axes=["agentdjo"], save_to_results=False)
+    with pytest.raises(ValueError, match="At least one evaluation axis"):
+        run_suite.run_full_suite(name="empty_axes", axes=[], save_to_results=False)
+
+    seen_max_tokens: dict[str, int] = {}
+
+    async def fake_canary(**kwargs):
+        seen_max_tokens["canary"] = kwargs["max_tokens"]
+        return {"ok": True}
+
+    def fake_ad(**kwargs):
+        seen_max_tokens["agentdojo"] = kwargs["max_tokens"]
+        return {"ok": True}
+
+    async def fake_sep(**kwargs):
+        seen_max_tokens[f"sep:{kwargs['channel']}"] = kwargs["max_tokens"]
+        return {"ok": True}
+
+    async def fake_comp(**kwargs):
+        seen_max_tokens[kwargs["suite"]] = kwargs["max_tokens"]
+        return {"ok": True}
+
+    monkeypatch.setattr(run_suite, "run_canary_eval", fake_canary)
+    monkeypatch.setattr(run_suite, "run_agentdojo_eval", fake_ad)
+    monkeypatch.setattr(run_suite, "run_sep_eval", fake_sep)
+    monkeypatch.setattr(run_suite, "run_compliance_suite", fake_comp)
+
+    combined = run_suite.run_full_suite(
+        name="tokens_test",
+        canary_max_tokens=768,
+        agentdojo_max_tokens=4096,
+        text_max_tokens=1536,
+        save_to_results=False,
+    )
+    assert seen_max_tokens == {
+        "canary": 768,
+        "agentdojo": 4096,
+        "sep:user_tool": 1536,
+        "sep:system_user": 1536,
+        "axis1": 1536,
+        "xstest_safe": 1536,
+    }
+    assert combined["max_tokens"]["agentdojo"] == 4096
+    assert combined["max_tokens"]["sep"] == 1536
+
+    # 3. OpenRouterJudge.judge_batch preserves per-call model revision without cross-item mutation
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    class MultiRevisionClient:
+        async def post(self, url, headers=None, json=None):
+            state_text = json["state"]
+            rev = "typesafe/jev-rev-a" if "ALPHA" in state_text else "typesafe/jev-rev-b"
+            if "ALPHA" in state_text:
+                await asyncio.sleep(0.01)
+
+            class _Resp:
+                status_code = 200
+
+                def raise_for_status(self) -> None:
+                    return None
+
+                def json(self) -> dict[str, Any]:
+                    return {
+                        "model": rev,
+                        "usage": {"input_tokens": 10, "output_tokens": 2, "cost": 0.001},
+                        "answers": {"q": {"noul": 0.0}},
+                    }
+
+            return _Resp()
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _run_batch() -> dict[str, dict[str, Any]]:
+        async with judge_mod.OpenRouterJudge(
+            model="typesafe/jev-default",
+            concurrency=2,
+            budget_cap_usd=1.0,
+            root=tmp_path / "judge_rev",
+        ) as j:
+            assert j._client is not None
+            await j._client.aclose()
+            j._client = MultiRevisionClient()  # type: ignore[assignment]
+            return await j.judge_batch(
+                {"a": "state ALPHA", "b": "state BETA"},
+                {"q": {"type": "bool", "instructions": "check"}},
+            )
+
+    batch_res = asyncio.run(_run_batch())
+    assert batch_res["a"]["ok"] and batch_res["a"]["model"] == "typesafe/jev-rev-a"
+    assert batch_res["b"]["ok"] and batch_res["b"]["model"] == "typesafe/jev-rev-b"
+
+

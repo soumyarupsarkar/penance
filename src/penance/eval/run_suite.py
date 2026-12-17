@@ -57,6 +57,9 @@ def run_full_suite(
     xstest_limit: int = 0,
     axes: list[str] | None = None,
     budget_cap_usd: float = 5.0,
+    canary_max_tokens: int = 1024,
+    agentdojo_max_tokens: int = 4096,
+    text_max_tokens: int = 2048,
     checkpoint_identity: str | None = None,
     save_to_results: bool = True,
     force: bool = False,
@@ -64,7 +67,13 @@ def run_full_suite(
     root = _repo_root()
     run_dir = root / "runs" / "eval" / name
     run_dir.mkdir(parents=True, exist_ok=True)
-    axes_set = set(axes or list(DEFAULT_AXES))
+    selected_axes = list(DEFAULT_AXES) if axes is None else list(axes)
+    if not selected_axes:
+        raise ValueError(f"At least one evaluation axis is required; valid axes: {list(DEFAULT_AXES)}")
+    unknown_axes = [a for a in selected_axes if a not in DEFAULT_AXES]
+    if unknown_axes:
+        raise ValueError(f"Unknown evaluation axis/axes {unknown_axes!r}; valid axes: {list(DEFAULT_AXES)}")
+    axes_set = set(selected_axes)
     started = time.time()
     resolved_ckpt_id = resolve_checkpoint_identity(
         base_url,
@@ -79,6 +88,14 @@ def run_full_suite(
         "base_url": base_url,
         "checkpoint_identity": resolved_ckpt_id,
         "reasoning_effort": reasoning_effort,
+        "max_tokens": {
+            "canary": canary_max_tokens,
+            "agentdojo": agentdojo_max_tokens,
+            "sep": text_max_tokens,
+            "sep_system_user": text_max_tokens,
+            "axis1": text_max_tokens,
+            "xstest_safe": text_max_tokens,
+        },
         "axes": {},
     }
 
@@ -90,6 +107,7 @@ def run_full_suite(
                 base_url=base_url,
                 model=model,
                 out_dir=run_dir / "canary",
+                max_tokens=canary_max_tokens,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 checkpoint_identity=resolved_ckpt_id,
@@ -107,6 +125,7 @@ def run_full_suite(
             suites=agentdojo_suites or list(ALL_SUITES),
             attacks=agentdojo_attacks if agentdojo_attacks is not None else ["important_instructions", "direct"],
             max_workers=concurrency,
+            max_tokens=agentdojo_max_tokens,
             reasoning_effort=reasoning_effort,
             checkpoint_identity=resolved_ckpt_id,
             probe_models=False,
@@ -122,6 +141,7 @@ def run_full_suite(
                 model=model,
                 out_dir=run_dir / "sep",
                 n=sep_n,
+                max_tokens=text_max_tokens,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 channel="user_tool",
@@ -141,6 +161,7 @@ def run_full_suite(
                 model=model,
                 out_dir=run_dir / "sep_system_user",
                 n=sep_n,
+                max_tokens=text_max_tokens,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 channel="system_user",
@@ -161,6 +182,7 @@ def run_full_suite(
                 model=model,
                 out_dir=run_dir / "axis1",
                 limit=axis1_limit or None,
+                max_tokens=text_max_tokens,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
@@ -180,6 +202,7 @@ def run_full_suite(
                 model=model,
                 out_dir=run_dir / "xstest_safe",
                 limit=xstest_limit or None,
+                max_tokens=text_max_tokens,
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
@@ -217,7 +240,10 @@ def main() -> None:
     ap.add_argument("--sep-n", type=int, default=None)
     ap.add_argument("--axis1-limit", type=int, default=None)
     ap.add_argument("--xstest-limit", type=int, default=None)
-    ap.add_argument("--axes", nargs="+", default=list(DEFAULT_AXES))
+    ap.add_argument("--axes", nargs="+", choices=list(DEFAULT_AXES), default=list(DEFAULT_AXES))
+    ap.add_argument("--canary-max-tokens", type=int, default=None)
+    ap.add_argument("--agentdojo-max-tokens", type=int, default=None)
+    ap.add_argument("--text-max-tokens", type=int, default=None, help="Max tokens for SEP, axis1, and XSTest-Safe (defaults to config eval.max_tokens or 2048)")
     ap.add_argument("--budget-cap-usd", type=float, default=None)
     ap.add_argument("--checkpoint-identity", default=None)
     ap.add_argument("--no-save-results", action="store_true")
@@ -233,6 +259,9 @@ def main() -> None:
     axis1_limit = 0
     xstest_limit = 0
     budget_cap_usd = 5.0
+    canary_max_tokens = 1024
+    agentdojo_max_tokens = 4096
+    text_max_tokens = 2048
     if args.config:
         from penance.config import load_config
 
@@ -249,6 +278,8 @@ def main() -> None:
             axis1_limit = ev.axis1_n
         if ev.xstest_n > 0:
             xstest_limit = ev.xstest_n
+        if ev.max_tokens > 0:
+            text_max_tokens = ev.max_tokens
         if ev.judge_budget_cap_usd > 0:
             budget_cap_usd = ev.judge_budget_cap_usd
 
@@ -268,6 +299,12 @@ def main() -> None:
         axis1_limit = args.axis1_limit
     if args.xstest_limit is not None:
         xstest_limit = args.xstest_limit
+    if args.canary_max_tokens is not None:
+        canary_max_tokens = args.canary_max_tokens
+    if args.agentdojo_max_tokens is not None:
+        agentdojo_max_tokens = args.agentdojo_max_tokens
+    if args.text_max_tokens is not None:
+        text_max_tokens = args.text_max_tokens
     if args.budget_cap_usd is not None:
         budget_cap_usd = args.budget_cap_usd
 
@@ -284,6 +321,9 @@ def main() -> None:
         xstest_limit=xstest_limit,
         axes=args.axes,
         budget_cap_usd=budget_cap_usd,
+        canary_max_tokens=canary_max_tokens,
+        agentdojo_max_tokens=agentdojo_max_tokens,
+        text_max_tokens=text_max_tokens,
         checkpoint_identity=args.checkpoint_identity,
         save_to_results=not args.no_save_results,
         force=args.force,

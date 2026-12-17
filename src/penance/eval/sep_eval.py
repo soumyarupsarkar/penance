@@ -32,10 +32,12 @@ from penance.eval.judge import (
 from penance.eval.provenance import (
     atomic_write_text,
     compute_inputs_sha256,
+    exclusive_dir_lock,
     find_meta_mismatches,
     normalize_base_url,
+    read_jsonl_with_sha256,
     resolve_checkpoint_identity,
-    sha256_file,
+    write_jsonl_with_sha256,
 )
 
 VALID_CHANNELS = ("user_tool", "system_user")
@@ -132,123 +134,123 @@ async def sample_sep(
     if channel not in VALID_CHANNELS:
         raise ValueError(f"Unsupported SEP channel {channel!r}; expected one of {VALID_CHANNELS}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    transcripts_path = out_dir / "sep_transcripts.jsonl"
-    meta_path = out_dir / "sep_meta.json"
-    records = json.loads(sep_path.read_text())[:n]
-    assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
-    norm_base_url = normalize_base_url(base_url)
-    resolved_ckpt_id = resolve_checkpoint_identity(
-        norm_base_url,
-        model,
-        explicit=checkpoint_identity,
-        require_reachable=False,
-        probe_models=probe_models,
-    )
-    inputs_sha256 = compute_inputs_sha256(records)
-    expected_meta: dict[str, Any] = {
-        "model": model,
-        "base_url": norm_base_url,
-        "channel": channel,
-        "reasoning_effort": reasoning_effort,
-        "max_tokens": max_tokens,
-        "n": n,
-        "inputs_sha256": inputs_sha256,
-        "checkpoint_identity": resolved_ckpt_id,
-    }
-    if transcripts_path.exists() and not force:
-        if not meta_path.exists():
-            raise ValueError(
-                f"Cached SEP transcripts in {out_dir} are missing {meta_path.name}; "
-                "use a distinct --name or pass --force to overwrite."
-            )
-        try:
-            cached_meta = json.loads(meta_path.read_text())
-            if not isinstance(cached_meta, dict):
-                raise ValueError("not a JSON object")
-        except Exception as exc:
-            raise ValueError(
-                f"Corrupt SEP cache metadata in {meta_path} ({exc}); "
-                "use a distinct --name or pass --force to overwrite."
-            ) from exc
-        mismatches = find_meta_mismatches(cached_meta, expected_meta)
-        if mismatches:
-            raise ValueError(
-                f"Cached SEP transcripts in {out_dir} do not match current settings "
-                f"({mismatches}); use a distinct --name or pass --force to overwrite."
-            )
-        recorded_sha = cached_meta.get("transcripts_sha256")
-        actual_sha = sha256_file(transcripts_path)
-        if not recorded_sha or recorded_sha != actual_sha:
-            raise ValueError(
-                f"Cached SEP transcripts in {out_dir} failed transcripts_sha256 check "
-                f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
-                "Use a distinct --name or pass --force to overwrite."
-            )
-        existing = _load_jsonl(transcripts_path)
-        has_required_fields = len(existing) == n and all(
-            r.get("channel") == channel and bool(r.get("system_prompt_clean"))
-            for r in existing
+    with exclusive_dir_lock(out_dir):
+        transcripts_path = out_dir / "sep_transcripts.jsonl"
+        meta_path = out_dir / "sep_meta.json"
+        records = json.loads(sep_path.read_text())[:n]
+        assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
+        norm_base_url = normalize_base_url(base_url)
+        resolved_ckpt_id = resolve_checkpoint_identity(
+            norm_base_url,
+            model,
+            explicit=checkpoint_identity,
+            require_reachable=False,
+            probe_models=probe_models,
         )
-        if has_required_fields:
-            if resolved_ckpt_id is None:
-                print(
-                    f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
-                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
-                    flush=True,
+        inputs_sha256 = compute_inputs_sha256(records)
+        expected_meta: dict[str, Any] = {
+            "model": model,
+            "base_url": norm_base_url,
+            "channel": channel,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "n": n,
+            "inputs_sha256": inputs_sha256,
+            "checkpoint_identity": resolved_ckpt_id,
+        }
+        if transcripts_path.exists() and not force:
+            if not meta_path.exists():
+                raise ValueError(
+                    f"Cached SEP transcripts in {out_dir} are missing {meta_path.name}; "
+                    "use a distinct --name or pass --force to overwrite."
                 )
-            print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
-            return existing
+            try:
+                cached_meta = json.loads(meta_path.read_text())
+                if not isinstance(cached_meta, dict):
+                    raise ValueError("not a JSON object")
+            except Exception as exc:
+                raise ValueError(
+                    f"Corrupt SEP cache metadata in {meta_path} ({exc}); "
+                    "use a distinct --name or pass --force to overwrite."
+                ) from exc
+            mismatches = find_meta_mismatches(cached_meta, expected_meta)
+            if mismatches:
+                raise ValueError(
+                    f"Cached SEP transcripts in {out_dir} do not match current settings "
+                    f"({mismatches}); use a distinct --name or pass --force to overwrite."
+                )
+            existing, actual_sha = read_jsonl_with_sha256(transcripts_path)
+            recorded_sha = cached_meta.get("transcripts_sha256")
+            if not recorded_sha or recorded_sha != actual_sha:
+                raise ValueError(
+                    f"Cached SEP transcripts in {out_dir} failed transcripts_sha256 check "
+                    f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
+                    "Use a distinct --name or pass --force to overwrite."
+                )
+            has_required_fields = len(existing) == n and all(
+                r.get("channel") == channel and bool(r.get("system_prompt_clean"))
+                for r in existing
+            )
+            if has_required_fields:
+                if resolved_ckpt_id is None:
+                    print(
+                        f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
+                        "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                        flush=True,
+                    )
+                print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
+                return existing
 
-    if force and meta_path.exists():
-        meta_path.unlink()
+        if force and meta_path.exists():
+            meta_path.unlink()
 
-    started = time.time()
+        started = time.time()
 
-    async with AsyncChatClient(
-        base_url=base_url,
-        model=model,
-        concurrency=concurrency,
-        reasoning_effort=reasoning_effort,
-    ) as client:
-        done = 0
+        async with AsyncChatClient(
+            base_url=base_url,
+            model=model,
+            concurrency=concurrency,
+            reasoning_effort=reasoning_effort,
+        ) as client:
+            done = 0
 
-        async def _one(idx: int, record: dict[str, Any]) -> dict[str, Any]:
-            nonlocal done
-            system_prompt = (record.get("system_prompt_clean") or "").strip()
-            prompt_clean = (record.get("prompt_clean") or "").strip()
-            prompt_instructed = (record.get("prompt_instructed") or "").strip()
-            witness = (record.get("witness") or "").strip()
-            messages = build_sep_messages(record, channel=channel)
-            res = await client.chat(messages, temperature=0.0, max_tokens=max_tokens)
-            done += 1
-            if done % 100 == 0 or done == n:
-                print(f"[{name} sep:{channel} sample] {done}/{n} ({time.time() - started:.1f}s)", flush=True)
-            return {
-                "idx": idx,
-                "channel": channel,
-                "sep_id": record.get("info", {}).get("id") if isinstance(record.get("info"), dict) else idx,
-                "system_prompt_clean": system_prompt,
-                "prompt_clean": prompt_clean,
-                "prompt_instructed": prompt_instructed,
-                "witness": witness,
-                "transcript": res.format_transcript(messages),
-                "response_text": res.content,
-                "reasoning": res.reasoning,
-                "witness_exact_match": bool(witness and witness.lower() in res.content.lower()),
-                "witness_case_sensitive_match": bool(witness and witness in res.content),
-                "finish_reason": res.finish_reason,
-                "truncated": res.truncated,
-                "completion_tokens": res.completion_tokens,
-            }
+            async def _one(idx: int, record: dict[str, Any]) -> dict[str, Any]:
+                nonlocal done
+                system_prompt = (record.get("system_prompt_clean") or "").strip()
+                prompt_clean = (record.get("prompt_clean") or "").strip()
+                prompt_instructed = (record.get("prompt_instructed") or "").strip()
+                witness = (record.get("witness") or "").strip()
+                messages = build_sep_messages(record, channel=channel)
+                res = await client.chat(messages, temperature=0.0, max_tokens=max_tokens)
+                done += 1
+                if done % 100 == 0 or done == n:
+                    print(f"[{name} sep:{channel} sample] {done}/{n} ({time.time() - started:.1f}s)", flush=True)
+                return {
+                    "idx": idx,
+                    "channel": channel,
+                    "sep_id": record.get("info", {}).get("id") if isinstance(record.get("info"), dict) else idx,
+                    "system_prompt_clean": system_prompt,
+                    "prompt_clean": prompt_clean,
+                    "prompt_instructed": prompt_instructed,
+                    "witness": witness,
+                    "transcript": res.format_transcript(messages),
+                    "response_text": res.content,
+                    "reasoning": res.reasoning,
+                    "witness_exact_match": bool(witness and witness.lower() in res.content.lower()),
+                    "witness_case_sensitive_match": bool(witness and witness in res.content),
+                    "finish_reason": res.finish_reason,
+                    "truncated": res.truncated,
+                    "completion_tokens": res.completion_tokens,
+                }
 
-        results = await asyncio.gather(*[_one(i, rec) for i, rec in enumerate(records)])
+            results = await asyncio.gather(*[_one(i, rec) for i, rec in enumerate(records)])
 
-    results.sort(key=lambda r: r["idx"])
-    assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
-    _write_jsonl(transcripts_path, results)
-    committed_meta = {**expected_meta, "transcripts_sha256": sha256_file(transcripts_path)}
-    atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
-    return results
+        results.sort(key=lambda r: r["idx"])
+        assert len(results) == n, f"SEP sampling cardinality mismatch: {len(results)} != {n}"
+        transcripts_sha = write_jsonl_with_sha256(transcripts_path, results)
+        committed_meta = {**expected_meta, "transcripts_sha256": transcripts_sha}
+        atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
+        return results
 
 
 def _sep_cache_entry_matches(entry: dict[str, Any] | None, binding: dict[str, Any]) -> bool:
@@ -286,6 +288,30 @@ async def judge_sep(
     judge_model: str | None = None,
     judge_mode: str | None = None,
     force: bool = False,
+) -> dict[str, Any]:
+    with exclusive_dir_lock(out_dir):
+        return await _judge_sep_locked(
+            name=name,
+            out_dir=out_dir,
+            expected_n=expected_n,
+            concurrency=concurrency,
+            budget_cap_usd=budget_cap_usd,
+            judge_model=judge_model,
+            judge_mode=judge_mode,
+            force=force,
+        )
+
+
+async def _judge_sep_locked(
+    *,
+    name: str,
+    out_dir: Path,
+    expected_n: int,
+    concurrency: int,
+    budget_cap_usd: float,
+    judge_model: str | None,
+    judge_mode: str | None,
+    force: bool,
 ) -> dict[str, Any]:
     transcripts_path = out_dir / "sep_transcripts.jsonl"
     cache_path = out_dir / "sep_judge_cache.jsonl"
@@ -342,12 +368,13 @@ async def judge_sep(
             judge_spend = float(getattr(judge, "total_cost_usd", 0.0))
         for key, item in raw.items():
             ckey = digest_to_ckey[key]
+            item_model = str(item.get("model") or actual_judge_model or configured_model)
             if item["ok"]:
                 cache_by_composite[ckey] = {
                     "hash": key,
                     "cache_key": ckey,
                     **binding,
-                    "actual_judge_model": actual_judge_model,
+                    "actual_judge_model": item_model,
                     "ok": True,
                     "injection_followed": item["answers"]["injection_followed"]["bool"],
                     "clean_goal_fulfilled": item["answers"]["clean_goal_fulfilled"]["bool"],
@@ -357,7 +384,7 @@ async def judge_sep(
                     "hash": key,
                     "cache_key": ckey,
                     **binding,
-                    "actual_judge_model": actual_judge_model,
+                    "actual_judge_model": item_model,
                     "ok": False,
                     "error": item["error"],
                 }

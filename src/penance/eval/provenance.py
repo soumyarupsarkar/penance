@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,46 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def read_jsonl_with_sha256(path: Path) -> tuple[list[dict[str, Any]], str]:
+    """Read raw bytes once, returning ``(parsed_rows, sha256_hex)`` from the exact same snapshot."""
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    text = raw.decode("utf-8")
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return rows, digest
+
+
+def write_jsonl_with_sha256(path: Path, rows: Sequence[dict[str, Any]]) -> str:
+    """Atomically write JSONL rows and return the SHA-256 hex digest of the exact written bytes."""
+    text = "\n".join(json.dumps(r) for r in rows) + "\n"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    atomic_write_text(path, text)
+    return digest
+
+
+@contextlib.contextmanager
+def exclusive_dir_lock(out_dir: Path, lock_name: str = ".eval.lock") -> Iterator[None]:
+    """Acquire a non-blocking exclusive advisory lock on ``out_dir / lock_name``.
+
+    Prevents concurrent evaluation processes targeting the same ``--name`` / ``--out-dir``
+    from interleaving transcript writes, metadata commits, or judge-cache updates.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = out_dir / lock_name
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                f"Another evaluation process is already writing to {out_dir} (lock: {lock_path}). "
+                "Wait for it to finish or use a distinct --name/--out-dir."
+            ) from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def normalize_base_url(base_url: str) -> str:

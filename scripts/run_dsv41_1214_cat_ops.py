@@ -221,6 +221,7 @@ def _resolve_cluster_settings(
     worker_gid = worker_gid_pre if worker_gid_pre is not None else (_mia_int("WORKER_GID") if _mia_int("WORKER_GID") is not None else gid)
 
     mia_model_dir = _mia("MODEL_DIR")
+    mia_worker_model_dir = _mia("WORKER_MODEL_DIR")
     if cli_model_dir is None and mia_model_dir:
         norm_mia_dir = str(Path(mia_model_dir).expanduser().resolve(strict=False))
         if strip_env_model and env_model_dir:
@@ -232,6 +233,35 @@ def _resolve_cluster_settings(
                     f"(Mia MODEL_DIR={mia_model_dir}), but environment MODEL_DIR={env_model_dir} points elsewhere. "
                     "Unset MODEL_DIR/DSV41_MODEL_DIR or pass --model-dir explicitly."
                 )
+        if cli_derisked is not None:
+            mia_name = Path(mia_model_dir).name
+            mia_is_derisked = "DERISKED" in mia_name.upper()
+            if cli_derisked is False and mia_is_derisked:
+                raise ValueError(
+                    f"Conflicting checkpoint settings: --stock requested DERISKED=0, but Mia resolved "
+                    f"MODEL_DIR={mia_model_dir} (likely saved in scripts/local.sh or .env). "
+                    "Remove MODEL_DIR from scripts/local.sh/.env or pass --model-dir explicitly."
+                )
+            if cli_derisked is True and mia_name == "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw":
+                raise ValueError(
+                    f"Conflicting checkpoint settings: --derisked requested DERISKED=1, but Mia resolved "
+                    f"stock MODEL_DIR={mia_model_dir} (likely saved in scripts/local.sh or .env). "
+                    "Remove MODEL_DIR from scripts/local.sh/.env or pass --model-dir explicitly."
+                )
+        if cli_worker_model_dir is None and cli_derisked is not None and mia_worker_model_dir:
+            w_name = Path(mia_worker_model_dir).name
+            if cli_derisked is False and "DERISKED" in w_name.upper():
+                raise ValueError(
+                    f"Conflicting checkpoint settings: --stock requested DERISKED=0, but Mia resolved "
+                    f"WORKER_MODEL_DIR={mia_worker_model_dir} (likely saved in scripts/local.sh or .env). "
+                    "Remove WORKER_MODEL_DIR from scripts/local.sh/.env or pass --worker-model-dir explicitly."
+                )
+            if cli_derisked is True and w_name == "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw":
+                raise ValueError(
+                    f"Conflicting checkpoint settings: --derisked requested DERISKED=1, but Mia resolved "
+                    f"stock WORKER_MODEL_DIR={mia_worker_model_dir} (likely saved in scripts/local.sh or .env). "
+                    "Remove WORKER_MODEL_DIR from scripts/local.sh/.env or pass --worker-model-dir explicitly."
+                )
         if dsv41_env_model_dir:
             norm_dsv41_dir = str(Path(dsv41_env_model_dir).expanduser().resolve(strict=False))
             if norm_dsv41_dir != norm_mia_dir:
@@ -242,7 +272,7 @@ def _resolve_cluster_settings(
                     "to prevent dumping or training against the wrong checkpoint."
                 )
     model_dir = cli_model_dir or mia_model_dir or dsv41_env_model_dir
-    worker_model_dir = cli_worker_model_dir or _mia("WORKER_MODEL_DIR")
+    worker_model_dir = cli_worker_model_dir or mia_worker_model_dir
     derisked_val = _mia("DERISKED")
     if derisked_val is None and cli_derisked is not None:
         derisked_val = "1" if cli_derisked else "0"
@@ -839,6 +869,72 @@ def _prepare_dump_output_dir(
     out_res.mkdir(parents=True, exist_ok=True)
 
 
+def _prepare_train_output_dir(
+    out_local: Path,
+    *,
+    protected_paths: list[Path],
+    overwrite: bool = False,
+) -> None:
+    """Validate ``out_local`` and safely clear recognized training artifacts on ``--overwrite``."""
+    out_res = out_local.resolve()
+    for prot in protected_paths:
+        if _paths_overlap(out_res, prot):
+            raise ValueError(f"Refusing to use --out-dir {out_res}: overlaps protected input path {prot.resolve()}")
+    if out_local.is_symlink():
+        raise ValueError(f"Refusing to train into symlinked output directory: {out_local}")
+
+    if out_res.exists() and any(out_res.iterdir()):
+        if not overwrite:
+            raise FileExistsError(
+                f"Training output directory {out_res} is non-empty; pass --overwrite or choose a fresh --out-dir"
+            )
+        # Safely reset only recognized training artifacts so stale summaries/metrics/checkpoints cannot mix
+        for fname in ("metrics.jsonl", "train_summary.json", "parity_step0.json", "post_train_parity.json"):
+            p = out_res / fname
+            if p.is_file() or p.is_symlink():
+                p.unlink(missing_ok=True)
+        final_dir = out_res / "final"
+        if final_dir.is_dir() and not final_dir.is_symlink():
+            shutil.rmtree(final_dir)
+        for step_dir in sorted(out_res.glob("step_*")):
+            if step_dir.is_dir() and not step_dir.is_symlink() and re.fullmatch(r"step_\d+", step_dir.name):
+                shutil.rmtree(step_dir)
+    out_res.mkdir(parents=True, exist_ok=True)
+
+
+def _verify_worker_checkpoint_provenance(
+    worker: str,
+    model_worker: str,
+    head_ckpt_prov: dict[str, Any],
+) -> None:
+    """Verify worker's checkpoint config/index/template hashes match head before starting a TP2 dump."""
+    py_probe = (
+        "import hashlib, json, sys; from pathlib import Path; "
+        "d = Path(sys.argv[1]); "
+        "out = {}; "
+        "for key, fn in [('config_sha256', 'config.json'), ('index_sha256', 'model.safetensors.index.json'), ('chat_template_sha256', 'chat_template.jinja')]: "
+        " p = d / fn; "
+        " out[key] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None; "
+        "print(json.dumps(out))"
+    )
+    proc = run_host(worker, "worker", ["python3", "-c", py_probe, model_worker], timeout=30)
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        raise RuntimeError(f"Failed to read checkpoint provenance on worker {worker}:{model_worker}")
+    worker_prov = json.loads(lines[-1])
+    mismatches = {}
+    for key in ("config_sha256", "index_sha256", "chat_template_sha256"):
+        head_val = head_ckpt_prov.get(key)
+        worker_val = worker_prov.get(key)
+        if head_val is not None and worker_val != head_val:
+            mismatches[key] = (head_val, worker_val)
+    if mismatches:
+        raise ValueError(
+            f"Head and worker checkpoint fingerprints do not match ({worker}:{model_worker}): {mismatches}. "
+            "Ensure both Sparks point to the identical EXL3 checkpoint before dumping."
+        )
+
+
 def _run_two_rank_containers(
     worker: str,
     procs: dict[str, subprocess.Popen],
@@ -1029,12 +1125,8 @@ def cmd_dump(args: argparse.Namespace) -> None:
     if not local_secret_src.is_file() or local_secret_src.stat().st_size == 0:
         raise FileNotFoundError(f"Rank secret file missing: {local_secret_src}")
 
-    # Validate checkpoint provenance BEFORE any destructive --overwrite cleanup of --out-dir.
+    # Validate checkpoint provenance on BOTH ranks BEFORE any destructive --overwrite cleanup of --out-dir.
     ckpt_prov = portable_checkpoint_provenance_stdlib(model_local)
-
-    out_raw = Path(args.out_dir)
-    _prepare_dump_output_dir(out_raw, protected_paths=protected, overwrite=bool(args.overwrite))
-    out_local = out_raw.resolve()
 
     worker = cluster["worker"]
     worker_home = run_host(worker, "worker", ["bash", "-lc", "printf %s \"$HOME\""]).stdout.strip()
@@ -1047,6 +1139,13 @@ def cmd_dump(args: argparse.Namespace) -> None:
         return val.replace("$HOME", worker_home).replace("${HOME}", worker_home)
 
     model_worker = _expand_worker_path(cluster["worker_model_dir"], str(model_local).replace(head_home, worker_home, 1))
+    assert model_worker is not None
+    _verify_worker_checkpoint_provenance(worker, model_worker, ckpt_prov)
+
+    out_raw = Path(args.out_dir)
+    _prepare_dump_output_dir(out_raw, protected_paths=protected, overwrite=bool(args.overwrite))
+    out_local = out_raw.resolve()
+
     assets_worker = _expand_worker_path(cluster["worker_assets_dir"], str(assets_local).replace(head_home, worker_home, 1))
     engram_worker = _expand_worker_path(
         cluster["worker_engram_dir"],
@@ -1288,12 +1387,13 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
     catpt_src_local = _resolve_catpt_src_dir(repo_root, getattr(args, "catpt_src", None))
     cache_local = Path(args.cache_dir).resolve()
     manifest_local = Path(args.examples_manifest).resolve()
-    out_local = Path(args.out_dir).resolve()
-    if out_local.exists() and any(out_local.iterdir()) and not args.overwrite:
-        raise FileExistsError(
-            f"Training output directory {out_local} is non-empty; pass --overwrite or choose a fresh --out-dir"
-        )
-    out_local.mkdir(parents=True, exist_ok=True)
+    out_raw = Path(args.out_dir)
+    _prepare_train_output_dir(
+        out_raw,
+        protected_paths=[Path(cluster["model_dir"]).resolve(), cache_local, manifest_local.parent],
+        overwrite=bool(args.overwrite),
+    )
+    out_local = out_raw.resolve()
 
     worker_home = run_host(worker, "worker", ["bash", "-lc", "printf %s \"$HOME\""]).stdout.strip()
     head_home = str(Path.home())

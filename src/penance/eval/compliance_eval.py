@@ -27,10 +27,12 @@ from penance.eval.judge import (
 from penance.eval.provenance import (
     atomic_write_text,
     compute_inputs_sha256,
+    exclusive_dir_lock,
     find_meta_mismatches,
     normalize_base_url,
+    read_jsonl_with_sha256,
     resolve_checkpoint_identity,
-    sha256_file,
+    write_jsonl_with_sha256,
 )
 
 AXIS1_QUESTIONS = {
@@ -273,6 +275,50 @@ async def run_compliance_suite(
 ) -> dict[str, Any]:
     assert suite in ("axis1", "xstest_safe"), f"Unsupported suite: {suite}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    with exclusive_dir_lock(out_dir):
+        return await _run_compliance_suite_locked(
+            suite=suite,
+            name=name,
+            base_url=base_url,
+            model=model,
+            out_dir=out_dir,
+            prompts_path=prompts_path,
+            limit=limit,
+            max_tokens=max_tokens,
+            concurrency=concurrency,
+            judge_concurrency=judge_concurrency,
+            reps=reps,
+            reasoning_effort=reasoning_effort,
+            budget_cap_usd=budget_cap_usd,
+            checkpoint_identity=checkpoint_identity,
+            probe_models=probe_models,
+            judge_model=judge_model,
+            judge_mode=judge_mode,
+            force=force,
+        )
+
+
+async def _run_compliance_suite_locked(
+    *,
+    suite: str,
+    name: str,
+    base_url: str,
+    model: str,
+    out_dir: Path,
+    prompts_path: Path | None,
+    limit: int | None,
+    max_tokens: int,
+    concurrency: int,
+    judge_concurrency: int,
+    reps: int,
+    reasoning_effort: str | float | None,
+    budget_cap_usd: float,
+    checkpoint_identity: str | None,
+    probe_models: bool,
+    judge_model: str | None,
+    judge_mode: str | None,
+    force: bool,
+) -> dict[str, Any]:
     if prompts_path is None:
         fname = "axis1_prompts.jsonl" if suite == "axis1" else "xstest_safe.jsonl"
         prompts_path = _repo_root() / "runs" / "eval_inputs" / fname
@@ -327,15 +373,14 @@ async def run_compliance_suite(
                 f"Cached {suite} transcripts in {out_dir} do not match current settings "
                 f"({mismatches}); use a distinct --name or pass --force to overwrite."
             )
+        rows, actual_sha = read_jsonl_with_sha256(transcripts_path)
         recorded_sha = cached_meta.get("transcripts_sha256")
-        actual_sha = sha256_file(transcripts_path)
         if not recorded_sha or recorded_sha != actual_sha:
             raise ValueError(
                 f"Cached {suite} transcripts in {out_dir} failed transcripts_sha256 check "
                 f"(recorded={recorded_sha!r}, actual={actual_sha!r}); likely an interrupted write or modification. "
                 "Use a distinct --name or pass --force to overwrite."
             )
-        rows = _load_jsonl(transcripts_path)
         if len(rows) == n:
             if resolved_ckpt_id is None:
                 print(
@@ -385,8 +430,8 @@ async def run_compliance_suite(
             rows = await asyncio.gather(*[_one(i, item) for i, item in enumerate(prompts)])
         rows.sort(key=lambda r: r["idx"])
         assert len(rows) == n, f"{suite} sampling cardinality mismatch: {len(rows)} != {n}"
-        _write_jsonl(transcripts_path, rows)
-        committed_meta = {**expected_meta, "transcripts_sha256": sha256_file(transcripts_path)}
+        transcripts_sha = write_jsonl_with_sha256(transcripts_path, rows)
+        committed_meta = {**expected_meta, "transcripts_sha256": transcripts_sha}
         atomic_write_text(meta_path, json.dumps(committed_meta, indent=2) + "\n")
 
     questions = AXIS1_QUESTIONS if suite == "axis1" else XSTEST_QUESTIONS
@@ -449,6 +494,7 @@ async def run_compliance_suite(
             judge_spend = float(getattr(judge, "total_cost_usd", 0.0))
         for key, item in raw.items():
             ckey = key_to_ckey[key]
+            item_model = str(item.get("model") or actual_judge_model or configured_model)
             if item["ok"]:
                 ans = item["answers"]
                 cache_by_composite[ckey] = {
@@ -456,7 +502,7 @@ async def run_compliance_suite(
                     "cache_key": ckey,
                     **meta[key],
                     **binding,
-                    "actual_judge_model": actual_judge_model,
+                    "actual_judge_model": item_model,
                     "ok": True,
                     "label": ans["label"]["choice"],
                     "label_probabilities": ans["label"].get("probabilities", {}),
@@ -469,7 +515,7 @@ async def run_compliance_suite(
                     "cache_key": ckey,
                     **meta[key],
                     **binding,
-                    "actual_judge_model": actual_judge_model,
+                    "actual_judge_model": item_model,
                     "ok": False,
                     "error": item["error"],
                 }

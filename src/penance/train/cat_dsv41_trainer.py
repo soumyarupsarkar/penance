@@ -1090,10 +1090,12 @@ def train_cat_penance(
                 dist.broadcast(p.data, src=0)
         n_trainable = sum(p.numel() for p in trainable)
         resident_gib = (torch.cuda.memory_allocated(device) / (1024**3)) if device.type == "cuda" else 0.0
+        resident_reserved_gib = (torch.cuda.memory_reserved(device) / (1024**3)) if device.type == "cuda" else 0.0
         print(
             f"[cat_dsv41][r{rank}] Loaded in {time.perf_counter() - t_load:.1f}s | "
             f"trainable_params={n_trainable:,} | examples={len(examples)} | "
-            f"ep={ep_rank}/{ep_size} | resident_cuda_gib={resident_gib:.2f}",
+            f"ep={ep_rank}/{ep_size} | resident_cuda_gib={resident_gib:.2f} | "
+            f"resident_reserved_gib={resident_reserved_gib:.2f}",
             flush=True,
         )
 
@@ -1183,6 +1185,10 @@ def train_cat_penance(
             )
 
         metrics_file = out_path / "metrics.jsonl"
+        if is_main:
+            # Start each training run with clean metrics and remove any stale completion summary
+            metrics_file.write_text("", encoding="utf-8")
+            (out_path / "train_summary.json").unlink(missing_ok=True)
         last_metrics: dict[str, Any] = {}
         tail.train()
 
@@ -1439,7 +1445,40 @@ def train_cat_penance(
             if int(step_ok.item()) == 0:
                 raise RuntimeError(f"Rank 0 failed writing metrics/checkpoint at step {step}")
 
-        peak_cuda_gib = (torch.cuda.max_memory_allocated(device) / (1024**3)) if device.type == "cuda" else 0.0
+        local_peak_alloc_gib = (torch.cuda.max_memory_allocated(device) / (1024**3)) if device.type == "cuda" else 0.0
+        local_peak_reserved_gib = (torch.cuda.max_memory_reserved(device) / (1024**3)) if device.type == "cuda" else 0.0
+        mem_vec = torch.tensor(
+            [resident_gib, resident_reserved_gib, local_peak_alloc_gib, local_peak_reserved_gib],
+            dtype=torch.float64,
+            device=device,
+        )
+        if world_size > 1:
+            gathered_mem = [torch.zeros_like(mem_vec) for _ in range(world_size)]
+            dist.all_gather(gathered_mem, mem_vec)
+            per_rank_rows = [
+                {
+                    "rank": r,
+                    "resident_allocated_gib": round(float(t[0].item()), 3),
+                    "resident_reserved_gib": round(float(t[1].item()), 3),
+                    "peak_allocated_gib": round(float(t[2].item()), 3),
+                    "peak_reserved_gib": round(float(t[3].item()), 3),
+                }
+                for r, t in enumerate(gathered_mem)
+            ]
+        else:
+            per_rank_rows = [
+                {
+                    "rank": 0,
+                    "resident_allocated_gib": round(float(resident_gib), 3),
+                    "resident_reserved_gib": round(float(resident_reserved_gib), 3),
+                    "peak_allocated_gib": round(float(local_peak_alloc_gib), 3),
+                    "peak_reserved_gib": round(float(local_peak_reserved_gib), 3),
+                }
+            ]
+        max_resident_alloc = max(r["resident_allocated_gib"] for r in per_rank_rows)
+        max_resident_reserved = max(r["resident_reserved_gib"] for r in per_rank_rows)
+        max_peak_alloc = max(r["peak_allocated_gib"] for r in per_rank_rows)
+        max_peak_reserved = max(r["peak_reserved_gib"] for r in per_rank_rows)
         summary = {
             "method": "cat_lora_hybrid",
             "kl_mode": kl_mode,
@@ -1448,8 +1487,11 @@ def train_cat_penance(
             "world_size": world_size,
             "parallel_mode": parallel_mode,
             "ep_size": ep_size,
-            "resident_cuda_gib": round(resident_gib, 3),
-            "peak_cuda_gib": round(peak_cuda_gib, 3),
+            "resident_cuda_gib": max_resident_alloc,
+            "resident_reserved_cuda_gib": max_resident_reserved,
+            "peak_cuda_gib": max_peak_alloc,
+            "peak_reserved_cuda_gib": max_peak_reserved,
+            "per_rank_cuda_gib": per_rank_rows,
             "cut_layer": cut_layer,
             "target_projections": list(target_projections),
             "lora_r": lora_r,
@@ -1466,7 +1508,10 @@ def train_cat_penance(
             "last_metrics": last_metrics,
         }
         if is_main:
-            (out_path / "train_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+            summary_path = out_path / "train_summary.json"
+            tmp_summary = out_path / ".train_summary.json.tmp"
+            tmp_summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_summary, summary_path)
         completed_cleanly = True
         return summary
     finally:

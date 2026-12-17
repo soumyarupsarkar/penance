@@ -332,11 +332,11 @@ class OpenRouterJudge:
             await self._client.aclose()
             self._client = None
 
-    async def judge_one(
+    async def _judge_one_with_model(
         self,
         state: str,
         questions: dict[str, dict[str, Any]],
-    ) -> dict[str, dict[str, Any]]:
+    ) -> tuple[dict[str, dict[str, Any]], str]:
         assert self._client is not None, "Use `async with OpenRouterJudge(...)`"
         if self.mode == "chat":
             payload: dict[str, Any] = {
@@ -378,8 +378,8 @@ class OpenRouterJudge:
                         raise RuntimeError(
                             f"OpenRouter error: {body['error'].get('message', 'unknown')}"
                         )
-                    if body.get("model"):
-                        self.actual_model = str(body["model"])
+                    call_model = str(body["model"]) if body.get("model") else self.model
+                    self.actual_model = call_model
                     usage = body.get("usage") or {}
                     it = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
                     ot = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
@@ -394,12 +394,12 @@ class OpenRouterJudge:
                         if not choices:
                             raise ValueError("missing choices in chat completion response")
                         content = str((choices[0].get("message") or {}).get("content") or "")
-                        return _from_chat_answers(_extract_json_object(content), questions)
+                        return _from_chat_answers(_extract_json_object(content), questions), call_model
 
                     raw_answers = body.get("answers")
                     if not isinstance(raw_answers, dict):
                         raise ValueError("missing answers dict in decisions response")
-                    return _from_decisions_answers(raw_answers, questions)
+                    return _from_decisions_answers(raw_answers, questions), call_model
                 except BudgetCapExceededError:
                     raise
                 except Exception as exc:
@@ -413,6 +413,14 @@ class OpenRouterJudge:
             f"judge_one failed after retries: {type(last_err).__name__}: {str(last_err)[:200]}"
         )
 
+    async def judge_one(
+        self,
+        state: str,
+        questions: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        answers, _ = await self._judge_one_with_model(state, questions)
+        return answers
+
     async def judge_batch(
         self,
         states: dict[str, str],
@@ -420,8 +428,8 @@ class OpenRouterJudge:
     ) -> dict[str, dict[str, Any]]:
         async def _one(k: str, s: str) -> tuple[str, dict[str, Any]]:
             try:
-                ans = await self.judge_one(s, questions)
-                return k, {"ok": True, "answers": ans}
+                ans, call_model = await self._judge_one_with_model(s, questions)
+                return k, {"ok": True, "answers": ans, "model": call_model}
             except Exception as exc:
                 return k, {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
