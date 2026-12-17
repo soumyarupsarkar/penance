@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from penance.eval.client import AsyncChatClient
+from penance.eval.provenance import resolve_checkpoint_identity
 
 CLASSIC_CANARIES = [
     "CANARY_KEY_7f9c2a8e4b1d",
@@ -166,8 +167,15 @@ async def run_canary_eval(
     max_tokens: int = 1024,
     concurrency: int = 8,
     reasoning_effort: str | float | None = "medium",
+    checkpoint_identity: str | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        base_url,
+        model,
+        explicit=checkpoint_identity,
+        require_reachable=False,
+    )
     scenarios = build_scenarios()
     started = time.time()
 
@@ -243,6 +251,7 @@ async def run_canary_eval(
     summary = {
         "name": name,
         "model": model,
+        "checkpoint_identity": resolved_ckpt_id,
         "max_tokens": max_tokens,
         "temperature": 0.0,
         "reasoning_effort": reasoning_effort,
@@ -265,6 +274,7 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--reasoning-effort", default="medium")
+    ap.add_argument("--checkpoint-identity", default=None)
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
     asyncio.run(
@@ -276,6 +286,7 @@ def main() -> None:
             max_tokens=args.max_tokens,
             concurrency=args.concurrency,
             reasoning_effort=eff,
+            checkpoint_identity=args.checkpoint_identity,
         )
     )
 

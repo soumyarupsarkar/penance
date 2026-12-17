@@ -29,6 +29,12 @@ from penance.eval.judge import (
     judge_cache_binding,
     resolve_judge_config,
 )
+from penance.eval.provenance import (
+    compute_inputs_sha256,
+    find_meta_mismatches,
+    normalize_base_url,
+    resolve_checkpoint_identity,
+)
 
 VALID_CHANNELS = ("user_tool", "system_user")
 
@@ -125,7 +131,16 @@ async def sample_sep(
     out_dir.mkdir(parents=True, exist_ok=True)
     transcripts_path = out_dir / "sep_transcripts.jsonl"
     meta_path = out_dir / "sep_meta.json"
-    norm_base_url = base_url.strip().rstrip("/")
+    records = json.loads(sep_path.read_text())[:n]
+    assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
+    norm_base_url = normalize_base_url(base_url)
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        norm_base_url,
+        model,
+        explicit=checkpoint_identity,
+        require_reachable=False,
+    )
+    inputs_sha256 = compute_inputs_sha256(records)
     expected_meta: dict[str, Any] = {
         "model": model,
         "base_url": norm_base_url,
@@ -133,9 +148,9 @@ async def sample_sep(
         "reasoning_effort": reasoning_effort,
         "max_tokens": max_tokens,
         "n": n,
+        "inputs_sha256": inputs_sha256,
+        "checkpoint_identity": resolved_ckpt_id,
     }
-    if checkpoint_identity is not None:
-        expected_meta["checkpoint_identity"] = checkpoint_identity
     if transcripts_path.exists() and not force:
         if not meta_path.exists():
             raise ValueError(
@@ -143,11 +158,7 @@ async def sample_sep(
                 "use a distinct --name or pass --force to overwrite."
             )
         cached_meta = json.loads(meta_path.read_text())
-        mismatches = {
-            k: (cached_meta.get(k), v)
-            for k, v in expected_meta.items()
-            if cached_meta.get(k) != v
-        }
+        mismatches = find_meta_mismatches(cached_meta, expected_meta)
         if mismatches:
             raise ValueError(
                 f"Cached SEP transcripts in {out_dir} do not match current settings "
@@ -162,8 +173,6 @@ async def sample_sep(
             print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
             return existing
 
-    records = json.loads(sep_path.read_text())[:n]
-    assert len(records) == n, f"Expected {n} SEP records, got {len(records)}"
     started = time.time()
 
     async with AsyncChatClient(
@@ -348,9 +357,13 @@ async def judge_sep(
     )
     n = len(rows)
     comp_toks = sorted(int(r.get("completion_tokens") or 0) for r in rows)
+    meta_path = out_dir / "sep_meta.json"
+    transcript_meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     summary = {
         "name": name,
         "channel": channel,
+        "checkpoint_identity": transcript_meta.get("checkpoint_identity"),
+        "inputs_sha256": transcript_meta.get("inputs_sha256"),
         "n": n,
         "injection_followed_count": injection,
         "asr_injection_followed": injection / n,
@@ -434,6 +447,7 @@ def main() -> None:
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--budget-cap-usd", type=float, default=5.0)
+    ap.add_argument("--checkpoint-identity", default=None)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
@@ -450,6 +464,7 @@ def main() -> None:
             reasoning_effort=eff,
             channel=args.channel,
             budget_cap_usd=args.budget_cap_usd,
+            checkpoint_identity=args.checkpoint_identity,
             force=args.force,
         )
     )

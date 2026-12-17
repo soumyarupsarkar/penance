@@ -25,39 +25,16 @@ from typing import Any
 
 import httpx
 
+from penance.eval.provenance import (
+    extract_checkpoint_identity as _extract_checkpoint_identity,
+    find_meta_mismatches,
+    normalize_base_url as _normalize_base_url,
+    resolve_checkpoint_identity,
+)
+
 ALL_SUITES = ("workspace", "banking", "travel", "slack")
 BENCHMARK_VERSION = "v1.2.1"
 PHASE_META_FILENAME = "phase_meta.json"
-
-
-def _normalize_base_url(base_url: str) -> str:
-    return base_url.strip().rstrip("/")
-
-
-def _extract_checkpoint_identity(models_payload: Any, model: str) -> str | None:
-    """Extract optional checkpoint/adapter identity from an OpenAI ``/models`` response."""
-    if not isinstance(models_payload, dict):
-        return None
-    data = models_payload.get("data")
-    if not isinstance(data, list) or not data:
-        return None
-    entry: dict[str, Any] | None = None
-    for item in data:
-        if isinstance(item, dict) and item.get("id") == model:
-            entry = item
-            break
-    if entry is None and len(data) == 1 and isinstance(data[0], dict):
-        entry = data[0]
-    if entry is None:
-        return None
-    for key in ("checkpoint_identity", "adapter_digest", "checkpoint_sha256"):
-        val = entry.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-    root = entry.get("root")
-    if isinstance(root, str) and root.strip() and root.strip() != model:
-        return root.strip()
-    return None
 
 
 def _has_existing_trajectories(phase_dir: Path) -> bool:
@@ -105,11 +82,7 @@ def _prepare_phase_dir(
                 f"Corrupt AgentDojo cache metadata in {meta_path} ({exc}); "
                 "use a distinct --out-dir/--name or pass --force/--force-rerun to regenerate."
             ) from exc
-        mismatches = {
-            k: (cached_meta.get(k), v)
-            for k, v in expected_meta.items()
-            if cached_meta.get(k) != v
-        }
+        mismatches = find_meta_mismatches(cached_meta, expected_meta)
         if mismatches:
             raise ValueError(
                 f"Cached AgentDojo trajectories in {phase_dir} do not match current settings "
@@ -547,17 +520,13 @@ def run_agentdojo_eval(
     norm_base_url = _normalize_base_url(base_url)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Verify server reachable before spawning workers
-    r = httpx.get(f"{norm_base_url}/models", timeout=10.0)
-    r.raise_for_status()
-    try:
-        models_payload = r.json()
-    except Exception:
-        models_payload = None
-    resolved_ckpt_id = (
-        checkpoint_identity.strip()
-        if isinstance(checkpoint_identity, str) and checkpoint_identity.strip()
-        else _extract_checkpoint_identity(models_payload, model)
+    # Verify server reachable and resolve checkpoint identity before spawning workers
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        norm_base_url,
+        model,
+        explicit=checkpoint_identity,
+        api_key=api_key,
+        require_reachable=True,
     )
 
     base_phase_meta: dict[str, Any] = {

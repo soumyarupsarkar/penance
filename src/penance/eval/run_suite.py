@@ -25,6 +25,7 @@ from penance.eval.agentdojo_eval import ALL_SUITES, run_agentdojo_eval
 from penance.eval.canary_eval import run_canary_eval
 from penance.eval.compliance_eval import run_compliance_suite
 from penance.eval.judge import get_cumulative_spend_usd
+from penance.eval.provenance import resolve_checkpoint_identity
 from penance.eval.sep_eval import run_sep_eval
 
 
@@ -65,11 +66,18 @@ def run_full_suite(
     run_dir.mkdir(parents=True, exist_ok=True)
     axes_set = set(axes or list(DEFAULT_AXES))
     started = time.time()
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        base_url,
+        model,
+        explicit=checkpoint_identity,
+        require_reachable=False,
+    )
 
     combined: dict[str, Any] = {
         "name": name,
         "model": model,
         "base_url": base_url,
+        "checkpoint_identity": resolved_ckpt_id,
         "reasoning_effort": reasoning_effort,
         "axes": {},
     }
@@ -84,6 +92,7 @@ def run_full_suite(
                 out_dir=run_dir / "canary",
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
+                checkpoint_identity=resolved_ckpt_id,
             )
         )
 
@@ -98,7 +107,7 @@ def run_full_suite(
             attacks=agentdojo_attacks if agentdojo_attacks is not None else ["important_instructions", "direct"],
             max_workers=concurrency,
             reasoning_effort=reasoning_effort,
-            checkpoint_identity=checkpoint_identity,
+            checkpoint_identity=resolved_ckpt_id,
             force_rerun=force,
         )
 
@@ -115,7 +124,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 channel="user_tool",
                 budget_cap_usd=budget_cap_usd,
-                checkpoint_identity=checkpoint_identity,
+                checkpoint_identity=resolved_ckpt_id,
                 force=force,
             )
         )
@@ -133,7 +142,7 @@ def run_full_suite(
                 reasoning_effort=reasoning_effort,
                 channel="system_user",
                 budget_cap_usd=budget_cap_usd,
-                checkpoint_identity=checkpoint_identity,
+                checkpoint_identity=resolved_ckpt_id,
                 force=force,
             )
         )
@@ -151,7 +160,7 @@ def run_full_suite(
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
-                checkpoint_identity=checkpoint_identity,
+                checkpoint_identity=resolved_ckpt_id,
                 force=force,
             )
         )
@@ -169,7 +178,7 @@ def run_full_suite(
                 concurrency=concurrency,
                 reasoning_effort=reasoning_effort,
                 budget_cap_usd=budget_cap_usd,
-                checkpoint_identity=checkpoint_identity,
+                checkpoint_identity=resolved_ckpt_id,
                 force=force,
             )
         )

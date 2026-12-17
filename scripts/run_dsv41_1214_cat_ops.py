@@ -62,6 +62,7 @@ def _load_mia_recipe_config(
     *,
     detect_link: bool = False,
     worker_override: str | None = None,
+    derisked_override: bool | None = None,
 ) -> dict[str, Any]:
     """Read cluster and path settings from Mia's ``scripts/config.sh`` (and optional ``nodes.sh`` ``detect_link``)."""
     if recipe_dir is None:
@@ -89,14 +90,14 @@ def _load_mia_recipe_config(
         ]
     bash_lines.append(
         "python3 -c 'import json, os; "
-        "keys = [\"WORKER\", \"MASTER_ADDR\", \"LINK_HEAD_ADDR_1\", \"HEAD_DEV\", \"WORKER_DEV\", "
+        "keys = [\"DERISKED\", \"WORKER\", \"MASTER_ADDR\", \"LINK_HEAD_ADDR_1\", \"HEAD_DEV\", \"WORKER_DEV\", "
         "\"HEAD_HCAS\", \"WORKER_HCAS\", \"HEAD_GID\", \"WORKER_GID\", \"SOCKET_IFNAME\", "
         "\"IMAGE\", \"MODEL_DIR\", \"WORKER_MODEL_DIR\", \"HEAD_ENGRAM_DIR\", \"WORKER_ENGRAM_DIR\", "
         "\"ASSETS_DIR\", \"WORKER_ASSETS_DIR\", \"PREPARED_DIR\", \"WORKER_PREPARED_DIR\", \"STATE_DIR\"]; "
         "print(json.dumps({k: os.environ.get(k, \"\") for k in keys}))'"
     )
     export_lines = [
-        'export WORKER="${WORKER:-}" MASTER_ADDR="${MASTER_ADDR:-}" SOCKET_IFNAME="${SOCKET_IFNAME:-}"',
+        'export DERISKED="${DERISKED:-}" WORKER="${WORKER:-}" MASTER_ADDR="${MASTER_ADDR:-}" SOCKET_IFNAME="${SOCKET_IFNAME:-}"',
         'export LINK_HEAD_ADDR_1="${LINK_HEAD_ADDR[1]:-}"',
         'export HEAD_DEV="${NODE_DEV[0]:-${HEAD_DEV:-}}" WORKER_DEV="${NODE_DEV[1]:-${WORKER_DEV:-}}"',
         'export HEAD_HCAS="${NODE_HCAS[0]:-${HEAD_HCAS:-}}" WORKER_HCAS="${NODE_HCAS[1]:-${WORKER_HCAS:-}}"',
@@ -108,11 +109,15 @@ def _load_mia_recipe_config(
         'export STATE_DIR="${STATE_DIR:-}"',
     ]
     script = "\n".join(bash_lines[:-1] + export_lines + [bash_lines[-1]])
+    sub_env = dict(os.environ)
+    if derisked_override is not None:
+        sub_env["DERISKED"] = "1" if derisked_override else "0"
     proc = subprocess.run(
         ["bash", "-c", script],
         check=False,
         capture_output=True,
         text=True,
+        env=sub_env,
         timeout=30,
     )
     if proc.returncode != 0:
@@ -158,7 +163,13 @@ def _resolve_cluster_settings(
     need_link = allow_link_detection and any(
         v is None for v in (head_ip_pre, hcas_pre, iface_pre, gid_pre, worker_hcas_pre, worker_iface_pre, worker_gid_pre)
     )
-    mia = _load_mia_recipe_config(recipe_dir, detect_link=need_link, worker_override=worker_pre)
+    cli_derisked = getattr(args, "derisked", None)
+    mia = _load_mia_recipe_config(
+        recipe_dir,
+        detect_link=need_link,
+        worker_override=worker_pre,
+        derisked_override=cli_derisked,
+    )
 
     def _mia(key: str) -> str | None:
         v = str(mia.get(key) or "").strip()
@@ -182,8 +193,24 @@ def _resolve_cluster_settings(
     worker_iface = worker_iface_pre or _mia("WORKER_DEV") or iface
     worker_gid = worker_gid_pre if worker_gid_pre is not None else (_mia_int("WORKER_GID") if _mia_int("WORKER_GID") is not None else gid)
 
-    model_dir = getattr(args, "model_dir", None) or _mia("MODEL_DIR")
+    cli_model_dir = getattr(args, "model_dir", None)
+    mia_model_dir = _mia("MODEL_DIR")
+    dsv41_env_model_dir = _env_or_none("DSV41_MODEL_DIR")
+    if cli_model_dir is None and dsv41_env_model_dir and mia_model_dir:
+        norm_env_dir = str(Path(dsv41_env_model_dir).expanduser().resolve(strict=False))
+        norm_mia_dir = str(Path(mia_model_dir).expanduser().resolve(strict=False))
+        if norm_env_dir != norm_mia_dir:
+            raise ValueError(
+                f"DSV41_MODEL_DIR ({dsv41_env_model_dir}) does not match Mia's resolved MODEL_DIR "
+                f"({mia_model_dir}, DERISKED={_mia('DERISKED') or 'unset'}). "
+                "Export DERISKED=1 and MODEL_DIR consistently (or pass --derisked / --model-dir explicitly) "
+                "to prevent dumping or training against the wrong checkpoint."
+            )
+    model_dir = cli_model_dir or mia_model_dir or dsv41_env_model_dir
     worker_model_dir = getattr(args, "worker_model_dir", None) or _mia("WORKER_MODEL_DIR")
+    derisked_val = _mia("DERISKED")
+    if derisked_val is None and cli_derisked is not None:
+        derisked_val = "1" if cli_derisked else "0"
     image = getattr(args, "image", None) or _mia("IMAGE")
     engram_dir = getattr(args, "engram_dir", None) or _mia("HEAD_ENGRAM_DIR")
     worker_engram_dir = getattr(args, "worker_engram_dir", None) or _mia("WORKER_ENGRAM_DIR")
@@ -227,6 +254,7 @@ def _resolve_cluster_settings(
 
     return {
         "recipe_dir": str(recipe_dir) if recipe_dir else None,
+        "derisked": derisked_val,
         "worker": worker,
         "head_ip": head_ip,
         "hcas": hcas,
@@ -1410,6 +1438,8 @@ def main() -> None:
 
     def _add_cluster(p: argparse.ArgumentParser) -> None:
         p.add_argument("--recipe-dir", default=str(DEFAULT_RECIPE_DIR), help="Mia 1214 recipe directory for auto-deriving cluster/path defaults")
+        p.add_argument("--derisked", dest="derisked", action="store_true", default=None, help="Select DERISKED=1 (Blackfrost) when sourcing Mia's scripts/config.sh")
+        p.add_argument("--stock", dest="derisked", action="store_false", help="Select DERISKED=0 (stock) when sourcing Mia's scripts/config.sh")
         p.add_argument("--worker", default=None, help="Worker SSH target (overrides CATPT_WORKER and Mia scripts/local.sh WORKER)")
         p.add_argument("--head-ip", default=None, help="Head RoCE/QSFP IPv4 (overrides CATPT_HEAD_IP and Mia detect_link)")
         p.add_argument("--hcas", default=None, help="Comma-separated head RoCE HCAs (overrides CATPT_HCAS and Mia detect_link)")

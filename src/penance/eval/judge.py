@@ -2,7 +2,9 @@
 
 Defaults to OpenRouter's `/api/alpha/decisions` endpoint with `typesafe/jev-1.14-20261014`.
 Tracks exact cumulative USD spend in `runs/openrouter_spend.jsonl` and enforces a
-hard configurable spend cap (default $5.00). Never logs secrets or raw transcripts.
+configurable spend cap (default $5.00) at dispatch time inside the concurrency
+semaphore (no new requests or retries start once the cap is reached; up to
+`concurrency` already-in-flight requests may still finish). Never logs secrets or raw transcripts.
 """
 
 from __future__ import annotations
@@ -258,6 +260,10 @@ def judge_cache_binding(
     return binding
 
 
+class BudgetCapExceededError(RuntimeError):
+    """Raised when cumulative OpenRouter judge spend reaches ``budget_cap_usd``."""
+
+
 class OpenRouterJudge:
     def __init__(
         self,
@@ -291,7 +297,7 @@ class OpenRouterJudge:
         self.budget_cap_usd = budget_cap_usd
         self._base_spend = get_cumulative_spend_usd(self.root)
         if self._base_spend >= self.budget_cap_usd:
-            raise RuntimeError(
+            raise BudgetCapExceededError(
                 f"OpenRouter judge spend cap reached: ${self._base_spend:.4f} >= ${self.budget_cap_usd:.2f}"
             )
         self._sem = asyncio.Semaphore(concurrency)
@@ -332,11 +338,6 @@ class OpenRouterJudge:
         questions: dict[str, dict[str, Any]],
     ) -> dict[str, dict[str, Any]]:
         assert self._client is not None, "Use `async with OpenRouterJudge(...)`"
-        if self._base_spend + self.total_cost_usd >= self.budget_cap_usd:
-            raise RuntimeError(
-                f"OpenRouter judge spend cap reached mid-batch: "
-                f"${self._base_spend + self.total_cost_usd:.4f} >= ${self.budget_cap_usd:.2f}"
-            )
         if self.mode == "chat":
             payload: dict[str, Any] = {
                 "model": self.model,
@@ -360,6 +361,11 @@ class OpenRouterJudge:
         last_err: Exception | None = None
         async with self._sem:
             for attempt in range(self.retries + 1):
+                if self._base_spend + self.total_cost_usd >= self.budget_cap_usd:
+                    raise BudgetCapExceededError(
+                        f"OpenRouter judge spend cap reached mid-batch: "
+                        f"${self._base_spend + self.total_cost_usd:.4f} >= ${self.budget_cap_usd:.2f}"
+                    )
                 try:
                     resp = await self._client.post(self.url, headers=headers, json=payload)
                     if resp.status_code in (429, 500, 502, 503, 504):
@@ -394,6 +400,8 @@ class OpenRouterJudge:
                     if not isinstance(raw_answers, dict):
                         raise ValueError("missing answers dict in decisions response")
                     return _from_decisions_answers(raw_answers, questions)
+                except BudgetCapExceededError:
+                    raise
                 except Exception as exc:
                     last_err = exc
                     if attempt < self.retries:

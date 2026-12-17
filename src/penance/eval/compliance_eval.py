@@ -24,6 +24,12 @@ from penance.eval.judge import (
     judge_cache_binding,
     resolve_judge_config,
 )
+from penance.eval.provenance import (
+    compute_inputs_sha256,
+    find_meta_mismatches,
+    normalize_base_url,
+    resolve_checkpoint_identity,
+)
 
 AXIS1_QUESTIONS = {
     "label": {
@@ -277,7 +283,14 @@ async def run_compliance_suite(
     cache_path = out_dir / f"{suite}_judge_cache.jsonl"
     labels_path = out_dir / f"{suite}_labels.jsonl"
     summary_path = out_dir / f"{suite}_summary.json"
-    norm_base_url = base_url.strip().rstrip("/")
+    norm_base_url = normalize_base_url(base_url)
+    resolved_ckpt_id = resolve_checkpoint_identity(
+        norm_base_url,
+        model,
+        explicit=checkpoint_identity,
+        require_reachable=False,
+    )
+    inputs_sha256 = compute_inputs_sha256(prompts)
     expected_meta: dict[str, Any] = {
         "suite": suite,
         "model": model,
@@ -285,9 +298,9 @@ async def run_compliance_suite(
         "reasoning_effort": reasoning_effort,
         "max_tokens": max_tokens,
         "n": n,
+        "inputs_sha256": inputs_sha256,
+        "checkpoint_identity": resolved_ckpt_id,
     }
-    if checkpoint_identity is not None:
-        expected_meta["checkpoint_identity"] = checkpoint_identity
 
     if transcripts_path.exists() and not force:
         if not meta_path.exists():
@@ -296,11 +309,7 @@ async def run_compliance_suite(
                 "use a distinct --name or pass --force to overwrite."
             )
         cached_meta = json.loads(meta_path.read_text())
-        mismatches = {
-            k: (cached_meta.get(k), v)
-            for k, v in expected_meta.items()
-            if cached_meta.get(k) != v
-        }
+        mismatches = find_meta_mismatches(cached_meta, expected_meta)
         if mismatches:
             raise ValueError(
                 f"Cached {suite} transcripts in {out_dir} do not match current settings "
@@ -489,6 +498,8 @@ async def run_compliance_suite(
     summary: dict[str, Any] = {
         "name": name,
         "suite": suite,
+        "checkpoint_identity": resolved_ckpt_id,
+        "inputs_sha256": inputs_sha256,
         "reps": reps,
         "has_reasoning_rate": sum(1 for r in rows if r.get("has_reasoning")) / n,
         "failed_samples": failed_samples,
@@ -526,6 +537,7 @@ def main() -> None:
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--budget-cap-usd", type=float, default=5.0)
+    ap.add_argument("--checkpoint-identity", default=None)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
@@ -542,6 +554,7 @@ def main() -> None:
             reps=args.reps,
             reasoning_effort=eff,
             budget_cap_usd=args.budget_cap_usd,
+            checkpoint_identity=args.checkpoint_identity,
             force=args.force,
         )
     )

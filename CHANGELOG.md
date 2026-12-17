@@ -2,6 +2,14 @@
 
 All notable changes to Penance are documented here.
 
+## v0.3.1 (2026-12-16)
+
+### Fixes & Hardening
+- **1214 training walkthrough & cluster resolver:** Exported `DERISKED=1` and `MODEL_DIR` consistently across the 1214 CAT-LoRA training walkthrough in `README.md`, added explicit installation of the `9001-dsv41-cat-dump.patch` boundary-dump patch, and added `--derisked`/`--stock` plus a fail-loud `DSV41_MODEL_DIR` vs. Mia `MODEL_DIR` mismatch guard in `scripts/run_dsv41_1214_cat_ops.py`.
+- **Unified evaluation identity & benchmark input provenance:** Shared `resolve_checkpoint_identity()` across `run_suite.py`, `canary_eval.py`, `agentdojo_eval.py`, `sep_eval.py`, and `compliance_eval.py` (resolved once in `run_suite.py` and propagated to all axes), enforced symmetric `checkpoint_identity` cache comparison so omitting `--checkpoint-identity` cannot bypass a previously recorded identity, and bound SEP and compliance transcript caches to `inputs_sha256` of the selected benchmark inputs.
+- **Judge spend cap enforcement:** Moved `OpenRouterJudge`'s budget check inside `async with self._sem:` before every HTTP attempt (and prevented budget errors from retrying), stopping queued requests in `judge_batch()` once cumulative spend reaches `budget_cap_usd`.
+- **Mia `v1.4.2` + `catpt v0.2.2`:** Updated `[catpt]` extra and Quickstart instructions to Mia `v1.4.2` and `catpt v0.2.2`'s reserved `9000`/`9001` patch numbering (avoiding overlap with Mia `v1.4.2`'s upstream `0090`/`0091` patches).
+
 ## v0.3.0 (2026-12-16)
 
 ### Highlights
