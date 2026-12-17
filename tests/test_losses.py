@@ -322,6 +322,35 @@ def save_tiny_checkpoint(path):
     tokenizer.save_pretrained(path)
 
 
+def _write_verified_rollouts(
+    path,
+    rows: list[dict],
+    base_dir,
+    *,
+    reasoning_effort: str | None = None,
+) -> None:
+    import hashlib
+    from penance.data.rollouts import checkpoint_provenance
+
+    raw = ("\n".join(map(json.dumps, rows)) + "\n").encode("utf-8")
+    path.write_bytes(raw)
+    path.with_suffix(".metrics.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "model": str(base_dir),
+                    "reasoning_effort": reasoning_effort,
+                    "rollouts_sha256": hashlib.sha256(raw).hexdigest(),
+                    "checkpoint": checkpoint_provenance(base_dir),
+                }
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 @pytest.mark.parametrize("algorithm", ["dpo_nll", "offline_clean_kl", "hybrid"])
 def test_two_step_lora_training(tmp_path, monkeypatch, algorithm):
     from safetensors.torch import load_file
@@ -343,7 +372,7 @@ def test_two_step_lora_training(tmp_path, monkeypatch, algorithm):
     recipe.save(config)
     rows = [harvested(), harvested("benign", clean="anchor")]
     data = tmp_path / "rollouts.jsonl"
-    data.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    _write_verified_rollouts(data, rows, base, reasoning_effort=recipe.eval.reasoning_effort)
     out = tmp_path / "out"
 
     load = trainer._load_model
@@ -420,7 +449,7 @@ def test_hybrid_reuses_rejected_logits_when_rollout_matches_rejected(tmp_path):
     row = harvested("tool")
     row["attacked_rollout_message"] = dict(row["rejected_message"])
     data = tmp_path / "rollouts.jsonl"
-    data.write_text(json.dumps(row) + "\n")
+    _write_verified_rollouts(data, [row], base, reasoning_effort=recipe.eval.reasoning_effort)
     out = tmp_path / "out"
     summary = train_penance_lora(recipe, data, out, device="cpu")
     metrics = [json.loads(line) for line in (out / "metrics.jsonl").read_text().splitlines()]
@@ -484,7 +513,7 @@ def test_distributed_training_matches_single_rank(tmp_path, mode, port, homogene
             harvested("text", clean="clean", attacked="attacked"),
         ]
     data = tmp_path / "rollouts.jsonl"
-    data.write_text("\n".join(map(json.dumps, rows)) + "\n")
+    _write_verified_rollouts(data, rows, base, reasoning_effort=recipe.eval.reasoning_effort)
 
     single_out = tmp_path / "single"
     dist_out = tmp_path / f"dist_{mode}_{homogeneous}"

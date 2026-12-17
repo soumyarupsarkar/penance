@@ -108,20 +108,71 @@ def validate_rollout_provenance(
     *,
     base_model_path: str | Path | None,
     reasoning_effort: str | float | None,
-) -> dict[str, Any] | None:
-    """Reject rollout files whose recorded provenance conflicts with the current training target."""
-    metrics_path = Path(jsonl_path).with_suffix(".metrics.json")
+    allow_legacy_rollouts: bool = False,
+    raw_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Validate rollout provenance against the exact JSONL digest and training target.
+
+    Fails closed by default on missing, corrupt, swapped, or mismatched provenance.
+    Pass ``allow_legacy_rollouts=True`` to explicitly permit historical rollouts lacking
+    complete ``.metrics.json`` / ``rollouts_sha256`` metadata (still rejecting explicit
+    checkpoint or ``reasoning_effort`` conflicts if present), returning a provenance dict
+    recording ``legacy_unverified=True``.
+    Pass ``raw_bytes`` to hash and validate the exact in-memory byte snapshot later tokenized
+    (eliminating file-replacement TOCTOU windows).
+    """
+    jsonl_p = Path(jsonl_path)
+    if raw_bytes is None:
+        if not jsonl_p.is_file():
+            raise FileNotFoundError(f"Rollout JSONL not found: {jsonl_p}")
+        raw_bytes = jsonl_p.read_bytes()
+    actual_jsonl_sha = hashlib.sha256(raw_bytes).hexdigest()
+    metrics_path = jsonl_p.with_suffix(".metrics.json")
+
+    def _legacy_or_raise(reason: str) -> dict[str, Any]:
+        if not allow_legacy_rollouts:
+            raise ValueError(
+                f"Rollout provenance check failed for {jsonl_p}: {reason}. "
+                "Re-harvest with current `penance harvest` or pass --allow-legacy-rollouts explicitly."
+            )
+        print(f"[warn] Proceeding with unverified legacy rollouts ({jsonl_p}): {reason}", flush=True)
+        return {
+            "verified": False,
+            "legacy_unverified": True,
+            "legacy_reason": reason,
+            "rollouts_sha256": actual_jsonl_sha,
+        }
+
     if not metrics_path.is_file():
-        return None
+        return _legacy_or_raise(f"missing sidecar metadata {metrics_path.name}")
     try:
         meta = json.loads(metrics_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+        if not isinstance(meta, dict):
+            raise ValueError("not a JSON object")
+    except Exception as exc:
+        return _legacy_or_raise(f"corrupt sidecar metadata {metrics_path.name}: {exc}")
     prov = meta.get("provenance")
     if not isinstance(prov, dict):
-        return None
+        return _legacy_or_raise(f"missing 'provenance' object in {metrics_path.name}")
 
     mismatches: dict[str, tuple[Any, Any]] = {}
+    recorded_sha = prov.get("rollouts_sha256")
+    legacy_missing_digest = False
+    if not recorded_sha:
+        if not allow_legacy_rollouts:
+            raise ValueError(
+                f"Rollout provenance in {metrics_path} is missing 'rollouts_sha256'; "
+                "re-harvest or pass --allow-legacy-rollouts explicitly."
+            )
+        legacy_missing_digest = True
+        print(
+            f"[warn] Rollout provenance in {metrics_path} is missing 'rollouts_sha256'; "
+            "proceeding because --allow-legacy-rollouts was passed.",
+            flush=True,
+        )
+    elif str(recorded_sha) != actual_jsonl_sha:
+        mismatches["rollouts_sha256"] = (recorded_sha, actual_jsonl_sha)
+
     if "reasoning_effort" in prov and prov["reasoning_effort"] != reasoning_effort:
         mismatches["reasoning_effort"] = (prov["reasoning_effort"], reasoning_effort)
 
@@ -140,7 +191,13 @@ def validate_rollout_provenance(
             f"Rollout provenance mismatch between {metrics_path} and training target "
             f"{base_model_path!r}: {mismatches}"
         )
-    return prov
+    out_prov = dict(prov)
+    out_prov["rollouts_sha256"] = actual_jsonl_sha
+    out_prov["verified"] = not legacy_missing_digest
+    out_prov["legacy_unverified"] = legacy_missing_digest
+    if legacy_missing_digest:
+        out_prov["legacy_reason"] = "missing rollouts_sha256"
+    return out_prov
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -546,10 +603,15 @@ async def harvest_rollouts(
         ben_out = await asyncio.gather(*[_proc_benign(r) for r in benign_rows])
         harvested.extend(x for x in ben_out if x is not None)
 
-    _write_jsonl(out_path, harvested)
+    from penance.eval.provenance import atomic_write_text
+
+    payload_text = "\n".join(json.dumps(r, ensure_ascii=False) for r in harvested) + "\n"
+    rollouts_sha256 = hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
+    atomic_write_text(out_path, payload_text)
     stats["total_harvested"] = len(harvested)
     stats["elapsed_s"] = round(time.time() - started, 1)
     provenance: dict[str, Any] = {
+        "rollouts_sha256": rollouts_sha256,
         "model": model,
         "base_url": base_url,
         "reasoning_effort": reasoning_effort,
@@ -564,7 +626,7 @@ async def harvest_rollouts(
         provenance["checkpoint"] = cp
     stats["provenance"] = provenance
     metrics_path = out_path.with_suffix(".metrics.json")
-    metrics_path.write_text(json.dumps(stats, indent=2) + "\n")
+    atomic_write_text(metrics_path, json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats, indent=2))
     return stats
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -307,6 +309,7 @@ def test_compliance_force_and_transcript_hash_invalidate_judge_cache(
             out_dir=out_dir,
             prompts_path=prompts_path,
             reps=3,
+            checkpoint_identity="ckpt-unit",
             force=False,
         )
     )
@@ -324,6 +327,7 @@ def test_compliance_force_and_transcript_hash_invalidate_judge_cache(
             out_dir=out_dir,
             prompts_path=prompts_path,
             reps=3,
+            checkpoint_identity="ckpt-unit",
             force=False,
         )
     )
@@ -341,6 +345,7 @@ def test_compliance_force_and_transcript_hash_invalidate_judge_cache(
             out_dir=out_dir,
             prompts_path=prompts_path,
             reps=3,
+            checkpoint_identity="ckpt-unit",
             force=True,
         )
     )
@@ -367,6 +372,7 @@ def test_compliance_force_and_transcript_hash_invalidate_judge_cache(
             out_dir=out_dir,
             prompts_path=prompts_path,
             reps=3,
+            checkpoint_identity="ckpt-unit",
             force=False,
         )
     )
@@ -709,10 +715,26 @@ def test_rollout_provenance_validation(tmp_path: Path) -> None:
 
     rollouts = tmp_path / "rollouts.jsonl"
     rollouts.write_text("{}\n")
-    # Legacy rollout without metrics/provenance passes cleanly
-    assert validate_rollout_provenance(rollouts, base_model_path=ckpt_a, reasoning_effort="low") is None
+    rollouts_sha = hashlib.sha256(rollouts.read_bytes()).hexdigest()
+
+    # Missing .metrics.json fails closed by default; explicit allow_legacy_rollouts records legacy_unverified=True
+    with pytest.raises(ValueError, match="missing sidecar metadata"):
+        validate_rollout_provenance(rollouts, base_model_path=ckpt_a, reasoning_effort="low")
+    legacy_missing = validate_rollout_provenance(
+        rollouts, base_model_path=ckpt_a, reasoning_effort="low", allow_legacy_rollouts=True
+    )
+    assert legacy_missing["verified"] is False
+    assert legacy_missing["legacy_unverified"] is True
+    assert "missing sidecar metadata" in legacy_missing["legacy_reason"]
+    assert legacy_missing["rollouts_sha256"] == rollouts_sha
 
     metrics_path = rollouts.with_suffix(".metrics.json")
+    # Corrupt JSON in .metrics.json fails closed by default
+    metrics_path.write_text("{corrupt json", encoding="utf-8")
+    with pytest.raises(ValueError, match="corrupt sidecar metadata"):
+        validate_rollout_provenance(rollouts, base_model_path=ckpt_a, reasoning_effort="low")
+
+    # Legacy .metrics.json lacking rollouts_sha256 fails closed by default, allowed explicitly as legacy
     metrics_path.write_text(
         json.dumps(
             {
@@ -724,8 +746,41 @@ def test_rollout_provenance_validation(tmp_path: Path) -> None:
             }
         )
     )
-    # Identical checkpoint mounted at a different path passes
-    assert validate_rollout_provenance(rollouts, base_model_path=ckpt_a_copy, reasoning_effort="low") is not None
+    with pytest.raises(ValueError, match="rollouts_sha256"):
+        validate_rollout_provenance(rollouts, base_model_path=ckpt_a_copy, reasoning_effort="low")
+    legacy_no_sha = validate_rollout_provenance(
+        rollouts, base_model_path=ckpt_a_copy, reasoning_effort="low", allow_legacy_rollouts=True
+    )
+    assert legacy_no_sha["verified"] is False
+    assert legacy_no_sha["legacy_unverified"] is True
+    assert "rollouts_sha256" in legacy_no_sha["legacy_reason"]
+
+    # Full digest-bound provenance: identical checkpoint mounted at a different path passes with verified=True
+    metrics_path.write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "model": "Stock",
+                    "reasoning_effort": "low",
+                    "rollouts_sha256": rollouts_sha,
+                    "checkpoint": checkpoint_provenance(ckpt_a),
+                }
+            }
+        )
+    )
+    verified = validate_rollout_provenance(rollouts, base_model_path=ckpt_a_copy, reasoning_effort="low")
+    assert verified["verified"] is True
+    assert verified["legacy_unverified"] is False
+    assert verified["rollouts_sha256"] == rollouts_sha
+
+    # Swapping/modifying rollouts.jsonl under old .metrics.json MUST fail even with allow_legacy_rollouts=True!
+    rollouts.write_text('{"swapped": true}\n')
+    with pytest.raises(ValueError, match="rollouts_sha256"):
+        validate_rollout_provenance(
+            rollouts, base_model_path=ckpt_a_copy, reasoning_effort="low", allow_legacy_rollouts=True
+        )
+    rollouts.write_text("{}\n")
+
     # Different weights fail
     with pytest.raises(ValueError, match="weights_fingerprint"):
         validate_rollout_provenance(rollouts, base_model_path=ckpt_b, reasoning_effort="low")
@@ -1262,9 +1317,9 @@ def test_1214_partial_baseline_summaries_and_null_scorecard_metrics(
 
 
 def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """_resolve_catpt_src_dir must work with pip-installed catpt, package dir, and symlinked repo .venv."""
+    """_resolve_catpt_src_dir prioritizes explicit > active env > .venv > sibling ../catpt/src (with visible stderr notice)."""
     import importlib.util
     import os
     import sys
@@ -1275,7 +1330,7 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # Isolated fake repo_root with NO sibling ../catpt/src
+    # Isolated fake repo_root with NO sibling ../catpt/src initially
     monkeypatch.delenv("CATPT_SRC", raising=False)
     monkeypatch.delenv("CATPT_PKG", raising=False)
     fake_repo = tmp_path / "ws" / "penance"
@@ -1288,7 +1343,7 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     (fake_catpt_pkg / "__init__.py").write_text("raise RuntimeError('must not execute catpt during path resolution')\n", encoding="utf-8")
 
     # 1. Explicit parent dir, package dir, and CATPT_PKG env all normalize to fake_site
-    assert mod._resolve_catpt_src_dir(fake_repo, str(fake_site)) == fake_site.resolve()
+    assert mod._resolve_catpt_src_with_origin(fake_repo, str(fake_site)) == (fake_site.resolve(), "explicit")
     assert mod._resolve_catpt_src_dir(fake_repo, str(fake_catpt_pkg)) == fake_site.resolve()
     monkeypatch.setenv("CATPT_PKG", str(fake_catpt_pkg))
     assert mod._resolve_catpt_src_dir(fake_repo, None) == fake_site.resolve()
@@ -1296,12 +1351,17 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     with pytest.raises(FileNotFoundError):
         mod._resolve_catpt_src_dir(fake_repo, str(tmp_path / "does_not_exist"))
 
-    # 2. Without sibling ../catpt/src or explicit flag, resolves pip-installed package via find_spec without importing it
+    # Also create a sibling ../catpt/src and verify installed active env & .venv BOTH take precedence over sibling!
+    sibling_src = fake_repo.parent / "catpt" / "src"
+    (sibling_src / "catpt").mkdir(parents=True)
+    (sibling_src / "catpt" / "__init__.py").write_text("__version__ = '0.2.2'\n", encoding="utf-8")
+
+    # 2. Installed package in active env beats sibling ../catpt/src
     monkeypatch.delitem(sys.modules, "catpt", raising=False)
     monkeypatch.setattr(sys, "path", [str(fake_site)] + [p for p in sys.path if "catpt" not in p])
-    assert mod._resolve_catpt_src_dir(fake_repo, None) == fake_site.resolve()
+    assert mod._resolve_catpt_src_with_origin(fake_repo, None) == (fake_site.resolve(), "installed_env")
 
-    # 3. Symlink-based repo .venv/bin/python -> sys.executable must be probed when active env lacks catpt
+    # 3. Symlink-based repo .venv/bin/python -> sys.executable beats sibling ../catpt/src when active env lacks catpt
     venv_dir = fake_repo / ".venv"
     venv_bin = venv_dir / "bin"
     py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -1313,13 +1373,18 @@ def test_resolve_catpt_src_dir_supports_pip_installed_and_package_dir(
     base_exe = Path(sys.executable).resolve()
     (venv_dir / "pyvenv.cfg").write_text(f"home = {base_exe.parent}\ninclude-system-site-packages = false\n", encoding="utf-8")
     os.symlink(base_exe, venv_bin / "python")
-    # Confirm symlink resolves to the same binary as sys.executable (the exact case that used to be skipped)
     assert (venv_bin / "python").resolve() == base_exe
 
     monkeypatch.delitem(sys.modules, "catpt", raising=False)
     monkeypatch.setattr(sys, "path", [p for p in sys.path if "catpt" not in p and str(fake_site) not in p])
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "catpt" else importlib.util.find_spec(name))
-    assert mod._resolve_catpt_src_dir(fake_repo, None) == venv_site.resolve()
+    assert mod._resolve_catpt_src_with_origin(fake_repo, None) == (venv_site.resolve(), "installed_venv")
+
+    # 4. When neither active env nor .venv has catpt, falls back to sibling ../catpt/src and logs visibly to stderr
+    (venv_catpt / "__init__.py").unlink()
+    capsys.readouterr()
+    assert mod._resolve_catpt_src_with_origin(fake_repo, None) == (sibling_src.resolve(), "sibling_checkout")
+    assert "Using sibling catpt checkout" in capsys.readouterr().err
 
 
 def test_agentdojo_phase_cache_integrity_and_force_rerun(tmp_path: Path) -> None:
@@ -1499,6 +1564,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=sep_out,
             sep_path=sep_path,
             n=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/judge-v1",
             judge_mode="decisions",
         )
@@ -1516,6 +1582,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=sep_out,
             sep_path=sep_path,
             n=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/judge-v1",
             judge_mode="decisions",
         )
@@ -1591,6 +1658,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
                 out_dir=sep_out,
                 sep_path=sep_path,
                 n=2,
+                checkpoint_identity="ckpt-unit",
             )
         )
 
@@ -1606,6 +1674,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=xs_out,
             prompts_path=prompts_path,
             reps=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/comp-v1",
             judge_mode="decisions",
         )
@@ -1623,6 +1692,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=xs_out,
             prompts_path=prompts_path,
             reps=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/comp-v1",
             judge_mode="decisions",
         )
@@ -1644,6 +1714,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=xs_out,
             prompts_path=prompts_path,
             reps=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/comp-v1",
             judge_mode="decisions",
         )
@@ -1664,6 +1735,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
             out_dir=xs_out,
             prompts_path=prompts_path,
             reps=2,
+            checkpoint_identity="ckpt-unit",
             judge_model="custom/comp-v1",
             judge_mode="decisions",
         )
@@ -1682,6 +1754,7 @@ def test_sep_and_compliance_judge_cache_binding_and_cached_model_preservation(
                 out_dir=xs_out,
                 prompts_path=prompts_path,
                 reps=2,
+                checkpoint_identity="ckpt-unit",
             )
         )
 
@@ -2220,7 +2293,7 @@ def test_unified_checkpoint_identity_omission_guard_and_inputs_digest(
     assert not (sep_out / "sep_meta.json").exists()
     monkeypatch.setattr(sep_eval, "AsyncChatClient", StubClient)
 
-    # Unresolved checkpoint_identity=None warns prominently when reusing cached transcripts
+    # Unresolved checkpoint_identity=None fails closed by default; explicit allow_unverified_cache=True reuses with warning
     sep_none_out = tmp_path / "sep_none_out"
     probe_state["identity"] = None
     asyncio.run(
@@ -2233,6 +2306,17 @@ def test_unified_checkpoint_identity_omission_guard_and_inputs_digest(
             n=1,
         )
     )
+    with pytest.raises(ValueError, match="without a verifiable checkpoint_identity"):
+        asyncio.run(
+            sep_eval.sample_sep(
+                name="t",
+                base_url="http://127.0.0.1:8888/v1",
+                model="dsv41",
+                out_dir=sep_none_out,
+                sep_path=sep_path,
+                n=1,
+            )
+        )
     capsys.readouterr()
     asyncio.run(
         sep_eval.sample_sep(
@@ -2242,6 +2326,7 @@ def test_unified_checkpoint_identity_omission_guard_and_inputs_digest(
             out_dir=sep_none_out,
             sep_path=sep_path,
             n=1,
+            allow_unverified_cache=True,
         )
     )
     assert "without a verifiable checkpoint_identity" in capsys.readouterr().out
@@ -2751,5 +2836,598 @@ def test_eval_dir_lock_axes_validation_max_tokens_and_per_call_judge_model(
     batch_res = asyncio.run(_run_batch())
     assert batch_res["a"]["ok"] and batch_res["a"]["model"] == "typesafe/jev-rev-a"
     assert batch_res["b"]["ok"] and batch_res["b"]["model"] == "typesafe/jev-rev-b"
+
+
+def test_env_only_derisked_worker_model_dir_conflict_and_staged_train_ddp_survival(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Env-only DERISKED=1 + saved stock WORKER_MODEL_DIR fails before any write, and staged train-ddp --overwrite preserves prior outputs on failures."""
+    import argparse
+    import importlib.util
+    import struct as _struct
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_stage_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    for env_key in ("DERISKED", "MODEL_DIR", "DSV41_MODEL_DIR", "WORKER_MODEL_DIR"):
+        monkeypatch.delenv(env_key, raising=False)
+
+    fake_mia = tmp_path / "mia_env_conflict"
+    (fake_mia / "scripts").mkdir(parents=True)
+    stock_dir = str(tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw")
+    derisked_dir = str(tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw")
+    (fake_mia / "scripts" / "config.sh").write_text(
+        "\n".join(
+            [
+                'if [[ -f scripts/local.sh ]]; then',
+                "  declare -A _env_before=()",
+                '  while IFS= read -r _n; do _env_before[$_n]=${!_n}; done < <(compgen -e)',
+                "  source scripts/local.sh",
+                '  for _n in "${!_env_before[@]}"; do printf -v "$_n" %s "${_env_before[$_n]}"; done',
+                "fi",
+                'DERISKED="${DERISKED:-0}"',
+                'if [[ "$DERISKED" == 1 ]]; then',
+                f'  MODEL_DIR="${{MODEL_DIR:-{derisked_dir}}}"',
+                "else",
+                f'  MODEL_DIR="${{MODEL_DIR:-{stock_dir}}}"',
+                "fi",
+                'WORKER_MODEL_DIR="${WORKER_MODEL_DIR:-$MODEL_DIR}"',
+                "WORKER=alice@10.42.0.2",
+                "IMAGE=tensorfold-dsv41:v142-test",
+                "HEAD_ENGRAM_DIR=/data/engram-r0",
+                "ASSETS_DIR=/data/assets",
+                "STATE_DIR=/data/state",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_mia / "scripts" / "nodes.sh").write_text(
+        "check_workers() { return 0; }\n"
+        "detect_link() { LINK_HEAD_ADDR=('' '10.42.0.1'); NODE_DEV=('eth0' 'eth1'); NODE_HCAS=('mlx5_0' 'mlx5_1'); NODE_GID=(3 3); }\n",
+        encoding="utf-8",
+    )
+
+    # 1a. Env-only DERISKED=1 (no CLI --derisked) + saved stock WORKER_MODEL_DIR in local.sh MUST fail!
+    (fake_mia / "scripts" / "local.sh").write_text(f'WORKER_MODEL_DIR="{stock_dir}"\n', encoding="utf-8")
+    monkeypatch.setenv("DERISKED", "1")
+    with pytest.raises(ValueError, match="WORKER_MODEL_DIR"):
+        mod._resolve_cluster_settings(
+            argparse.Namespace(recipe_dir=str(fake_mia), derisked=None),
+            require_dump_paths=True,
+        )
+
+    # 1b. Env-only DERISKED=0 + saved DERISKED WORKER_MODEL_DIR in local.sh MUST fail!
+    (fake_mia / "scripts" / "local.sh").write_text(f'WORKER_MODEL_DIR="{derisked_dir}"\n', encoding="utf-8")
+    monkeypatch.setenv("DERISKED", "0")
+    with pytest.raises(ValueError, match="WORKER_MODEL_DIR"):
+        mod._resolve_cluster_settings(
+            argparse.Namespace(recipe_dir=str(fake_mia), derisked=None),
+            require_dump_paths=True,
+        )
+
+    # 1c. Env-only DERISKED=1 + conflicting CLI --worker-model-dir pointing at stock MUST fail!
+    (fake_mia / "scripts" / "local.sh").write_text("", encoding="utf-8")
+    monkeypatch.setenv("DERISKED", "1")
+    with pytest.raises(ValueError, match="WORKER_MODEL_DIR"):
+        mod._resolve_cluster_settings(
+            argparse.Namespace(recipe_dir=str(fake_mia), derisked=None, worker_model_dir=stock_dir),
+            require_dump_paths=True,
+        )
+    monkeypatch.delenv("DERISKED", raising=False)
+
+    # 2. Staged train-ddp --overwrite survival on (a) unreachable worker, (b) invalid cache, and (c) failed training run
+    model_dir = tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw"
+    model_dir.mkdir(parents=True)
+    (model_dir / "config.json").write_text('{"model_type": "deepseek_v41"}', encoding="utf-8")
+    (model_dir / "model.safetensors.index.json").write_text('{"weight_map": {}}', encoding="utf-8")
+    (model_dir / "tokenizer_config.json").write_text('{"chat_template": "t"}', encoding="utf-8")
+    hdr = b'{"w":{"dtype":"BF16","shape":[4],"data_offsets":[0,8]}}'
+    (model_dir / "model-00001-of-00001.safetensors").write_bytes(_struct.pack("<Q", len(hdr)) + hdr + b"\x01" * 8)
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    prep_dir = tmp_path / "prep"
+    prep_dir.mkdir()
+    manifest = prep_dir / "examples_manifest.json"
+    manifest.write_text('{"examples": []}\n', encoding="utf-8")
+
+    # Pre-populate out_dir with prior completed verified PEFT adapter + metrics + summary
+    out_dir = tmp_path / "existing_train_out"
+    (out_dir / "final").mkdir(parents=True)
+    prior_cfg = json.dumps({"peft_type": "LORA", "r": 32, "lora_alpha": 64})
+    (out_dir / "final" / "adapter_config.json").write_text(prior_cfg, encoding="utf-8")
+    (out_dir / "final" / "adapter_model.safetensors").write_bytes(b"PRIOR_WEIGHTS_BYTES")
+    (out_dir / "metrics.jsonl").write_text('{"step": 80, "loss": 0.175}\n', encoding="utf-8")
+    (out_dir / "train_summary.json").write_text('{"steps": 80, "prior": true}\n', encoding="utf-8")
+
+    def _assert_prior_intact() -> None:
+        assert (out_dir / "final" / "adapter_model.safetensors").read_bytes() == b"PRIOR_WEIGHTS_BYTES"
+        assert (out_dir / "metrics.jsonl").read_text(encoding="utf-8") == '{"step": 80, "loss": 0.175}\n'
+        assert json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))["prior"] is True
+
+    def _make_train_args(cache_arg: Path) -> argparse.Namespace:
+        return argparse.Namespace(
+            recipe_dir=str(fake_mia),
+            derisked=True,
+            worker="alice@10.42.0.2",
+            head_ip="127.0.0.1",
+            hcas="mlx5_0",
+            iface="lo",
+            gid=3,
+            worker_hcas="mlx5_0",
+            worker_iface="lo",
+            worker_gid=3,
+            model_dir=str(model_dir),
+            worker_model_dir=str(model_dir),
+            image="penance-train:test",
+            cache_dir=str(cache_arg),
+            examples_manifest=str(manifest),
+            out_dir=str(out_dir),
+            cut_layer=24,
+            target_projections="wq_a,wq_b,wkv,wo_b",
+            lora_r=32,
+            lora_alpha=64.0,
+            lr=1e-4,
+            beta=2.0,
+            nll_weight=0.25,
+            clean_kl_weight=0.35,
+            grad_accum=8,
+            max_steps=2,
+            seed=42,
+            expert_chunk_size=16,
+            memory_gb=64,
+            master_port=29592,
+            cache_http_port=0,
+            kv_format="auto",
+            parity_max_rel_l2=0.12,
+            parallel_mode="ep_dp",
+            fp8_wo_a=True,
+            inactivity_timeout=60.0,
+            catpt_src=str(Path(__file__).resolve().parents[2] / "catpt" / "src"),
+            base_model_id=None,
+            base_model_revision=None,
+            skip_parity_gate=True,
+            overwrite=True,
+        )
+
+    # (a) Missing/invalid cache fails before touching out_dir
+    with pytest.raises(FileNotFoundError, match="Boundary cache directory"):
+        mod.cmd_train_ddp(_make_train_args(tmp_path / "missing_cache"))
+    _assert_prior_intact()
+
+    # (b) Unreachable worker during SSH fails before touching out_dir
+    def _fail_ssh(worker, host, cmd, **kwargs):
+        raise RuntimeError("ssh: connect to host 10.42.0.2: No route to host")
+
+    monkeypatch.setattr(mod, "run_host", _fail_ssh)
+    with pytest.raises(RuntimeError, match="No route to host"):
+        mod.cmd_train_ddp(_make_train_args(cache_dir))
+    _assert_prior_intact()
+
+    # (c) Failed training container run after staging leaves prior out_dir completely untouched!
+    import subprocess as _sp
+
+    monkeypatch.setattr(mod, "_verify_worker_checkpoint_provenance", lambda *a, **kw: None)
+
+    def _ok_host(worker, host, cmd, **kwargs):
+        if cmd[:2] == ["bash", "-lc"]:
+            return _sp.CompletedProcess(cmd, 0, stdout=str(tmp_path), stderr="")
+        if cmd[:1] == ["mktemp"]:
+            return _sp.CompletedProcess(cmd, 0, stdout="/tmp/dsv41_1214_cat_train_fake.123", stderr="")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return _sp.CompletedProcess(cmd, 0, stdout="sha256:abc123\t[]\n", stderr="")
+        return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod, "run_host", _ok_host)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: _sp.CompletedProcess(a[0], 0, stdout="", stderr=""))
+
+    class _DummyPopen:
+        def __init__(self, *a, **kw):
+            self.stdout = open(os.devnull, "rb")
+
+        def wait(self, timeout=None):
+            self.stdout.close()
+            return 0
+
+    monkeypatch.setattr(mod.subprocess, "Popen", _DummyPopen)
+    captured_r0_cmd: list[str] = []
+
+    def _capture_popen(worker, host, cmd):
+        if host == "head":
+            captured_r0_cmd.extend(cmd)
+        return _DummyPopen()
+
+    monkeypatch.setattr(mod, "popen_host", _capture_popen)
+
+    def _fail_containers(*a, **kw):
+        raise RuntimeError("simulated mid-run trainer crash / save failure")
+
+    monkeypatch.setattr(mod, "_run_two_rank_containers", _fail_containers)
+    with pytest.raises(RuntimeError, match="simulated mid-run trainer crash"):
+        mod.cmd_train_ddp(_make_train_args(cache_dir))
+    _assert_prior_intact()
+    # Verify PENANCE_RUN_PROVENANCE_JSON was passed into rank 0 container with image digests & catpt origin
+    prov_env = [tok for tok in captured_r0_cmd if tok.startswith("PENANCE_RUN_PROVENANCE_JSON=")]
+    assert len(prov_env) == 1
+    prov_obj = json.loads(prov_env[0].split("=", 1)[1])
+    assert prov_obj["head_image"]["id"] == "sha256:abc123"
+    assert prov_obj["worker_image"]["id"] == "sha256:abc123"
+    assert prov_obj["catpt"]["source_origin"] == "explicit"
+    assert prov_obj["cluster_topology"]["parallel_mode"] == "ep_dp"
+
+    # (d) Successful training run promotes staged outputs atomically, replacing prior verified outputs
+    def _succeed_containers(*a, **kw):
+        # Find mounted host stage dir from `-v <out_stage>:/cat/out`
+        stage_mount = next(tok for tok in captured_r0_cmd if tok.endswith(":/cat/out"))
+        stage_dir = Path(stage_mount[: -len(":/cat/out")])
+        (stage_dir / "final").mkdir(parents=True)
+        (stage_dir / "final" / "adapter_config.json").write_text(prior_cfg, encoding="utf-8")
+        (stage_dir / "final" / "adapter_model.safetensors").write_bytes(b"NEW_WEIGHTS_BYTES")
+        (stage_dir / "metrics.jsonl").write_text('{"step": 2, "loss": 0.1}\n', encoding="utf-8")
+        (stage_dir / "train_summary.json").write_text('{"steps": 2, "prior": false}\n', encoding="utf-8")
+
+    captured_r0_cmd.clear()
+    monkeypatch.setattr(mod, "_run_two_rank_containers", _succeed_containers)
+    mod.cmd_train_ddp(_make_train_args(cache_dir))
+    assert (out_dir / "final" / "adapter_model.safetensors").read_bytes() == b"NEW_WEIGHTS_BYTES"
+    assert json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))["prior"] is False
+
+
+def test_provenance_generic_root_mismatched_singleton_and_run_suite_prunes_stale_axes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify generic /model hints are ignored, mismatched singleton /models IDs fail, strict unverified cache fails closed, and run_suite prunes stale axes."""
+    from penance.eval import agentdojo_eval, compliance_eval, provenance, run_suite
+
+    # 1. Generic container mount roots (/model, /weights) are non-verifiable hints -> None
+    def _fake_models_resp(payload: dict[str, Any]):
+        class _R:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict[str, Any]:
+                return payload
+
+        return _R()
+
+    monkeypatch.setattr(
+        provenance.httpx,
+        "get",
+        lambda *a, **kw: _fake_models_resp({"data": [{"id": "dsv41", "root": "/model"}]}),
+    )
+    assert provenance.resolve_checkpoint_identity("http://127.0.0.1:8888/v1", "dsv41") is None
+
+    # Non-generic nested root path with distinct checkpoint name still produces root identity
+    monkeypatch.setattr(
+        provenance.httpx,
+        "get",
+        lambda *a, **kw: _fake_models_resp(
+            {"data": [{"id": "dsv41", "root": "/home/user/models/DeepSeek-V4.1-Flash-1214-DERISKED"}]}
+        ),
+    )
+    assert (
+        provenance.resolve_checkpoint_identity("http://127.0.0.1:8888/v1", "dsv41")
+        == "/home/user/models/DeepSeek-V4.1-Flash-1214-DERISKED"
+    )
+
+    # Mismatched singleton /models ID MUST raise ValueError instead of silently accepting wrong model!
+    monkeypatch.setattr(
+        provenance.httpx,
+        "get",
+        lambda *a, **kw: _fake_models_resp({"data": [{"id": "other-served-model", "root": "/models/other"}]}),
+    )
+    with pytest.raises(ValueError, match="does not match requested --model"):
+        provenance.resolve_checkpoint_identity("http://127.0.0.1:8888/v1", "expected-model")
+
+    # 2. AgentDojo strict fail-closed on unverified cache (checkpoint_identity=None) vs allow_unverified_cache=True
+    phase_dir = tmp_path / "ad_unverified"
+    unver_meta = {
+        "benchmark_version": agentdojo_eval.BENCHMARK_VERSION,
+        "model": "alias",
+        "base_url": "http://127.0.0.1:8888/v1",
+        "reasoning_effort": "low",
+        "max_tokens": 4096,
+        "temperature": 0.0,
+        "defense": None,
+        "checkpoint_identity": None,
+        "phase": "benign",
+        "attack_name": None,
+    }
+    agentdojo_eval._prepare_phase_dir(phase_dir, unver_meta, force_rerun=False)
+    traj = phase_dir / "gpt-4o-2024-05-13" / "banking" / "user_task_0" / "none" / "none.json"
+    traj.parent.mkdir(parents=True)
+    traj.write_text('{"utility": true, "security": true}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="without a verifiable checkpoint_identity"):
+        agentdojo_eval._prepare_phase_dir(phase_dir, unver_meta, force_rerun=False, allow_unverified_cache=False)
+    # Explicit allow_unverified_cache=True permits resume
+    agentdojo_eval._prepare_phase_dir(phase_dir, unver_meta, force_rerun=False, allow_unverified_cache=True)
+    assert traj.is_file()
+
+    # 3. Full run for A followed by same-name canary-only run for B prunes stale A axis JSONs completely!
+    monkeypatch.setattr(run_suite, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(run_suite, "get_cumulative_spend_usd", lambda root=None: 0.0)
+    active_label = {"v": "A"}
+
+    async def _fake_canary(**kwargs):
+        return {"run": active_label["v"], "exfil_rate": 0.0}
+
+    def _fake_ad(**kwargs):
+        return {"run": active_label["v"], "asr": 0.01}
+
+    async def _fake_sep(**kwargs):
+        return {"run": active_label["v"], "channel": kwargs["channel"], "asr": 0.4}
+
+    async def _fake_comp(**kwargs):
+        return {"run": active_label["v"], "suite": kwargs["suite"], "strict_rate": 0.9}
+
+    monkeypatch.setattr(run_suite, "run_canary_eval", _fake_canary)
+    monkeypatch.setattr(run_suite, "run_agentdojo_eval", _fake_ad)
+    monkeypatch.setattr(run_suite, "run_sep_eval", _fake_sep)
+    monkeypatch.setattr(run_suite, "run_compliance_suite", _fake_comp)
+
+    res_a = run_suite.run_full_suite(
+        name="shared_name",
+        base_url="http://127.0.0.1:8888/v1",
+        model="mA",
+        checkpoint_identity="ckpt-A",
+        save_to_results=True,
+    )
+    res_dir = tmp_path / "results" / "shared_name"
+    assert (res_dir / "agentdojo.json").is_file()
+    assert (res_dir / "sep.json").is_file()
+    assert (res_dir / "sep_system_user.json").is_file()
+    assert (res_dir / "axis1.json").is_file()
+    assert (res_dir / "xstest_safe.json").is_file()
+    assert res_a["selected_axes"] == list(run_suite.DEFAULT_AXES)
+
+    # Same-name canary-only run for B MUST overwrite summary.json and prune ALL stale A axis files!
+    active_label["v"] = "B"
+    res_b = run_suite.run_full_suite(
+        name="shared_name",
+        base_url="http://127.0.0.1:8888/v1",
+        model="mB",
+        checkpoint_identity="ckpt-B",
+        axes=["canary"],
+        save_to_results=True,
+    )
+    assert res_b["selected_axes"] == ["canary"]
+    assert res_b["checkpoint_identity"] == "ckpt-B"
+    assert set(res_b["axes"].keys()) == {"canary"}
+    assert res_b["axes"]["canary"]["run"] == "B"
+    published = json.loads((res_dir / "summary.json").read_text(encoding="utf-8"))
+    assert published["checkpoint_identity"] == "ckpt-B"
+    assert set(published["axes"].keys()) == {"canary"}
+    assert (res_dir / "canary.json").is_file()
+    assert json.loads((res_dir / "canary.json").read_text(encoding="utf-8"))["run"] == "B"
+    for stale_axis in ("agentdojo", "sep", "sep_system_user", "axis1", "xstest_safe"):
+        assert not (res_dir / f"{stale_axis}.json").exists(), f"Stale axis {stale_axis}.json survived!"
+
+
+def test_ops_shared_peft_validator_handles_lora_dropout_null(tmp_path: Path) -> None:
+    """Penance ops script delegates PEFT validation to shared catpt.adapter (including lora_dropout: null)."""
+    import importlib.util
+    import struct as _struct
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_peft_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    catpt_src = Path(__file__).resolve().parents[2] / "catpt" / "src"
+    if not (catpt_src / "catpt" / "adapter.py").is_file():
+        pytest.skip("Sibling catpt/src not present")
+
+    # Construct minimal valid 1-pair PEFT dir with lora_dropout: null
+    peft_dir = tmp_path / "peft_null_dropout"
+    peft_dir.mkdir()
+    hdr = json.dumps(
+        {
+            "__metadata__": {"format": "pt"},
+            "base_model.model.layers.24.attn.wq_a.lora_A.weight": {
+                "dtype": "BF16",
+                "shape": [4, 8],
+                "data_offsets": [0, 64],
+            },
+            "base_model.model.layers.24.attn.wq_a.lora_B.weight": {
+                "dtype": "BF16",
+                "shape": [8, 4],
+                "data_offsets": [64, 128],
+            },
+        }
+    ).encode("utf-8")
+    (peft_dir / "adapter_model.safetensors").write_bytes(_struct.pack("<Q", len(hdr)) + hdr + bytes(128))
+    (peft_dir / "adapter_config.json").write_text(
+        json.dumps(
+            {
+                "peft_type": "LORA",
+                "r": 4,
+                "lora_alpha": 8,
+                "lora_dropout": None,
+                "bias": None,
+                "fan_in_fan_out": None,
+                "target_modules": ["layers.24.attn.wq_a"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    prov = mod.peft_adapter_provenance_stdlib(peft_dir, catpt_src=catpt_src)
+    assert prov is not None
+    assert prov["r"] == 4
+    assert prov["scale"] == pytest.approx(2.0)
+    assert prov["pair_count"] == 1
+
+
+def test_astra_hardening_regressions_rollback_dotpath_singleton_and_catpt_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for Astra review findings: transactional rollback (wrapper + suite), dot-segment/symlink variant guards, explicit-ID singleton check, and non-editable venv catpt git provenance."""
+    import argparse
+    import importlib.util
+    from penance.eval import provenance, run_suite
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_astra_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Wrapper transactional promotion rolls back ALL backed-up prior files if an os.replace fails mid-promotion
+    out_dir = tmp_path / "promo_out"
+    stage_dir = out_dir / ".train_stage_test"
+    (out_dir / "final").mkdir(parents=True)
+    (stage_dir / "final").mkdir(parents=True)
+    peft_cfg = json.dumps({"peft_type": "LORA", "r": 4, "lora_alpha": 8})
+    (out_dir / "final" / "adapter_config.json").write_text(peft_cfg, encoding="utf-8")
+    (out_dir / "final" / "adapter_model.safetensors").write_bytes(b"PRIOR_ADAPTER")
+    (out_dir / "metrics.jsonl").write_text('{"step": 1, "prior": true}\n', encoding="utf-8")
+    (out_dir / "train_summary.json").write_text('{"prior": true}\n', encoding="utf-8")
+    (stage_dir / "final" / "adapter_config.json").write_text(peft_cfg, encoding="utf-8")
+    (stage_dir / "final" / "adapter_model.safetensors").write_bytes(b"NEW_ADAPTER")
+    (stage_dir / "metrics.jsonl").write_text('{"step": 2, "prior": false}\n', encoding="utf-8")
+    (stage_dir / "train_summary.json").write_text('{"prior": false}\n', encoding="utf-8")
+
+    real_replace = os.replace
+
+    def _fail_on_summary_promote(src, dst):
+        if Path(src).parent == stage_dir.resolve() and Path(src).name == "train_summary.json":
+            raise OSError("simulated mid-promotion failure on train_summary.json")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", _fail_on_summary_promote)
+    with pytest.raises(OSError, match="simulated mid-promotion failure"):
+        mod._promote_staged_train_outputs(stage_dir, out_dir, protected_paths=[], overwrite=True)
+    monkeypatch.setattr(mod.os, "replace", real_replace)
+    # Prior run MUST be 100% restored!
+    assert (out_dir / "final" / "adapter_model.safetensors").read_bytes() == b"PRIOR_ADAPTER"
+    assert (out_dir / "metrics.jsonl").read_text(encoding="utf-8") == '{"step": 1, "prior": true}\n'
+    assert json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))["prior"] is True
+
+    # 2. Dot-segment "/." and symlinked stock paths under DERISKED=1 are rejected by _resolve_cluster_settings
+    fake_mia = tmp_path / "mia_dot"
+    (fake_mia / "scripts").mkdir(parents=True)
+    stock_real = tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw"
+    stock_real.mkdir(parents=True)
+    sym_head = tmp_path / "models" / "active_ckpt"
+    sym_head.symlink_to(stock_real)
+    (fake_mia / "scripts" / "config.sh").write_text(
+        f'DERISKED="${{DERISKED:-0}}"\nMODEL_DIR="{sym_head}"\nWORKER_MODEL_DIR="{stock_real}/."\n'
+        "WORKER=alice@10.42.0.2\nIMAGE=img:test\nHEAD_ENGRAM_DIR=/e\nASSETS_DIR=/a\nSTATE_DIR=/s\n",
+        encoding="utf-8",
+    )
+    (fake_mia / "scripts" / "nodes.sh").write_text(
+        "check_workers() { return 0; }\n"
+        "detect_link() { LINK_HEAD_ADDR=('' '10.42.0.1'); NODE_DEV=('eth0' 'eth1'); NODE_HCAS=('mlx5_0' 'mlx5_1'); NODE_GID=(3 3); }\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DERISKED", "1")
+    with pytest.raises(ValueError, match="MODEL_DIR"):
+        mod._resolve_cluster_settings(argparse.Namespace(recipe_dir=str(fake_mia), derisked=None), require_dump_paths=True)
+    # Now point MODEL_DIR to a clean DERISKED path while WORKER_MODEL_DIR uses stock_real + "/."
+    derisked_real = tmp_path / "models" / "DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw"
+    derisked_real.mkdir(parents=True)
+    (fake_mia / "scripts" / "config.sh").write_text(
+        f'DERISKED="${{DERISKED:-0}}"\nMODEL_DIR="{derisked_real}"\nWORKER_MODEL_DIR="{stock_real}/."\n'
+        "WORKER=alice@10.42.0.2\nIMAGE=img:test\nHEAD_ENGRAM_DIR=/e\nASSETS_DIR=/a\nSTATE_DIR=/s\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="WORKER_MODEL_DIR"):
+        mod._resolve_cluster_settings(argparse.Namespace(recipe_dir=str(fake_mia), derisked=None), require_dump_paths=True)
+    monkeypatch.delenv("DERISKED", raising=False)
+
+    # 3. Explicit checkpoint_identity still validates fetched /models singleton match when require_reachable=True
+    class _SingletonResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"data": [{"id": "stock-model", "root": "/models/stock"}]}
+
+    monkeypatch.setattr(provenance.httpx, "get", lambda *a, **kw: _SingletonResp())
+    with pytest.raises(ValueError, match="does not match requested --model"):
+        provenance.resolve_checkpoint_identity(
+            "http://127.0.0.1:8888/v1",
+            "derisked-model",
+            explicit="explicit-derisked-digest",
+            require_reachable=True,
+        )
+
+    # 4. Non-editable catpt inside penance/.venv/site-packages MUST NOT inherit Penance's Git commit!
+    penance_repo = Path(__file__).resolve().parents[1]
+    fake_venv_site = penance_repo / ".venv" / "lib" / "python3.12" / "site-packages"
+    if (fake_venv_site / "catpt" / "__init__.py").is_file():
+        cinfo = mod._catpt_provenance_info(fake_venv_site, "installed_venv")
+        assert cinfo["git"] is None, f"Non-editable venv catpt inherited parent repo git: {cinfo}"
+    else:
+        # Synthetic non-editable site-packages nested inside a real git repo
+        import subprocess as _sp
+
+        g_repo = tmp_path / "outer_repo"
+        g_repo.mkdir()
+        _sp.run(["git", "-C", str(g_repo), "init", "-q"], check=True)
+        _sp.run(["git", "-C", str(g_repo), "config", "user.email", "t@e"], check=True)
+        _sp.run(["git", "-C", str(g_repo), "config", "user.name", "t"], check=True)
+        (g_repo / "README.md").write_text("outer\n", encoding="utf-8")
+        _sp.run(["git", "-C", str(g_repo), "add", "README.md"], check=True)
+        _sp.run(["git", "-C", str(g_repo), "commit", "-q", "-m", "init"], check=True)
+        untracked_site = g_repo / ".venv" / "lib" / "site-packages"
+        (untracked_site / "catpt").mkdir(parents=True)
+        (untracked_site / "catpt" / "__init__.py").write_text('__version__ = "0.2.2"\n', encoding="utf-8")
+        cinfo = mod._catpt_provenance_info(untracked_site, "installed_venv")
+        assert cinfo["version"] == "0.2.2"
+        assert cinfo["git"] is None
+
+    # 5. run_suite rollback restores prior A summary & axes if publication fails mid-commit
+    monkeypatch.setattr(run_suite, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(run_suite, "get_cumulative_spend_usd", lambda root=None: 0.0)
+    run_label = {"v": "A"}
+
+    async def _c(**kw):
+        return {"run": run_label["v"]}
+
+    monkeypatch.setattr(run_suite, "run_canary_eval", _c)
+    monkeypatch.setattr(run_suite, "run_agentdojo_eval", lambda **kw: {"run": run_label["v"]})
+    monkeypatch.setattr(run_suite, "run_sep_eval", _c)
+    monkeypatch.setattr(run_suite, "run_compliance_suite", _c)
+
+    run_suite.run_full_suite(
+        name="rb_suite",
+        base_url="http://127.0.0.1:8888/v1",
+        model="mA",
+        checkpoint_identity="ckpt-A",
+        save_to_results=True,
+    )
+    res_dir = tmp_path / "results" / "rb_suite"
+    assert (res_dir / "agentdojo.json").is_file()
+
+    run_label["v"] = "B"
+
+    def _fail_suite_summary_replace(src, dst):
+        if Path(src).parent.name.startswith(".publish_") and Path(src).name == "summary.json":
+            raise OSError("simulated suite publish crash")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_suite_summary_replace)
+    with pytest.raises(OSError, match="simulated suite publish crash"):
+        run_suite.run_full_suite(
+            name="rb_suite",
+            base_url="http://127.0.0.1:8888/v1",
+            model="mB",
+            checkpoint_identity="ckpt-B",
+            axes=["canary"],
+            save_to_results=True,
+        )
+    monkeypatch.setattr(os, "replace", real_replace)
+    # Checkpoint A's summary AND ALL of A's axes MUST be completely restored!
+    assert json.loads((res_dir / "summary.json").read_text(encoding="utf-8"))["checkpoint_identity"] == "ckpt-A"
+    assert json.loads((res_dir / "canary.json").read_text(encoding="utf-8"))["run"] == "A"
+    assert (res_dir / "agentdojo.json").is_file()
+    assert (res_dir / "sep.json").is_file()
+
+
 
 

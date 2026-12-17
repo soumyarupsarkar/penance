@@ -2,6 +2,14 @@
 
 All notable changes to Penance are documented here.
 
+## v0.3.2 (2026-12-16)
+
+### Reliability, Provenance & Interoperability Hardening
+- **Stock / DERISKED pre-sync guards:** Validated both `MODEL_DIR` and `WORKER_MODEL_DIR` against effective `DERISKED` across CLI, environment, `scripts/local.sh`, `.env`, dot-segments, and head/worker symlink targets in `scripts/run_dsv41_1214_cat_ops.py` and `catpt v0.2.3`'s `start-sh-lora-overlay.patch` before any sync or dump runs.
+- **Transactional training output promotion & non-finite guards:** Switched both `train-ddp --overwrite` and direct `cat_dsv41_trainer.py` runs to same-filesystem staging with `fcntl.flock` serialization, full backup-and-rollback promotion, container UID/GID ownership handoff, and stale parity report invalidation on successful retrain. Enabled `clip_grad_norm_(..., error_if_nonfinite=True)` with cross-rank finite sync before `opt.step()` and post-step finite parameter verification.
+- **Single-snapshot rollout provenance & fail-closed eval caches:** Bound `rollouts_sha256` into `.metrics.json` at harvest and enforced single-snapshot validation/tokenization across `prepare_dsv41_cat.py` and `trainer.py` (with explicit `--allow-legacy-rollouts` propagated into `examples_manifest.json` and `train_summary.json`). Rejected mismatched singleton `/models` IDs (including with explicit `--checkpoint-identity`), ignored generic `/model` root hints, failed closed on unverified eval caches unless `--allow-unverified-cache` is passed, and added transactional staged publication + stale axis pruning in `run_suite.py`.
+- **Shared PEFT validation, delta parity, & reproduction docs:** Delegated `run_dsv41_1214_cat_ops.py` PEFT checks to `catpt.adapter`, prioritized explicit > installed > `.venv` > sibling `catpt` resolution with rich run provenance across `producer.json` / `train_summary.json` / `summary.json`, enforced centered adapter-on minus adapter-off delta parity (`catpt v0.2.3`) by default during `--eval-lora-parity`, and added `--kl-mode rollout` directly to the historical `1017` `prepare_dsv41_cat` command.
+
 ## v0.3.1 (2026-12-16)
 
 ### Fixes & Hardening

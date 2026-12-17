@@ -622,6 +622,9 @@ def test_train_cat_penance_ep_dp_matches_ddp_end_to_end(tmp_path: Path) -> None:
     assert post_rep["probe_ids"] == ["ex0_w", "ex3_b"]
     assert post_rep["lora_overlay_provenance"]["adapter_digest"] == compute_adapter_provenance(lora_dir)["adapter_digest"]
     assert post_rep["verification"]["require_ref_producer"] is True
+    assert "adapter_delta_parity" in post_rep
+    assert post_rep["adapter_delta_parity"]["adapter_effect_detected"] is True
+    assert post_rep["adapter_delta_parity"]["passed"] is True
 
     # M1/M2 regressions:
     # 1) Formatting-only config change (same adapter_digest, different config_sha256) MUST fail
@@ -803,3 +806,296 @@ def test_train_cat_penance_ep_dp_matches_ddp_end_to_end(tmp_path: Path) -> None:
             cut_layer=24,
             target_projections=("wq_a", "wo_a"),
         )
+
+
+def _nan_grad_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_dir: str,
+    cache_dir: str,
+    manifest_path: str,
+    out_dir: str,
+    status_dir: str,
+    inject_mode: str,
+) -> None:
+    """2-rank Gloo worker injecting NaN gradient on rank 1 to verify zero opt.step(), no hang, and prior output survival."""
+    import penance.train.cat_dsv41_trainer as trainer_mod
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+
+    orig_clip = torch.nn.utils.clip_grad_norm_
+    orig_step = torch.optim.AdamW.step
+    step_calls = [0]
+
+    def _counting_step(self, *args, **kwargs):
+        step_calls[0] += 1
+        return orig_step(self, *args, **kwargs)
+
+    def _injecting_clip(parameters, max_norm, *args, **kwargs):
+        params = list(parameters)
+        if rank == 1 and inject_mode == "post_allreduce_rank1_only" and params:
+            # Simulates rank-1-only local nonfinite gradient while rank 0 sees finite gradients
+            for p in params:
+                if p.grad is not None:
+                    p.grad.fill_(float("nan"))
+                    break
+        return orig_clip(params, max_norm, *args, **kwargs)
+
+    orig_from_ckpt = trainer_mod.DeepSeekV41Tail.from_checkpoint
+
+    @classmethod
+    def _hooked_from_ckpt(cls, *args, **kwargs):
+        tail = orig_from_ckpt(*args, **kwargs)
+        if rank == 1 and inject_mode == "backward_rank1":
+            # Inject NaN into rank 1's gradient during backward on a trainable parameter
+            p0 = next(iter(tail.trainable_parameters()))
+            p0.register_hook(lambda grad: torch.full_like(grad, float("nan")))
+        return tail
+
+    torch.optim.AdamW.step = _counting_step  # type: ignore[method-assign]
+    torch.nn.utils.clip_grad_norm_ = _injecting_clip  # type: ignore[assignment]
+    trainer_mod.DeepSeekV41Tail.from_checkpoint = _hooked_from_ckpt  # type: ignore[method-assign]
+    try:
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=manifest_path,
+            out_dir=out_dir,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            lr=5e-4,
+            grad_accum=2,
+            max_steps=2,
+            save_every=1,
+            seed=11,
+            fp8_wo_a=True,
+            kv_format="fp8_bf16",
+            skip_parity_gate=True,
+            expert_chunk_size=2,
+            parallel_mode="ep_dp",
+        )
+        (Path(status_dir) / f"r{rank}.json").write_text(
+            json.dumps({"raised": None, "step_calls": step_calls[0]}), encoding="utf-8"
+        )
+    except Exception as exc:
+        (Path(status_dir) / f"r{rank}.json").write_text(
+            json.dumps({"raised": f"{type(exc).__name__}: {exc}", "step_calls": step_calls[0]}),
+            encoding="utf-8",
+        )
+    finally:
+        torch.optim.AdamW.step = orig_step  # type: ignore[method-assign]
+        torch.nn.utils.clip_grad_norm_ = orig_clip  # type: ignore[assignment]
+        trainer_mod.DeepSeekV41Tail.from_checkpoint = orig_from_ckpt  # type: ignore[method-assign]
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def test_cat_dsv41_nonfinite_grad_single_rank_and_direct_staging_survival(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-rank NaN gradient must abort cleanly without opt.step() or hang, and direct failures must preserve prior final/ & metrics."""
+    import penance.train.cat_dsv41_trainer as trainer_mod
+
+    ckpt_dir = _make_tiny_1214_ckpt(tmp_path / "ckpt")
+    manifest_path, cache_dir = _build_synthetic_cat_dataset(tmp_path / "data", ckpt_dir)
+
+    # Create a real prior completed output directory in out_dir
+    out_dir = tmp_path / "prior_out"
+    train_cat_penance(
+        model_dir=ckpt_dir,
+        overlay_file=None,
+        cache_dir=cache_dir,
+        examples_manifest=manifest_path,
+        out_dir=out_dir,
+        cut_layer=24,
+        lora_r=4,
+        lora_alpha=8.0,
+        lr=5e-4,
+        grad_accum=2,
+        max_steps=1,
+        save_every=1,
+        seed=5,
+        fp8_wo_a=True,
+        kv_format="fp8_bf16",
+        skip_parity_gate=True,
+        expert_chunk_size=2,
+        parallel_mode="ddp",
+    )
+    prior_weights = (out_dir / "final" / "adapter_model.safetensors").read_bytes()
+    prior_cfg = (out_dir / "final" / "adapter_config.json").read_bytes()
+    prior_metrics = (out_dir / "metrics.jsonl").read_bytes()
+    prior_summary = (out_dir / "train_summary.json").read_bytes()
+
+    def _assert_prior_preserved() -> None:
+        assert (out_dir / "final" / "adapter_model.safetensors").read_bytes() == prior_weights
+        assert (out_dir / "final" / "adapter_config.json").read_bytes() == prior_cfg
+        assert (out_dir / "metrics.jsonl").read_bytes() == prior_metrics
+        assert (out_dir / "train_summary.json").read_bytes() == prior_summary
+        assert list(out_dir.glob(".cat_run_*")) == []
+
+    # 1. Both backward-injected NaN on rank 1 AND rank-1-only post-allreduce NaN must abort BOTH ranks cleanly with 0 opt.step() calls!
+    for mode in ("backward_rank1", "post_allreduce_rank1_only"):
+        st_dir = tmp_path / f"nan_status_{mode}"
+        st_dir.mkdir()
+        mp.spawn(
+            _nan_grad_worker,
+            args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_dir), str(st_dir), mode),
+            nprocs=2,
+            join=True,
+        )
+        r0 = json.loads((st_dir / "r0.json").read_text(encoding="utf-8"))
+        r1 = json.loads((st_dir / "r1.json").read_text(encoding="utf-8"))
+        assert r0["raised"] is not None and "RuntimeError" in r0["raised"], r0
+        assert r1["raised"] is not None and "RuntimeError" in r1["raised"], r1
+        assert r0["step_calls"] == 0, f"Rank 0 ran opt.step() despite NaN ({mode})"
+        assert r1["step_calls"] == 0, f"Rank 1 ran opt.step() despite NaN ({mode})"
+        _assert_prior_preserved()
+
+    # 2. Direct trainer failure during adapter save preserves prior final/ & metrics and cleans up stage dir
+    def _fail_save(self, *args, **kwargs):
+        raise OSError("simulated failed save (disk full)")
+
+    monkeypatch.setattr(trainer_mod.DeepSeekV41Tail, "save_lora_peft", _fail_save)
+    with pytest.raises(OSError, match="simulated failed save"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=manifest_path,
+            out_dir=out_dir,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            lr=5e-4,
+            grad_accum=2,
+            max_steps=1,
+            save_every=1,
+            seed=9,
+            fp8_wo_a=True,
+            kv_format="fp8_bf16",
+            skip_parity_gate=True,
+            expert_chunk_size=2,
+            parallel_mode="ddp",
+        )
+    _assert_prior_preserved()
+    monkeypatch.undo()
+
+    # 3. Direct trainer failure on invalid cache preserves prior final/ & metrics
+    bad_cache = tmp_path / "empty_bad_cache"
+    bad_cache.mkdir()
+    with pytest.raises((FileNotFoundError, ValueError)):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=bad_cache,
+            examples_manifest=manifest_path,
+            out_dir=out_dir,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            grad_accum=2,
+            max_steps=1,
+            skip_parity_gate=True,
+            parallel_mode="ddp",
+        )
+    _assert_prior_preserved()
+
+    # 4. Direct trainer refuses to overwrite an unrecognized final/ directory containing unrelated user files
+    unrec_out = tmp_path / "unrecognized_out"
+    (unrec_out / "final").mkdir(parents=True)
+    (unrec_out / "final" / "keep_me.txt").write_text("do not delete\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="not a verified PEFT adapter directory"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=manifest_path,
+            out_dir=unrec_out,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            grad_accum=2,
+            max_steps=1,
+            skip_parity_gate=True,
+            parallel_mode="ddp",
+        )
+    assert (unrec_out / "final" / "keep_me.txt").is_file()
+
+    # 5. Astra #3 + #7 + #9 regressions:
+    # (a) Successful direct retrain invalidates stale parity_step0.json & post_train_parity.json AND records legacy_rollouts_unverified
+    (out_dir / "parity_step0.json").write_text('{"stale": true}\n', encoding="utf-8")
+    (out_dir / "post_train_parity.json").write_text('{"stale": true}\n', encoding="utf-8")
+    legacy_manifest = tmp_path / "legacy_manifest.json"
+    m_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+    m_obj["rollout_provenance"] = {
+        "verified": False,
+        "legacy_unverified": True,
+        "legacy_reason": "missing sidecar metadata",
+    }
+    legacy_manifest.write_text(json.dumps(m_obj, indent=2) + "\n", encoding="utf-8")
+    retrain_sum = train_cat_penance(
+        model_dir=ckpt_dir,
+        overlay_file=None,
+        cache_dir=cache_dir,
+        examples_manifest=legacy_manifest,
+        out_dir=out_dir,
+        cut_layer=24,
+        lora_r=4,
+        lora_alpha=8.0,
+        lr=5e-4,
+        grad_accum=2,
+        max_steps=1,
+        save_every=1,
+        seed=13,
+        fp8_wo_a=True,
+        kv_format="fp8_bf16",
+        skip_parity_gate=True,
+        expert_chunk_size=2,
+        parallel_mode="ddp",
+    )
+    assert retrain_sum["legacy_rollouts_unverified"] is True
+    assert retrain_sum["rollout_provenance"]["legacy_unverified"] is True
+    assert not (out_dir / "parity_step0.json").exists()
+    assert not (out_dir / "post_train_parity.json").exists()
+
+    # (b) CLI --eval-lora-parity MUST exit non-zero when full-logit parity passes but adapter delta parity fails
+    #     (e.g., adapted Zig dump was mistakenly produced with adapter disabled / base logits)!
+    disabled_ref_dir = tmp_path / "disabled_ref_logits"
+    disabled_ref_dir.mkdir()
+    c_local = BoundaryCache(cache_dir)
+    for sid in ("ex0_w", "ex3_b"):
+        t = c_local.load_sample(sid)
+        (disabled_ref_dir / f"{sid}.logits.f32").write_bytes(t["ref_logits"].float().reshape(-1).cpu().numpy().tobytes())
+    BoundaryCache(disabled_ref_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="unit-disabled-dumper",
+        checkpoint_provenance=portable_checkpoint_provenance(ckpt_dir),
+        lora_overlay_provenance=compute_adapter_provenance(out_dir / "final"),
+    )
+    delta_fail_out = tmp_path / "delta_fail_out"
+    with pytest.raises(SystemExit) as exc_info:
+        trainer_mod.main(
+            [
+                "--model-dir", str(ckpt_dir),
+                "--cache-dir", str(cache_dir),
+                "--examples-manifest", str(manifest_path),
+                "--out-dir", str(delta_fail_out),
+                "--eval-lora-parity", str(out_dir / "final"),
+                "--ref-logits-dir", str(disabled_ref_dir),
+                "--parity-max-rel-l2", "0.50",
+            ]
+        )
+    assert exc_info.value.code == 1
+    df_rep = json.loads((delta_fail_out / "post_train_parity.json").read_text(encoding="utf-8"))
+    assert df_rep["passed"] is False
+    assert df_rep["adapter_delta_parity"]["adapter_effect_detected"] is False
+    assert df_rep["adapter_delta_parity"]["passed"] is False
+
+

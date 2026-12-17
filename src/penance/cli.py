@@ -50,7 +50,12 @@ def _train(args: argparse.Namespace) -> None:
     if args.max_steps is not None:
         recipe.train.max_steps = args.max_steps
     train_penance_lora(
-        recipe, args.rollouts, args.out_dir, device=args.device, distributed=args.distributed,
+        recipe,
+        args.rollouts,
+        args.out_dir,
+        device=args.device,
+        distributed=args.distributed,
+        allow_legacy_rollouts=args.allow_legacy_rollouts,
     )
 
 
@@ -115,6 +120,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--algorithm",
         choices=("dpo_nll", "offline_clean_kl", "hybrid"),
         help="Override the recipe algorithm",
+    )
+    train.add_argument(
+        "--allow-legacy-rollouts",
+        action="store_true",
+        help="Explicitly allow historical rollouts lacking .metrics.json / rollouts_sha256",
     )
     train.set_defaults(run=_train)
 

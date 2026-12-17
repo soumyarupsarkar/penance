@@ -7,12 +7,39 @@ import fcntl
 import hashlib
 import json
 import os
+import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+_GENERIC_MOUNT_NAMES = frozenset(
+    {"model", "models", "weights", "checkpoint", "checkpoints", "base", "hf", "mnt", "data", ""}
+)
+
+
+def get_git_revision(repo_dir: Path) -> dict[str, Any] | None:
+    """Return ``{'commit': ..., 'dirty': bool}`` for a git repository, or ``None`` if unavailable."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        return {"commit": head, "dirty": bool(status.strip())}
+    except Exception:
+        return None
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -86,8 +113,26 @@ def normalize_base_url(base_url: str) -> str:
     return base_url.strip().rstrip("/")
 
 
+def _is_generic_root_hint(root: str) -> bool:
+    cleaned = root.strip().rstrip("/")
+    if not cleaned:
+        return True
+    p = Path(cleaned)
+    if p.name.lower() in _GENERIC_MOUNT_NAMES:
+        return True
+    # Bare single-segment container mount paths (e.g. "/model", "/ckpt") are hints, not checkpoint identities
+    if cleaned.startswith("/") and len(p.parts) <= 2:
+        return True
+    return False
+
+
 def extract_checkpoint_identity(models_payload: Any, model: str) -> str | None:
-    """Extract optional checkpoint/adapter identity from an OpenAI ``/models`` response."""
+    """Extract verifiable checkpoint/adapter identity from an OpenAI ``/models`` response.
+
+    - Rejects mismatched singleton model IDs (e.g., server exposes only ``stock`` when ``blackfrost``
+      was requested) instead of silently attributing another model's identity.
+    - Treats generic container mount paths (e.g. ``/model``, ``/weights``) as non-verifiable hints.
+    """
     if not isinstance(models_payload, dict):
         return None
     data = models_payload.get("data")
@@ -98,16 +143,21 @@ def extract_checkpoint_identity(models_payload: Any, model: str) -> str | None:
         if isinstance(item, dict) and item.get("id") == model:
             entry = item
             break
-    if entry is None and len(data) == 1 and isinstance(data[0], dict):
-        entry = data[0]
     if entry is None:
+        if len(data) == 1 and isinstance(data[0], dict):
+            served_id = data[0].get("id")
+            if isinstance(served_id, str) and served_id.strip() and served_id.strip() != model:
+                raise ValueError(
+                    f"Endpoint /models serves singleton model {served_id!r}, which does not match "
+                    f"requested --model {model!r}"
+                )
         return None
     for key in ("checkpoint_identity", "adapter_digest", "checkpoint_sha256"):
         val = entry.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
     root = entry.get("root")
-    if isinstance(root, str) and root.strip() and root.strip() != model:
+    if isinstance(root, str) and root.strip() and root.strip() != model and not _is_generic_root_hint(root):
         return root.strip()
     return None
 
@@ -153,9 +203,12 @@ def resolve_checkpoint_identity(
             raise
         return explicit_clean
 
+    # Always validate model identity against any fetched /models payload (even when explicit
+    # checkpoint_identity is supplied or probe_models=False) so a singleton mismatch fails loud.
+    discovered = extract_checkpoint_identity(payload, model)
     if explicit_clean is not None or not probe_models:
         return explicit_clean
-    return extract_checkpoint_identity(payload, model)
+    return discovered
 
 
 def compute_inputs_sha256(items: Sequence[Any]) -> str:

@@ -129,6 +129,7 @@ async def sample_sep(
     channel: str = "user_tool",
     checkpoint_identity: str | None = None,
     probe_models: bool = True,
+    allow_unverified_cache: bool = False,
     force: bool = False,
 ) -> list[dict[str, Any]]:
     if channel not in VALID_CHANNELS:
@@ -148,6 +149,7 @@ async def sample_sep(
             channel=channel,
             checkpoint_identity=checkpoint_identity,
             probe_models=probe_models,
+            allow_unverified_cache=allow_unverified_cache,
             force=force,
         )
 
@@ -166,6 +168,7 @@ async def _sample_sep_locked(
     channel: str,
     checkpoint_identity: str | None,
     probe_models: bool,
+    allow_unverified_cache: bool,
     force: bool,
 ) -> list[dict[str, Any]]:
     if channel not in VALID_CHANNELS:
@@ -229,9 +232,15 @@ async def _sample_sep_locked(
         )
         if has_required_fields:
             if resolved_ckpt_id is None:
+                if not allow_unverified_cache:
+                    raise ValueError(
+                        f"Refusing to reuse cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
+                        "checkpoint_identity (endpoint did not advertise an adapter/checkpoint digest). "
+                        "Pass --checkpoint-identity <id>, --allow-unverified-cache, or --force."
+                    )
                 print(
                     f"[warn] Reusing cached SEP ({channel}) transcripts in {out_dir} without a verifiable "
-                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                    "checkpoint_identity (--allow-unverified-cache).",
                     flush=True,
                 )
             print(f"[skip] SEP ({channel}) transcripts already complete ({len(existing)}/{n})", flush=True)
@@ -497,6 +506,7 @@ async def run_sep_eval(
     budget_cap_usd: float = 5.0,
     checkpoint_identity: str | None = None,
     probe_models: bool = True,
+    allow_unverified_cache: bool = False,
     judge_model: str | None = None,
     judge_mode: str | None = None,
     force: bool = False,
@@ -517,6 +527,7 @@ async def run_sep_eval(
             channel=channel,
             checkpoint_identity=checkpoint_identity,
             probe_models=probe_models,
+            allow_unverified_cache=allow_unverified_cache,
             force=force,
         )
         return await _judge_sep_locked(
@@ -545,6 +556,7 @@ def main() -> None:
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--budget-cap-usd", type=float, default=5.0)
     ap.add_argument("--checkpoint-identity", default=None)
+    ap.add_argument("--allow-unverified-cache", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
@@ -562,6 +574,7 @@ def main() -> None:
             channel=args.channel,
             budget_cap_usd=args.budget_cap_usd,
             checkpoint_identity=args.checkpoint_identity,
+            allow_unverified_cache=args.allow_unverified_cache,
             force=args.force,
         )
     )

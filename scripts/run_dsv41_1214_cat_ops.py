@@ -13,23 +13,26 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import functools
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
 import inspect
 import json
-import math
 import os
 import re
 import shlex
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_RECIPE_DIR = Path(
     os.environ.get(
@@ -223,6 +226,15 @@ def _resolve_cluster_settings(
 
     mia_model_dir = _mia("MODEL_DIR")
     mia_worker_model_dir = _mia("WORKER_MODEL_DIR")
+    eff_derisked_str = _mia("DERISKED")
+    if eff_derisked_str is None and cli_derisked is not None:
+        eff_derisked_str = "1" if cli_derisked else "0"
+    elif eff_derisked_str is None and _env_or_none("DERISKED") in ("0", "1"):
+        eff_derisked_str = _env_or_none("DERISKED")
+    eff_derisked_bool: bool | None = (
+        True if eff_derisked_str == "1" else (False if eff_derisked_str == "0" else None)
+    )
+
     if cli_model_dir is None and mia_model_dir:
         norm_mia_dir = str(Path(mia_model_dir).expanduser().resolve(strict=False))
         if strip_env_model and env_model_dir:
@@ -230,53 +242,77 @@ def _resolve_cluster_settings(
             if norm_env_model_dir != norm_mia_dir:
                 flag = "--derisked" if cli_derisked else "--stock"
                 raise ValueError(
-                    f"Conflicting checkpoint settings: {flag} selected DERISKED={_mia('DERISKED') or ('1' if cli_derisked else '0')} "
+                    f"Conflicting checkpoint settings: {flag} selected DERISKED={eff_derisked_str or 'unset'} "
                     f"(Mia MODEL_DIR={mia_model_dir}), but environment MODEL_DIR={env_model_dir} points elsewhere. "
                     "Unset MODEL_DIR/DSV41_MODEL_DIR or pass --model-dir explicitly."
-                )
-        if cli_derisked is not None:
-            mia_name = Path(mia_model_dir).name
-            mia_is_derisked = "DERISKED" in mia_name.upper()
-            if cli_derisked is False and mia_is_derisked:
-                raise ValueError(
-                    f"Conflicting checkpoint settings: --stock requested DERISKED=0, but Mia resolved "
-                    f"MODEL_DIR={mia_model_dir} (likely saved in scripts/local.sh or .env). "
-                    "Remove MODEL_DIR from scripts/local.sh/.env or pass --model-dir explicitly."
-                )
-            if cli_derisked is True and mia_name == "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw":
-                raise ValueError(
-                    f"Conflicting checkpoint settings: --derisked requested DERISKED=1, but Mia resolved "
-                    f"stock MODEL_DIR={mia_model_dir} (likely saved in scripts/local.sh or .env). "
-                    "Remove MODEL_DIR from scripts/local.sh/.env or pass --model-dir explicitly."
-                )
-        if cli_worker_model_dir is None and cli_derisked is not None and mia_worker_model_dir:
-            w_name = Path(mia_worker_model_dir).name
-            if cli_derisked is False and "DERISKED" in w_name.upper():
-                raise ValueError(
-                    f"Conflicting checkpoint settings: --stock requested DERISKED=0, but Mia resolved "
-                    f"WORKER_MODEL_DIR={mia_worker_model_dir} (likely saved in scripts/local.sh or .env). "
-                    "Remove WORKER_MODEL_DIR from scripts/local.sh/.env or pass --worker-model-dir explicitly."
-                )
-            if cli_derisked is True and w_name == "DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw":
-                raise ValueError(
-                    f"Conflicting checkpoint settings: --derisked requested DERISKED=1, but Mia resolved "
-                    f"stock WORKER_MODEL_DIR={mia_worker_model_dir} (likely saved in scripts/local.sh or .env). "
-                    "Remove WORKER_MODEL_DIR from scripts/local.sh/.env or pass --worker-model-dir explicitly."
                 )
         if dsv41_env_model_dir:
             norm_dsv41_dir = str(Path(dsv41_env_model_dir).expanduser().resolve(strict=False))
             if norm_dsv41_dir != norm_mia_dir:
                 raise ValueError(
                     f"DSV41_MODEL_DIR ({dsv41_env_model_dir}) does not match Mia's resolved MODEL_DIR "
-                    f"({mia_model_dir}, DERISKED={_mia('DERISKED') or 'unset'}). "
+                    f"({mia_model_dir}, DERISKED={eff_derisked_str or 'unset'}). "
                     "Export DERISKED=1 and MODEL_DIR consistently (or pass --derisked / --stock / --model-dir explicitly) "
                     "to prevent dumping or training against the wrong checkpoint."
                 )
+
     model_dir = cli_model_dir or mia_model_dir or dsv41_env_model_dir
     worker_model_dir = cli_worker_model_dir or mia_worker_model_dir
-    derisked_val = _mia("DERISKED")
-    if derisked_val is None and cli_derisked is not None:
-        derisked_val = "1" if cli_derisked else "0"
+
+    # Validate BOTH resolved head & worker model destinations against effective DERISKED
+    # across CLI, environment, and saved scripts/local.sh/.env paths before any sync or dump.
+    def _classify_basename(path_str: str) -> str | None:
+        upper = Path(os.path.normpath(os.path.expanduser(path_str))).name.upper()
+        if "DERISKED" in upper or "BLACKFROST" in upper:
+            return "derisked"
+        if "STOCK" in upper or "DEEPSEEK-V4.1-FLASH-1214" in upper:
+            return "stock"
+        return None
+
+    def _classify_model_variants(path_str: str, *, resolve_local: bool = True) -> set[str]:
+        variants: set[str] = set()
+        lex_v = _classify_basename(path_str)
+        if lex_v is not None:
+            variants.add(lex_v)
+        if resolve_local:
+            res_str = str(Path(path_str).expanduser().resolve(strict=False))
+            res_v = _classify_basename(res_str)
+            if res_v is not None:
+                variants.add(res_v)
+        return variants
+
+    explicit_derisked = (cli_derisked is not None) or (_env_or_none("DERISKED") in ("0", "1"))
+    if eff_derisked_bool is not None:
+        for label, target_dir, was_cli, is_local in (
+            ("MODEL_DIR", model_dir, cli_model_dir is not None, True),
+            ("WORKER_MODEL_DIR", worker_model_dir, cli_worker_model_dir is not None, False),
+        ):
+            if not target_dir:
+                continue
+            if was_cli and not explicit_derisked:
+                continue
+            variants = _classify_model_variants(target_dir, resolve_local=is_local)
+            if eff_derisked_bool is False and "derisked" in variants:
+                raise ValueError(
+                    f"Conflicting checkpoint settings: DERISKED=0 (stock) resolved DERISKED "
+                    f"{label}={target_dir} (likely from CLI, environment, or saved in scripts/local.sh/.env). "
+                    f"Remove {label} from scripts/local.sh/.env or set matching checkpoint flags explicitly."
+                )
+            if eff_derisked_bool is True and "stock" in variants:
+                raise ValueError(
+                    f"Conflicting checkpoint settings: DERISKED=1 (Blackfrost) resolved stock "
+                    f"{label}={target_dir} (likely from CLI, environment, or saved in scripts/local.sh/.env). "
+                    f"Remove {label} from scripts/local.sh/.env or set a separate DERISKED path before any sync."
+                )
+    if model_dir and worker_model_dir:
+        head_vs = _classify_model_variants(model_dir, resolve_local=True)
+        worker_vs = _classify_model_variants(worker_model_dir, resolve_local=False)
+        if len(head_vs) == 1 and len(worker_vs) == 1 and head_vs != worker_vs:
+            raise ValueError(
+                f"Conflicting checkpoint settings: head MODEL_DIR ({model_dir}, {next(iter(head_vs))}) "
+                f"disagrees with WORKER_MODEL_DIR ({worker_model_dir}, {next(iter(worker_vs))})."
+            )
+    derisked_val = eff_derisked_str
     image = getattr(args, "image", None) or _mia("IMAGE")
     engram_dir = getattr(args, "engram_dir", None) or _mia("HEAD_ENGRAM_DIR")
     worker_engram_dir = getattr(args, "worker_engram_dir", None) or _mia("WORKER_ENGRAM_DIR")
@@ -432,236 +468,18 @@ def portable_checkpoint_provenance_stdlib(model_dir: Path) -> dict[str, Any] | N
     return info
 
 
-_PEFT_MAX_SERVING_RANK = 256
-_PEFT_MAX_CONFIG_BYTES = 4 * 1024 * 1024
-_PEFT_MAX_HEADER_BYTES = 100 * 1024 * 1024
-_PEFT_F32_MAX = 3.4028234663852886e+38
-_PEFT_CANON_UINT = r"(?:0|[1-9][0-9]*)"
-_PEFT_SERVING_TARGET_RE = re.compile(rf"^layers\.({_PEFT_CANON_UINT})\.attn\.(wq_a|wq_b|wkv|wo_b)$", re.ASCII)
-_PEFT_SERVING_KEY_RE = re.compile(
-    rf"^base_model\.model\.(layers\.({_PEFT_CANON_UINT})\.attn\.(wq_a|wq_b|wkv|wo_b))\.lora_(A|B)\.weight$",
-    re.ASCII,
-)
+_CACHED_CATPT_ADAPTER_MOD: dict[str, Any] = {}
 
 
-def peft_adapter_provenance_stdlib(adapter_dir: Path | None) -> dict[str, Any] | None:
-    """Exact pure-stdlib mirror of ``catpt.adapter.compute_adapter_provenance`` (zero-TOCTOU)."""
-    if adapter_dir is None:
-        return None
-    if not adapter_dir.is_dir():
-        raise ValueError(
-            f"Expected a PEFT adapter directory, got {adapter_dir}. "
-            "catpt >= 0.2.0 requires a PEFT directory (adapter_model.safetensors + adapter_config.json)."
-        )
-    cfg_path = adapter_dir / "adapter_config.json"
-    weights_path = adapter_dir / "adapter_model.safetensors"
-    if not cfg_path.is_file():
-        raise FileNotFoundError(f"Missing adapter_config.json in PEFT directory: {adapter_dir}")
-    if not weights_path.is_file():
-        raise FileNotFoundError(f"Missing adapter_model.safetensors in PEFT directory: {adapter_dir}")
+def _resolve_catpt_src_with_origin(repo_root: Path, explicit: str | None = None) -> tuple[Path, str]:
+    """Locate canonical un-vendored `catpt` parent directory (`catpt/__init__.py`) and record its origin.
 
-    cfg_raw = cfg_path.read_bytes()
-    if len(cfg_raw) > _PEFT_MAX_CONFIG_BYTES:
-        raise ValueError(f"{cfg_path} exceeds {_PEFT_MAX_CONFIG_BYTES} bytes")
-    config_sha = hashlib.sha256(cfg_raw).hexdigest()
-    try:
-        cfg = json.loads(cfg_raw.decode("utf-8"))
-    except Exception as exc:
-        raise ValueError(f"Failed to parse {cfg_path}: {exc}") from exc
-    if not isinstance(cfg, dict) or cfg.get("peft_type") != "LORA":
-        raise ValueError(f"Invalid adapter_config.json in {adapter_dir}: expected peft_type='LORA'")
-
-    r = cfg.get("r")
-    if isinstance(r, bool) or not isinstance(r, int) or r <= 0 or r > _PEFT_MAX_SERVING_RANK:
-        raise ValueError(f"Invalid serving LoRA rank r={r!r} in {cfg_path} (expected 1..{_PEFT_MAX_SERVING_RANK})")
-
-    raw_alpha = cfg.get("lora_alpha")
-    if isinstance(raw_alpha, bool) or not isinstance(raw_alpha, (int, float)):
-        raise ValueError(f"Invalid lora_alpha={raw_alpha!r} in {cfg_path}")
-    f_alpha = float(raw_alpha)
-    if not math.isfinite(f_alpha) or f_alpha < 0.0:
-        raise ValueError(f"Invalid lora_alpha={raw_alpha!r} in {cfg_path} (must be finite and >= 0)")
-    alpha: int | float = int(f_alpha) if f_alpha.is_integer() else f_alpha
-    scale = float(alpha) / float(r)
-    if not math.isfinite(scale) or scale < 0.0 or abs(scale) > _PEFT_F32_MAX:
-        raise ValueError(f"Invalid LoRA scale={scale!r} in {cfg_path}")
-
-    bias = cfg.get("bias", "none")
-    if bias not in (None, "none"):
-        raise ValueError(f"Unsupported bias={bias!r} in {cfg_path}")
-    if cfg.get("fan_in_fan_out", False) not in (None, False):
-        raise ValueError(f"Unsupported fan_in_fan_out=True in {cfg_path}")
-
-    raw_dropout = cfg.get("lora_dropout", 0.0)
-    if isinstance(raw_dropout, bool) or not isinstance(raw_dropout, (int, float)):
-        raise ValueError(f"Invalid lora_dropout={raw_dropout!r} in {cfg_path}")
-    f_dropout = float(raw_dropout)
-    if not math.isfinite(f_dropout) or f_dropout < 0.0 or f_dropout >= 1.0:
-        raise ValueError(f"Invalid lora_dropout={raw_dropout!r} in {cfg_path} (expected finite in [0.0, 1.0))")
-
-    for flag in ("use_dora", "use_rslora", "use_qalora", "lora_bias", "megatron_config", "loftq_config", "eva_config", "corda_config"):
-        if cfg.get(flag) not in (None, False, {}):
-            raise ValueError(f"Unsupported active PEFT feature {flag}={cfg.get(flag)!r} in {cfg_path}")
-    for field in (
-        "rank_pattern",
-        "alpha_pattern",
-        "modules_to_save",
-        "exclude_modules",
-        "target_parameters",
-        "trainable_token_indices",
-        "layers_to_transform",
-        "alora_invocation_tokens",
-        "layer_replication",
-    ):
-        if cfg.get(field) not in (None, [], {}):
-            raise ValueError(f"Unsupported active PEFT field {field}={cfg.get(field)!r} in {cfg_path}")
-
-    targets = cfg.get("target_modules")
-    if not isinstance(targets, list) or not targets:
-        raise ValueError(f"Invalid target_modules in {cfg_path}")
-    seen_targets: set[str] = set()
-    for item in targets:
-        if not isinstance(item, str) or not _PEFT_SERVING_TARGET_RE.match(item):
-            raise ValueError(f"Unsupported target_modules entry {item!r} in {cfg_path}")
-        if item in seen_targets:
-            raise ValueError(f"Duplicate target_modules entry {item!r} in {cfg_path}")
-        seen_targets.add(item)
-    sorted_targets = sorted(seen_targets)
-
-    # Read immutable safetensors bytes once and enforce strict header + complete coverage + rank geometry.
-    weights_raw = weights_path.read_bytes()
-    weights_sha = hashlib.sha256(weights_raw).hexdigest()
-    weights_size_bytes = len(weights_raw)
-    if weights_size_bytes < 8:
-        raise ValueError(f"Truncated safetensors header: {weights_path}")
-    hdr_len = struct.unpack_from("<Q", weights_raw, 0)[0]
-    if hdr_len == 0 or hdr_len > _PEFT_MAX_HEADER_BYTES or 8 + hdr_len > weights_size_bytes:
-        raise ValueError(f"Invalid safetensors header length {hdr_len} in {weights_path} (file size {weights_size_bytes})")
-    try:
-        hdr = json.loads(weights_raw[8 : 8 + hdr_len].decode("utf-8"))
-    except Exception as exc:
-        raise ValueError(f"Failed to parse safetensors header in {weights_path}: {exc}") from exc
-    if not isinstance(hdr, dict):
-        raise ValueError(f"Safetensors header in {weights_path} must be a JSON object")
-
-    data_len = weights_size_bytes - 8 - hdr_len
-    layers_seen: set[int] = set()
-    projs_seen: set[str] = set()
-    pairs_seen: dict[str, set[str]] = {}
-    spans: list[tuple[int, int, str]] = []
-    for k, meta in hdr.items():
-        if k == "__metadata__":
-            if not isinstance(meta, dict):
-                raise ValueError(f"Invalid __metadata__ in {weights_path}")
-            continue
-        if not isinstance(meta, dict):
-            raise ValueError(f"Invalid tensor entry for {k!r} in {weights_path}")
-        m = _PEFT_SERVING_KEY_RE.match(str(k))
-        if not m:
-            raise ValueError(f"Unexpected PEFT tensor key {k!r} in {weights_path}")
-        logical = m.group(1)
-        layer_idx = int(m.group(2))
-        proj = m.group(3)
-        half = m.group(4)
-
-        dtype_str = meta.get("dtype")
-        raw_shape = meta.get("shape")
-        raw_offs = meta.get("data_offsets")
-        if dtype_str != "BF16":
-            raise ValueError(f"Unsupported dtype {dtype_str!r} for {k!r} in {weights_path}; expected 'BF16'")
-        if (
-            not isinstance(raw_shape, list)
-            or len(raw_shape) != 2
-            or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in raw_shape)
-        ):
-            raise ValueError(f"Expected non-empty 2D shape for {k!r} in {weights_path}, got {raw_shape!r}")
-        if (
-            not isinstance(raw_offs, list)
-            or len(raw_offs) != 2
-            or any(isinstance(o, bool) or not isinstance(o, int) or o < 0 for o in raw_offs)
-        ):
-            raise ValueError(f"Invalid data_offsets {raw_offs!r} for {k!r} in {weights_path}")
-        begin, end = int(raw_offs[0]), int(raw_offs[1])
-        if end < begin or end > data_len or (end - begin) != int(raw_shape[0]) * int(raw_shape[1]) * 2:
-            raise ValueError(f"Invalid data_offsets [{begin}, {end}] for {k!r} shape={raw_shape} in {weights_path}")
-        if half == "A" and int(raw_shape[0]) != r:
-            raise ValueError(f"LoRA A rank mismatch for {k!r}: shape={raw_shape}, config r={r}")
-        if half == "B" and int(raw_shape[1]) != r:
-            raise ValueError(f"LoRA B rank mismatch for {k!r}: shape={raw_shape}, config r={r}")
-
-        halves = pairs_seen.setdefault(logical, set())
-        if half in halves:
-            raise ValueError(f"Duplicate half lora_{half} for {logical!r} in {weights_path}")
-        halves.add(half)
-        layers_seen.add(layer_idx)
-        projs_seen.add(proj)
-        spans.append((begin, end, str(k)))
-
-    if not spans:
-        raise ValueError(f"{weights_path} contains no tensors")
-    spans.sort(key=lambda item: (item[0], item[1]))
-    cur = 0
-    for begin, end, k in spans:
-        if begin != cur:
-            raise ValueError(f"Non-contiguous safetensors layout in {weights_path} at {k!r}: expected {cur}, got {begin}")
-        cur = end
-    if cur != data_len:
-        raise ValueError(f"{weights_path} has {data_len - cur} trailing unclaimed byte(s)")
-
-    incomplete = sorted(k for k, hs in pairs_seen.items() if hs != {"A", "B"})
-    if incomplete:
-        raise ValueError(f"Incomplete LoRA A/B pair(s) in {weights_path}: {incomplete[:5]}")
-    if sorted(pairs_seen.keys()) != sorted_targets:
-        raise ValueError(f"target_modules mismatch between {cfg_path} and {weights_path}")
-
-    cut_layer = min(layers_seen)
-    sidecar_path = adapter_dir / "catpt_config.json"
-    if sidecar_path.is_file():
-        sc_raw = sidecar_path.read_bytes()
-        if len(sc_raw) > _PEFT_MAX_CONFIG_BYTES:
-            raise ValueError(f"{sidecar_path} exceeds {_PEFT_MAX_CONFIG_BYTES} bytes")
-        sc = json.loads(sc_raw.decode("utf-8"))
-        if not isinstance(sc, dict):
-            raise ValueError(f"{sidecar_path} must contain a JSON object")
-        if "cut_layer" in sc:
-            raw_cut = sc["cut_layer"]
-            if isinstance(raw_cut, bool) or not isinstance(raw_cut, int) or raw_cut < 0:
-                raise ValueError(f"Invalid cut_layer={raw_cut!r} in {sidecar_path}")
-            if raw_cut > cut_layer:
-                raise ValueError(f"{sidecar_path} cut_layer={raw_cut} exceeds minimum adapter layer {cut_layer}")
-            cut_layer = int(raw_cut)
-
-    canonical_identity = {
-        "format": "catpt-peft-v1",
-        "peft_type": "LORA",
-        "r": int(r),
-        "lora_alpha": alpha,
-        "bias": "none",
-        "fan_in_fan_out": False,
-        "target_modules": sorted_targets,
-        "weights_sha256": weights_sha,
-    }
-    canonical_bytes = json.dumps(canonical_identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-    adapter_digest = hashlib.sha256(canonical_bytes).hexdigest()
-    proj_order = [p for p in ("wq_a", "wq_b", "wkv", "wo_a", "wo_b") if p in projs_seen]
-    return {
-        "format": "catpt-peft-v1",
-        "adapter_digest": adapter_digest,
-        "weights_sha256": weights_sha,
-        "config_sha256": config_sha,
-        "r": int(r),
-        "lora_alpha": alpha,
-        "scale": scale,
-        "cut_layer": cut_layer,
-        "pair_count": len(pairs_seen),
-        "target_projections": proj_order,
-        "weights_size_bytes": weights_size_bytes,
-    }
-
-
-def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path:
-    """Locate canonical un-vendored `catpt` parent directory (containing `catpt/__init__.py`) for Docker staging."""
-    import importlib.util
+    Resolution order:
+      1. Explicit `--catpt-src` / `CATPT_SRC` / `CATPT_PKG`
+      2. Installed `catpt` in the active Python environment
+      3. Installed `catpt` in `repo_root/.venv`
+      4. Sibling checkout `repo_root.parent/catpt/src` (emits a visible stderr notice)
+    """
 
     def _normalize_candidate(p: Path) -> Path | None:
         resolved = p.resolve()
@@ -679,17 +497,13 @@ def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path
             raise FileNotFoundError(
                 f"--catpt-src {Path(explicit).resolve()} does not contain catpt/__init__.py (or __init__.py inside a catpt/ dir)"
             )
-        return norm
-
-    sibling = _normalize_candidate(repo_root.parent / "catpt" / "src")
-    if sibling is not None:
-        return sibling
+        return norm, "explicit"
 
     spec = importlib.util.find_spec("catpt")
     if spec is not None and spec.origin:
         norm = _normalize_candidate(Path(spec.origin).resolve().parent)
         if norm is not None:
-            return norm
+            return norm, "installed_env"
 
     # Fallback when invoked with system python3 while `catpt` is pip-installed in repo `.venv`.
     # Always probe `.venv/bin/python` directly (do NOT compare resolved symlink targets against
@@ -714,14 +528,166 @@ def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path
             if probe.returncode == 0 and out:
                 norm = _normalize_candidate(Path(out))
                 if norm is not None:
-                    return norm
+                    return norm, "installed_venv"
         except Exception:
             pass
 
+    sibling = _normalize_candidate(repo_root.parent / "catpt" / "src")
+    if sibling is not None:
+        print(
+            f"[cat-ops] Using sibling catpt checkout at {sibling} "
+            "(no installed catpt found in active env or .venv; pass --catpt-src to pin explicitly)",
+            file=sys.stderr,
+            flush=True,
+        )
+        return sibling, "sibling_checkout"
+
     raise FileNotFoundError(
-        "Could not locate catpt package (checked sibling ../catpt/src, active Python env, and .venv); "
+        "Could not locate catpt package (checked active Python env, .venv, and sibling ../catpt/src); "
         "install via `pip install -e \".[catpt]\"` or pass --catpt-src /path/to/catpt/src"
     )
+
+
+def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path:
+    """Locate canonical un-vendored `catpt` parent directory (containing `catpt/__init__.py`) for Docker staging."""
+    src_dir, _ = _resolve_catpt_src_with_origin(repo_root, explicit)
+    return src_dir
+
+
+def _load_shared_catpt_adapter_module(catpt_src: str | Path | None = None) -> Any:
+    """Load the single shared pure-stdlib ``catpt.adapter`` validator without requiring torch."""
+    repo_root = Path(__file__).resolve().parent.parent
+    src_dir = _resolve_catpt_src_dir(repo_root, str(catpt_src) if catpt_src is not None else None)
+    adapter_py = (src_dir / "catpt" / "adapter.py").resolve()
+    if not adapter_py.is_file():
+        raise FileNotFoundError(f"Shared catpt adapter module not found: {adapter_py}")
+    cache_key = str(adapter_py)
+    cached = _CACHED_CATPT_ADAPTER_MOD.get(cache_key)
+    if cached is not None:
+        return cached
+    mod_name = f"_catpt_adapter_shared_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:12]}"
+    spec = importlib.util.spec_from_file_location(mod_name, adapter_py)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load shared catpt adapter module from {adapter_py}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
+    _CACHED_CATPT_ADAPTER_MOD[cache_key] = mod
+    return mod
+
+
+def peft_adapter_provenance_stdlib(
+    adapter_dir: Path | None,
+    *,
+    catpt_src: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Validate and compute PEFT provenance via the shared pure-stdlib ``catpt.adapter`` module."""
+    if adapter_dir is None:
+        return None
+    mod = _load_shared_catpt_adapter_module(catpt_src)
+    return mod.compute_adapter_provenance(adapter_dir, allow_non_serving=False)
+
+
+def _git_rev_info(repo_dir: Path | None, *, require_tracked_file: Path | None = None) -> dict[str, Any] | None:
+    if repo_dir is None or not repo_dir.is_dir():
+        return None
+    try:
+        if require_tracked_file is not None:
+            trk = subprocess.run(
+                ["git", "-C", str(repo_dir), "ls-files", "--error-unmatch", "--", str(require_tracked_file.resolve())],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if trk.returncode != 0:
+                return None
+        sha_p = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if sha_p.returncode != 0:
+            return None
+        commit = sha_p.stdout.strip()
+        if not commit:
+            return None
+        st_p = subprocess.run(
+            ["git", "-C", str(repo_dir), "status", "--porcelain", "--untracked-files=no"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        dirty = bool(st_p.stdout.strip()) if st_p.returncode == 0 else None
+        return {"commit": commit, "dirty": dirty}
+    except Exception:
+        return None
+
+
+def _catpt_provenance_info(catpt_src_dir: Path, source_origin: str) -> dict[str, Any]:
+    version: str | None = None
+    init_py = catpt_src_dir / "catpt" / "__init__.py"
+    if init_py.is_file():
+        m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init_py.read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            version = m.group(1)
+    # Only attach Git revision when catpt/__init__.py is actually tracked by that Git repo
+    # (prevents non-editable installs under penance/.venv/site-packages from inheriting Penance's commit).
+    git_info = (
+        _git_rev_info(catpt_src_dir, require_tracked_file=init_py)
+        or _git_rev_info(catpt_src_dir.parent, require_tracked_file=init_py)
+    )
+    direct_url: dict[str, Any] | None = None
+    for dist_info in sorted(catpt_src_dir.glob("catpt-*.dist-info")):
+        du_path = dist_info / "direct_url.json"
+        if du_path.is_file():
+            try:
+                parsed_du = json.loads(du_path.read_text(encoding="utf-8"))
+                if isinstance(parsed_du, dict):
+                    direct_url = parsed_du
+                    break
+            except Exception:
+                pass
+    info: dict[str, Any] = {
+        "source_origin": source_origin,
+        "path": str(catpt_src_dir),
+        "version": version,
+        "git": git_info,
+    }
+    if direct_url is not None:
+        info["direct_url"] = direct_url
+    return info
+
+
+def _docker_image_digest(worker: str, host: str, image_name: str) -> dict[str, Any]:
+    try:
+        proc = run_host(
+            worker,
+            host,
+            ["docker", "image", "inspect", "--format", "{{.Id}}\t{{json .RepoDigests}}", image_name],
+            check=False,
+            timeout=15,
+        )
+        if proc.returncode == 0:
+            line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
+            parts = line.split("\t", 1)
+            img_id = parts[0].strip() or None
+            repo_digests: list[str] = []
+            if len(parts) == 2 and parts[1].strip():
+                parsed = json.loads(parts[1])
+                if isinstance(parsed, list):
+                    repo_digests = [str(x) for x in parsed if isinstance(x, str)]
+            return {"image": image_name, "id": img_id, "repo_digests": repo_digests}
+    except Exception:
+        pass
+    return {"image": image_name, "id": None, "repo_digests": []}
 
 
 def write_producer_metadata_stdlib(
@@ -908,13 +874,47 @@ def _is_verified_cat_adapter_dir(path: Path) -> bool:
     return True
 
 
-def _prepare_train_output_dir(
+_MANAGED_TRAIN_SCALAR_FILES = ("metrics.jsonl", "train_summary.json", "parity_step0.json", "post_train_parity.json")
+
+
+def _is_internal_train_scratch(name: str) -> bool:
+    return (
+        name == ".train_out.lock"
+        or name.startswith(".train_stage_")
+        or name.startswith(".train_backup_")
+        or name.startswith(".cat_run_")
+    )
+
+
+@contextlib.contextmanager
+def _exclusive_output_lock(out_local: Path) -> Iterator[None]:
+    """Serialize publication to ``out_local`` using a non-blocking exclusive flock."""
+    out_res = out_local.resolve()
+    out_res.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = out_res.parent / f".{out_res.name}.train.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                f"Another training process is already writing/promoting {out_res} (lock: {lock_path})"
+            ) from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _validate_train_output_dir(
     out_local: Path,
     *,
     protected_paths: list[Path],
     overwrite: bool = False,
-) -> None:
-    """Validate ``out_local`` and safely clear positively identified training artifacts on ``--overwrite``."""
+) -> list[Path]:
+    """Validate ``out_local`` WITHOUT deleting anything yet; return verified adapter dirs eligible for replacement."""
     out_res = out_local.resolve()
     for prot in protected_paths:
         if _paths_overlap(out_res, prot):
@@ -922,13 +922,13 @@ def _prepare_train_output_dir(
     if out_local.is_symlink():
         raise ValueError(f"Refusing to train into symlinked output directory: {out_local}")
 
-    if out_res.exists() and any(out_res.iterdir()):
+    adapter_dirs_to_clear: list[Path] = []
+    visible_entries = [p for p in out_res.iterdir() if not _is_internal_train_scratch(p.name)] if out_res.exists() else []
+    if visible_entries:
         if not overwrite:
             raise FileExistsError(
                 f"Training output directory {out_res} is non-empty; pass --overwrite or choose a fresh --out-dir"
             )
-        # Validate every candidate checkpoint directory BEFORE deleting anything
-        adapter_dirs_to_clear: list[Path] = []
         final_dir = out_res / "final"
         if final_dir.exists() or final_dir.is_symlink():
             if not _is_verified_cat_adapter_dir(final_dir):
@@ -946,14 +946,98 @@ def _prepare_train_output_dir(
                         "Remove it manually or choose a fresh --out-dir."
                     )
                 adapter_dirs_to_clear.append(step_dir)
+    return adapter_dirs_to_clear
 
-        for fname in ("metrics.jsonl", "train_summary.json", "parity_step0.json", "post_train_parity.json"):
+
+def _prepare_train_output_dir(
+    out_local: Path,
+    *,
+    protected_paths: list[Path],
+    overwrite: bool = False,
+) -> None:
+    """Validate ``out_local`` and safely clear positively identified training artifacts on ``--overwrite``."""
+    adapter_dirs_to_clear = _validate_train_output_dir(
+        out_local,
+        protected_paths=protected_paths,
+        overwrite=overwrite,
+    )
+    out_res = out_local.resolve()
+    if out_res.exists() and overwrite:
+        for fname in _MANAGED_TRAIN_SCALAR_FILES:
             p = out_res / fname
             if p.is_file() or p.is_symlink():
                 p.unlink(missing_ok=True)
         for adir in adapter_dirs_to_clear:
             shutil.rmtree(adir)
     out_res.mkdir(parents=True, exist_ok=True)
+
+
+def _promote_staged_train_outputs(
+    stage_dir: Path,
+    out_local: Path,
+    *,
+    protected_paths: list[Path],
+    overwrite: bool = False,
+) -> None:
+    """Transactionally promote completed training outputs from ``stage_dir`` into ``out_local`` with full rollback on error."""
+    if not (stage_dir / "train_summary.json").is_file():
+        raise RuntimeError(f"Staged training run missing train_summary.json: {stage_dir}")
+    staged_final = stage_dir / "final"
+    if not _is_verified_cat_adapter_dir(staged_final):
+        raise RuntimeError(f"Staged training run missing verified PEFT final/ adapter: {staged_final}")
+
+    with _exclusive_output_lock(out_local):
+        adapter_dirs_to_clear = _validate_train_output_dir(
+            out_local, protected_paths=protected_paths, overwrite=overwrite
+        )
+        out_res = out_local.resolve()
+        out_res.mkdir(parents=True, exist_ok=True)
+
+        # Back up ALL prior managed files/dirs on the SAME filesystem before replacing anything,
+        # and retain every backup until the entire promotion succeeds so any error rolls back cleanly.
+        backup_dir = Path(tempfile.mkdtemp(dir=str(out_res), prefix=f".train_backup_{os.getpid()}_"))
+        backed_up: list[tuple[Path, Path]] = []
+        promoted: list[tuple[Path, Path]] = []
+        try:
+            staged_entries = sorted(
+                (p for p in stage_dir.iterdir() if not p.name.startswith(".")),
+                key=lambda p: (p.name == "train_summary.json", p.name),
+            )
+            names_to_backup: set[str] = {p.name for p in staged_entries}
+            if overwrite:
+                names_to_backup.update(_MANAGED_TRAIN_SCALAR_FILES)
+                names_to_backup.update(adir.name for adir in adapter_dirs_to_clear)
+
+            for name in sorted(names_to_backup):
+                dst = out_res / name
+                if dst.exists() or dst.is_symlink():
+                    bkp = backup_dir / name
+                    os.replace(dst, bkp)
+                    backed_up.append((dst, bkp))
+
+            for src in staged_entries:
+                dst = out_res / src.name
+                os.replace(src, dst)
+                promoted.append((dst, src))
+        except BaseException:
+            for dst, src in reversed(promoted):
+                try:
+                    if dst.exists() or dst.is_symlink():
+                        os.replace(dst, src)
+                except OSError:
+                    pass
+            for dst, bkp in reversed(backed_up):
+                try:
+                    if bkp.exists() or bkp.is_symlink():
+                        os.replace(bkp, dst)
+                except OSError:
+                    pass
+            raise
+        else:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        finally:
+            if backup_dir.exists() and not any(backup_dir.iterdir()):
+                backup_dir.rmdir()
 
 
 def _build_worker_checkpoint_probe_script() -> str:
@@ -973,7 +1057,13 @@ def _build_worker_checkpoint_probe_script() -> str:
                 inspect.getsource(_sha256_file).rstrip(),
                 inspect.getsource(_weights_fingerprint_stdlib).rstrip(),
                 inspect.getsource(portable_checkpoint_provenance_stdlib).rstrip(),
-                "print(json.dumps(portable_checkpoint_provenance_stdlib(Path(sys.argv[1]))))",
+                (
+                    "_p = Path(sys.argv[1])\n"
+                    "_prov = portable_checkpoint_provenance_stdlib(_p)\n"
+                    "if isinstance(_prov, dict):\n"
+                    "    _prov['_resolved_path'] = str(_p.resolve(strict=False))\n"
+                    "print(json.dumps(_prov))"
+                ),
             ]
         )
         + "\n"
@@ -984,8 +1074,10 @@ def _verify_worker_checkpoint_provenance(
     worker: str,
     model_worker: str,
     head_ckpt_prov: dict[str, Any] | None,
+    *,
+    expected_derisked: bool | None = None,
 ) -> None:
-    """Verify worker's full checkpoint provenance matches head before starting a TP2 dump."""
+    """Verify worker's full checkpoint provenance and resolved variant target match head before dumping/training."""
     if not head_ckpt_prov:
         raise ValueError("Head checkpoint provenance is missing; cannot verify worker checkpoint")
     probe_script = _build_worker_checkpoint_probe_script()
@@ -1004,6 +1096,20 @@ def _verify_worker_checkpoint_provenance(
         raise ValueError(
             f"Worker checkpoint directory missing or unreadable on {worker}:{model_worker}"
         )
+    resolved_worker_path = worker_prov.get("_resolved_path")
+    if expected_derisked is not None and isinstance(resolved_worker_path, str) and resolved_worker_path:
+        upper = Path(os.path.normpath(resolved_worker_path)).name.upper()
+        if expected_derisked is False and ("DERISKED" in upper or "BLACKFROST" in upper):
+            raise ValueError(
+                f"Worker checkpoint target resolves to DERISKED path ({worker}:{resolved_worker_path}) under DERISKED=0 (stock)"
+            )
+        if expected_derisked is True and (
+            "STOCK" in upper
+            or ("DEEPSEEK-V4.1-FLASH-1214" in upper and "DERISKED" not in upper and "BLACKFROST" not in upper)
+        ):
+            raise ValueError(
+                f"Worker checkpoint target resolves to stock path ({worker}:{resolved_worker_path}) under DERISKED=1 (Blackfrost)"
+            )
     keys = ("config_sha256", "index_sha256", "chat_template_sha256", "weights_fingerprint")
     mismatches = {}
     for key in keys:
@@ -1201,7 +1307,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
         if not lora_src.is_dir():
             raise ValueError(f"--lora-overlay must be a PEFT adapter directory, got: {lora_src}")
         # Validate PEFT adapter strictly BEFORE touching or clearing --out-dir.
-        peft_adapter_provenance_stdlib(lora_src)
+        peft_adapter_provenance_stdlib(lora_src, catpt_src=getattr(args, "catpt_src", None))
         protected.append(lora_src)
 
     local_secret_src = Path(cluster["rank_secret_file"]).expanduser().resolve()
@@ -1223,7 +1329,8 @@ def cmd_dump(args: argparse.Namespace) -> None:
 
     model_worker = _expand_worker_path(cluster["worker_model_dir"], str(model_local).replace(head_home, worker_home, 1))
     assert model_worker is not None
-    _verify_worker_checkpoint_provenance(worker, model_worker, ckpt_prov)
+    eff_derisked_bool = True if cluster["derisked"] == "1" else (False if cluster["derisked"] == "0" else None)
+    _verify_worker_checkpoint_provenance(worker, model_worker, ckpt_prov, expected_derisked=eff_derisked_bool)
 
     out_raw = Path(args.out_dir)
     _prepare_dump_output_dir(out_raw, protected_paths=protected, overwrite=bool(args.overwrite))
@@ -1274,7 +1381,9 @@ def cmd_dump(args: argparse.Namespace) -> None:
                 dst_sc = staged_lora_head / "catpt_config.json"
                 shutil.copy2(lora_src / "catpt_config.json", dst_sc)
                 os.chmod(dst_sc, 0o644)
-            lora_prov = peft_adapter_provenance_stdlib(staged_lora_head)
+            lora_prov = peft_adapter_provenance_stdlib(
+                staged_lora_head, catpt_src=getattr(args, "catpt_src", None)
+            )
 
         worker_stage = run_host(
             worker,
@@ -1433,6 +1542,23 @@ def cmd_dump(args: argparse.Namespace) -> None:
             expected_r1_finished_seqs=n_manifest_seqs,
         )
 
+        repo_root = Path(__file__).resolve().parent.parent
+        catpt_info: dict[str, Any] | None = None
+        try:
+            csrc, corig = _resolve_catpt_src_with_origin(repo_root, getattr(args, "catpt_src", None))
+            catpt_info = _catpt_provenance_info(csrc, corig)
+        except Exception:
+            catpt_info = None
+        head_img_info = _docker_image_digest(worker, "head", image_name)
+        worker_img_info = _docker_image_digest(worker, "worker", image_name)
+        if head_img_info["id"] and worker_img_info["id"] and head_img_info["id"] != worker_img_info["id"]:
+            print(
+                f"[dump] WARNING: head and worker Docker image IDs differ for {image_name}: "
+                f"head={head_img_info['id']}, worker={worker_img_info['id']}",
+                file=sys.stderr,
+                flush=True,
+            )
+
         prod_path = write_producer_metadata_stdlib(
             out_local,
             cut_layer=int(args.cut_layer),
@@ -1445,6 +1571,29 @@ def cmd_dump(args: argparse.Namespace) -> None:
                 "pf_dense_fp8": bool(args.pf_dense_fp8),
                 "pool_tokens": int(args.pool_tokens),
                 "assets_dir": assets_local.name,
+                "run_provenance": {
+                    "penance_git": _git_rev_info(repo_root),
+                    "mia_recipe_git": _git_rev_info(Path(cluster["recipe_dir"])) if cluster.get("recipe_dir") else None,
+                    "catpt": catpt_info,
+                    "head_image": head_img_info,
+                    "worker_image": worker_img_info,
+                    "cluster_topology": {
+                        "derisked": cluster["derisked"],
+                        "head_ip": head_ip,
+                        "hcas": head_hcas,
+                        "iface": head_iface,
+                        "gid": head_gid,
+                        "worker_hcas": worker_hcas,
+                        "worker_iface": worker_iface,
+                        "worker_gid": worker_gid,
+                    },
+                    "dump_settings": {
+                        "cut_layer": int(args.cut_layer),
+                        "pool_tokens": int(args.pool_tokens),
+                        "pf_dense_fp8": bool(args.pf_dense_fp8),
+                        "master_port": int(args.master_port),
+                    },
+                },
             },
         )
         print(f"[dump] Wrote dump-time producer metadata to {prod_path}", flush=True)
@@ -1467,22 +1616,34 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
     worker = cluster["worker"]
     repo_root = Path(__file__).resolve().parent.parent
     src_local = (repo_root / "src").resolve()
-    catpt_src_local = _resolve_catpt_src_dir(repo_root, getattr(args, "catpt_src", None))
+    catpt_src_local, catpt_origin = _resolve_catpt_src_with_origin(repo_root, getattr(args, "catpt_src", None))
     cache_local = Path(args.cache_dir).resolve()
     manifest_local = Path(args.examples_manifest).resolve()
+    model_local = Path(cluster["model_dir"]).resolve()
+    if not cache_local.is_dir():
+        raise FileNotFoundError(f"Boundary cache directory not found: {cache_local}")
+    if not manifest_local.is_file():
+        raise FileNotFoundError(f"Examples manifest not found: {manifest_local}")
+    if not model_local.is_dir():
+        raise FileNotFoundError(f"Model directory not found: {model_local}")
+
     out_raw = Path(args.out_dir)
-    _prepare_train_output_dir(
+    protected_train = [model_local, cache_local, manifest_local.parent]
+    # Validate --out-dir upfront WITHOUT deleting prior completed outputs; stage separately and promote only on success.
+    _validate_train_output_dir(
         out_raw,
-        protected_paths=[Path(cluster["model_dir"]).resolve(), cache_local, manifest_local.parent],
+        protected_paths=protected_train,
         overwrite=bool(args.overwrite),
     )
     out_local = out_raw.resolve()
 
+    ckpt_prov = portable_checkpoint_provenance_stdlib(model_local)
     worker_home = run_host(worker, "worker", ["bash", "-lc", "printf %s \"$HOME\""]).stdout.strip()
     head_home = str(Path.home())
-    model_local = Path(cluster["model_dir"]).resolve()
     raw_model_worker = cluster["worker_model_dir"] or str(model_local).replace(head_home, worker_home, 1)
     model_worker = raw_model_worker.replace("$HOME", worker_home).replace("${HOME}", worker_home)
+    eff_derisked_bool = True if cluster["derisked"] == "1" else (False if cluster["derisked"] == "0" else None)
+    _verify_worker_checkpoint_provenance(worker, model_worker, ckpt_prov, expected_derisked=eff_derisked_bool)
 
     head_ip = cluster["head_ip"]
     http_port = int(args.cache_http_port)
@@ -1490,6 +1651,10 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
     run_id = f"{os.getpid()}_{int(time.time())}"
     head_stage = Path(tempfile.mkdtemp(prefix=f"dsv41_1214_cat_train_r0_{run_id}_"))
     os.chmod(head_stage, 0o700)
+    out_local.mkdir(parents=True, exist_ok=True)
+    # Stage INSIDE out_local so stage_dir and out_local are guaranteed on the same filesystem
+    # (even when out_local itself is a mountpoint), ensuring os.replace() never falls back to copy.
+    out_stage = Path(tempfile.mkdtemp(dir=str(out_local), prefix=f".train_stage_{run_id}_"))
     worker_stage: str | None = None
     cnames = {
         "head": f"dsv41-1214-cat-train-r0-{run_id}",
@@ -1547,6 +1712,55 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
             check=True,
         )
 
+        head_img_info = _docker_image_digest(worker, "head", image_name)
+        worker_img_info = _docker_image_digest(worker, "worker", image_name)
+        if head_img_info["id"] and worker_img_info["id"] and head_img_info["id"] != worker_img_info["id"]:
+            print(
+                f"[train-ddp] WARNING: head and worker Docker image IDs differ for {image_name}: "
+                f"head={head_img_info['id']}, worker={worker_img_info['id']}",
+                file=sys.stderr,
+                flush=True,
+            )
+        train_run_provenance = {
+            "penance_git": _git_rev_info(repo_root),
+            "mia_recipe_git": _git_rev_info(Path(cluster["recipe_dir"])) if cluster.get("recipe_dir") else None,
+            "catpt": _catpt_provenance_info(catpt_src_local, catpt_origin),
+            "head_image": head_img_info,
+            "worker_image": worker_img_info,
+            "checkpoint_provenance": ckpt_prov,
+            "examples_manifest_sha256": _sha256_file(staged_manifest_head),
+            "cluster_topology": {
+                "derisked": cluster["derisked"],
+                "parallel_mode": args.parallel_mode,
+                "world_size": 2,
+                "head_ip": head_ip,
+                "hcas": head_hcas,
+                "iface": head_iface,
+                "gid": head_gid,
+                "worker_hcas": worker_hcas,
+                "worker_iface": worker_iface,
+                "worker_gid": worker_gid,
+            },
+            "hyperparameters": {
+                "cut_layer": int(args.cut_layer),
+                "target_projections": args.target_projections,
+                "lora_r": int(args.lora_r),
+                "lora_alpha": float(args.lora_alpha),
+                "lr": float(args.lr),
+                "beta": float(args.beta),
+                "nll_weight": float(args.nll_weight),
+                "clean_kl_weight": float(args.clean_kl_weight),
+                "grad_accum": int(args.grad_accum),
+                "max_steps": int(args.max_steps),
+                "seed": int(args.seed),
+                "expert_chunk_size": int(args.expert_chunk_size),
+                "kv_format": args.kv_format,
+                "fp8_wo_a": bool(args.fp8_wo_a),
+                "parity_max_rel_l2": float(args.parity_max_rel_l2),
+                "skip_parity_gate": bool(args.skip_parity_gate),
+            },
+        }
+
         for host, rank, mdir, hcas, iface, gid in (
             ("head", 0, str(model_local), head_hcas, head_iface, head_gid),
             ("worker", 1, model_worker, worker_hcas, worker_iface, worker_gid),
@@ -1569,6 +1783,10 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
                 "NCCL_IB_GID_INDEX": str(gid),
                 "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             }
+            if rank == 0:
+                env["PENANCE_RUN_PROVENANCE_JSON"] = json.dumps(train_run_provenance, sort_keys=True)
+                env["PENANCE_OUTPUT_UID"] = str(os.getuid())
+                env["PENANCE_OUTPUT_GID"] = str(os.getgid())
             dargs = [
                 "docker", "run", "--rm", "--init", "--name", cnames[host],
                 "--gpus", "all", "--network", "host", "--ipc", "private", "--shm-size", "2g",
@@ -1583,7 +1801,7 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
                     "-v", f"{staged_src_head}:/cat/src:ro",
                     "-v", f"{cache_local}:/cat/cache:ro",
                     "-v", f"{staged_manifest_head}:/cat/examples_manifest.json:ro",
-                    "-v", f"{out_local}:/cat/out",
+                    "-v", f"{out_stage}:/cat/out",
                 ]
                 cache_arg = "/cat/cache"
                 out_arg = "/cat/out"
@@ -1640,12 +1858,19 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
             r1_echo_substrings=("[cat_dsv41][r1]", "Traceback", "Error"),
             inactivity_timeout_s=float(args.inactivity_timeout),
         )
+        _promote_staged_train_outputs(
+            out_stage,
+            out_local,
+            protected_paths=protected_train,
+            overwrite=bool(args.overwrite),
+        )
     finally:
         httpd.shutdown()
         httpd.server_close()
         for host in ("worker", "head"):
             run_host(worker, host, ["docker", "rm", "-f", cnames[host]], check=False, timeout=15)
         shutil.rmtree(head_stage, ignore_errors=True)
+        shutil.rmtree(out_stage, ignore_errors=True)
         if worker_stage is not None:
             run_host(worker, "worker", ["rm", "-rf", worker_stage], check=False, timeout=15)
 
@@ -1687,6 +1912,7 @@ def main() -> None:
     p_dump.add_argument("--lora-overlay", default=None)
     p_dump.add_argument("--no-pf-dense-fp8", dest="pf_dense_fp8", action="store_false", default=True)
     p_dump.add_argument("--inactivity-timeout", type=float, default=1800.0)
+    p_dump.add_argument("--catpt-src", default=None, help="Path to catpt/src or catpt/ package dir (auto-resolved if omitted)")
     p_dump.add_argument("--overwrite", action="store_true")
 
     p_tr = sub.add_parser("train-ddp")

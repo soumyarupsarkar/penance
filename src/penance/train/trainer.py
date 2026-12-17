@@ -1148,6 +1148,7 @@ def train_penance_lora(
     *,
     device: str = "auto",
     distributed: str = "auto",
+    allow_legacy_rollouts: bool = False,
 ) -> dict:
     """Train a local or multi-node LoRA adapter and return the aggregate summary saved in out_dir.
 
@@ -1186,15 +1187,22 @@ def train_penance_lora(
             )
         from penance.data.rollouts import validate_rollout_provenance
 
-        validate_rollout_provenance(
+        rollouts_raw = Path(jsonl_path).read_bytes()
+        rollout_prov = validate_rollout_provenance(
             jsonl_path,
             base_model_path=recipe.model.base_model_path,
             reasoning_effort=recipe.eval.reasoning_effort,
+            allow_legacy_rollouts=allow_legacy_rollouts,
+            raw_bytes=rollouts_raw,
         )
         set_seed(cfg.seed)
         tokenizer = AutoTokenizer.from_pretrained(recipe.model.base_model_path)
         examples, data_stats = build_training_examples(
-            jsonl_path, tokenizer, reasoning_effort=recipe.eval.reasoning_effort, max_seq_len=cfg.max_seq_len,
+            jsonl_path,
+            tokenizer,
+            reasoning_effort=recipe.eval.reasoning_effort,
+            max_seq_len=cfg.max_seq_len,
+            raw_bytes=rollouts_raw,
         )
         eligible = [example for example in examples if _eligible(example, cfg)]
         if not eligible:
@@ -1295,7 +1303,7 @@ def train_penance_lora(
         _save_lora_checkpoint(model, out / "final", dist_ctx)
         summary = {
             "algorithm": cfg.algorithm, "steps": cfg.max_steps, **counts, "data_stats": data_stats,
-            "eligible_examples": len(eligible), "last_metrics": metrics,
+            "eligible_examples": len(eligible), "rollout_provenance": rollout_prov, "last_metrics": metrics,
         }
         if dist_ctx.is_main:
             (out / "train_summary.json").write_text(

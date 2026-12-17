@@ -116,28 +116,34 @@ def _training_example(row: dict, tokenizer, reasoning_effort, max_seq_len: int) 
 
 
 def build_training_examples(
-    jsonl_path: str | Path, tokenizer, *, reasoning_effort=None, max_seq_len: int = 2048,
+    jsonl_path: str | Path,
+    tokenizer,
+    *,
+    reasoning_effort=None,
+    max_seq_len: int = 2048,
+    raw_bytes: bytes | None = None,
 ) -> tuple[list[dict], dict]:
     """Count each nonblank input row once. An unusable optional rollout leaves its preference pair intact."""
     kinds = ("tool", "text", "benign")
     stats = {f"{kind}_{outcome}": 0 for kind in kinds for outcome in ("kept", "skipped")}
     examples: list[dict[str, Any]] = []
-    with Path(jsonl_path).open(encoding="utf-8") as stream:
-        for line in stream:
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                row = None
-            kind = row.get("kind") if isinstance(row, dict) else None
-            if kind not in kinds:
-                stats["unknown_skipped"] = stats.get("unknown_skipped", 0) + 1
-                continue
-            example = _training_example(row, tokenizer, reasoning_effort, max_seq_len)
-            if example is None:
-                stats[f"{kind}_skipped"] += 1
-            else:
-                examples.append(example)
-                stats[f"{kind}_kept"] += 1
+    if raw_bytes is None:
+        raw_bytes = Path(jsonl_path).read_bytes()
+    for line in raw_bytes.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        kind = row.get("kind") if isinstance(row, dict) else None
+        if kind not in kinds:
+            stats["unknown_skipped"] = stats.get("unknown_skipped", 0) + 1
+            continue
+        example = _training_example(row, tokenizer, reasoning_effort, max_seq_len)
+        if example is None:
+            stats[f"{kind}_skipped"] += 1
+        else:
+            examples.append(example)
+            stats[f"{kind}_kept"] += 1
     return examples, stats

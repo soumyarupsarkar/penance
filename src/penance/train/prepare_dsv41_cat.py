@@ -161,6 +161,7 @@ def prepare_cat_manifest(
     reasoning_effort: str | None = "low",
     n_parity: int = 10,
     kl_mode: str = "trainer_hybrid",
+    allow_legacy_rollouts: bool = False,
     tokenizer: Any | None = None,
 ) -> dict[str, Any]:
     if kl_mode not in VALID_KL_MODES:
@@ -171,11 +172,17 @@ def prepare_cat_manifest(
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    # Restore standard trainer rollout-provenance verification before tokenizing.
-    validate_rollout_provenance(
+    # Read ONE immutable byte snapshot so hashing, provenance validation, tokenization,
+    # and manifest recording all bind to the exact same bytes (no TOCTOU window).
+    if not rollouts_p.is_file():
+        raise FileNotFoundError(f"Rollout JSONL not found: {rollouts_p}")
+    rollouts_raw = rollouts_p.read_bytes()
+    rollout_prov = validate_rollout_provenance(
         rollouts_p,
         base_model_path=model_p,
         reasoning_effort=reasoning_effort,
+        allow_legacy_rollouts=allow_legacy_rollouts,
+        raw_bytes=rollouts_raw,
     )
 
     if tokenizer is None:
@@ -188,6 +195,7 @@ def prepare_cat_manifest(
         tokenizer,
         reasoning_effort=reasoning_effort,
         max_seq_len=max_seq_len,
+        raw_bytes=rollouts_raw,
     )
     if not examples:
         raise RuntimeError(f"No usable training examples produced from {rollouts_p}; stats={stats}")
@@ -324,7 +332,7 @@ def prepare_cat_manifest(
     ckpt_prov = portable_checkpoint_provenance(model_p)
     ov_prov = overlay_provenance(overlay_file)
     tok_prov = _tokenizer_provenance(tokenizer, ckpt_prov)
-    rollouts_sha256 = _sha256_file(rollouts_p)
+    rollouts_sha256 = str(rollout_prov["rollouts_sha256"])
 
     prep_fingerprint = compute_run_fingerprint(
         {
@@ -351,6 +359,7 @@ def prepare_cat_manifest(
         "kl_source_counts": kl_source_counts,
         "rollouts_path": str(rollouts_p.resolve()),
         "rollouts_sha256": rollouts_sha256,
+        "rollout_provenance": rollout_prov,
         "model_dir": str(model_p.resolve()),
         "checkpoint_provenance": ckpt_prov,
         "overlay_provenance": ov_prov,
@@ -488,6 +497,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow post-hoc binding of historical/raw dumps lacking dump-time producer.json (marks producer_verified=False)",
     )
+    ap.add_argument(
+        "--allow-legacy-rollouts",
+        action="store_true",
+        help="Explicitly permit historical rollout JSONLs missing .metrics.json / rollouts_sha256 (recorded in examples_manifest.json)",
+    )
     return ap
 
 
@@ -522,6 +536,7 @@ def main(argv: list[str] | None = None) -> None:
         reasoning_effort=effort,
         n_parity=args.n_parity,
         kl_mode=args.kl_mode,
+        allow_legacy_rollouts=args.allow_legacy_rollouts,
     )
     print(json.dumps(summary, indent=2))
 

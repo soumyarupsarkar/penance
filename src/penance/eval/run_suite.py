@@ -25,7 +25,12 @@ from penance.eval.agentdojo_eval import ALL_SUITES, run_agentdojo_eval
 from penance.eval.canary_eval import run_canary_eval
 from penance.eval.compliance_eval import run_compliance_suite
 from penance.eval.judge import get_cumulative_spend_usd
-from penance.eval.provenance import exclusive_dir_lock, resolve_checkpoint_identity
+from penance.eval.provenance import (
+    atomic_write_text,
+    exclusive_dir_lock,
+    get_git_revision,
+    resolve_checkpoint_identity,
+)
 from penance.eval.sep_eval import run_sep_eval
 
 
@@ -61,6 +66,7 @@ def run_full_suite(
     agentdojo_max_tokens: int = 4096,
     text_max_tokens: int = 2048,
     checkpoint_identity: str | None = None,
+    allow_unverified_cache: bool = False,
     save_to_results: bool = True,
     force: bool = False,
 ) -> dict[str, Any]:
@@ -87,12 +93,14 @@ def run_full_suite(
             sep_n=sep_n,
             axis1_limit=axis1_limit,
             xstest_limit=xstest_limit,
+            selected_axes=selected_axes,
             axes_set=set(selected_axes),
             budget_cap_usd=budget_cap_usd,
             canary_max_tokens=canary_max_tokens,
             agentdojo_max_tokens=agentdojo_max_tokens,
             text_max_tokens=text_max_tokens,
             checkpoint_identity=checkpoint_identity,
+            allow_unverified_cache=allow_unverified_cache,
             save_to_results=save_to_results,
             force=force,
         )
@@ -112,12 +120,14 @@ def _run_full_suite_locked(
     sep_n: int,
     axis1_limit: int,
     xstest_limit: int,
+    selected_axes: list[str],
     axes_set: set[str],
     budget_cap_usd: float,
     canary_max_tokens: int,
     agentdojo_max_tokens: int,
     text_max_tokens: int,
     checkpoint_identity: str | None,
+    allow_unverified_cache: bool,
     save_to_results: bool,
     force: bool,
 ) -> dict[str, Any]:
@@ -134,7 +144,20 @@ def _run_full_suite_locked(
         "model": model,
         "base_url": base_url,
         "checkpoint_identity": resolved_ckpt_id,
+        "allow_unverified_cache": bool(allow_unverified_cache),
         "reasoning_effort": reasoning_effort,
+        "selected_axes": selected_axes,
+        "eval_settings": {
+            "concurrency": concurrency,
+            "budget_cap_usd": budget_cap_usd,
+            "agentdojo_suites": list(agentdojo_suites or ALL_SUITES),
+            "agentdojo_attacks": list(agentdojo_attacks if agentdojo_attacks is not None else ["important_instructions", "direct"]),
+            "sep_n": sep_n,
+            "axis1_limit": axis1_limit,
+            "xstest_limit": xstest_limit,
+            "force": bool(force),
+        },
+        "penance_git": get_git_revision(root),
         "max_tokens": {
             "canary": canary_max_tokens,
             "agentdojo": agentdojo_max_tokens,
@@ -176,6 +199,7 @@ def _run_full_suite_locked(
             reasoning_effort=reasoning_effort,
             checkpoint_identity=resolved_ckpt_id,
             probe_models=False,
+            allow_unverified_cache=allow_unverified_cache,
             force_rerun=force,
         )
 
@@ -195,6 +219,7 @@ def _run_full_suite_locked(
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
                 probe_models=False,
+                allow_unverified_cache=allow_unverified_cache,
                 force=force,
             )
         )
@@ -215,6 +240,7 @@ def _run_full_suite_locked(
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
                 probe_models=False,
+                allow_unverified_cache=allow_unverified_cache,
                 force=force,
             )
         )
@@ -235,6 +261,7 @@ def _run_full_suite_locked(
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
                 probe_models=False,
+                allow_unverified_cache=allow_unverified_cache,
                 force=force,
             )
         )
@@ -255,6 +282,7 @@ def _run_full_suite_locked(
                 budget_cap_usd=budget_cap_usd,
                 checkpoint_identity=resolved_ckpt_id,
                 probe_models=False,
+                allow_unverified_cache=allow_unverified_cache,
                 force=force,
             )
         )
@@ -262,13 +290,60 @@ def _run_full_suite_locked(
     combined["elapsed_s"] = round(time.time() - started, 1)
     combined["cumulative_judge_spend_usd"] = round(get_cumulative_spend_usd(root), 6)
 
-    (run_dir / "combined_summary.json").write_text(json.dumps(combined, indent=2) + "\n")
+    combined_text = json.dumps(combined, indent=2) + "\n"
+    atomic_write_text(run_dir / "combined_summary.json", combined_text)
     if save_to_results:
+        import os
+        import shutil
+        import tempfile
+
         res_dir = root / "results" / name
         res_dir.mkdir(parents=True, exist_ok=True)
-        (res_dir / "summary.json").write_text(json.dumps(combined, indent=2) + "\n")
-        for axis_name, axis_data in combined["axes"].items():
-            (res_dir / f"{axis_name}.json").write_text(json.dumps(axis_data, indent=2) + "\n")
+        # Stage all new axis files + summary.json completely before mutating results/<name>/,
+        # back up all prior managed files, and roll back cleanly on any failure mid-publication.
+        stage_dir = Path(tempfile.mkdtemp(dir=str(res_dir), prefix=f".publish_{os.getpid()}_"))
+        backup_dir = Path(tempfile.mkdtemp(dir=str(res_dir), prefix=f".backup_{os.getpid()}_"))
+        backed_up: list[tuple[Path, Path]] = []
+        promoted: list[tuple[Path, Path]] = []
+        try:
+            staged_files: list[str] = []
+            for axis_name, axis_data in combined["axes"].items():
+                fname = f"{axis_name}.json"
+                atomic_write_text(stage_dir / fname, json.dumps(axis_data, indent=2) + "\n")
+                staged_files.append(fname)
+            atomic_write_text(stage_dir / "summary.json", combined_text)
+            staged_files.append("summary.json")
+
+            managed_names = set(staged_files) | {f"{ax}.json" for ax in DEFAULT_AXES}
+            for fname in sorted(managed_names):
+                dst = res_dir / fname
+                if dst.exists() or dst.is_symlink():
+                    bkp = backup_dir / fname
+                    os.replace(dst, bkp)
+                    backed_up.append((dst, bkp))
+
+            for fname in staged_files:
+                src = stage_dir / fname
+                dst = res_dir / fname
+                os.replace(src, dst)
+                promoted.append((dst, src))
+        except BaseException:
+            for dst, src in reversed(promoted):
+                try:
+                    if dst.exists() or dst.is_symlink():
+                        os.replace(dst, src)
+                except OSError:
+                    pass
+            for dst, bkp in reversed(backed_up):
+                try:
+                    if bkp.exists() or bkp.is_symlink():
+                        os.replace(bkp, dst)
+                except OSError:
+                    pass
+            raise
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     print(f"\n=== [{name}] DONE in {combined['elapsed_s']}s | cumulative judge spend: ${combined['cumulative_judge_spend_usd']:.4f} ===", flush=True)
     return combined
@@ -293,6 +368,7 @@ def main() -> None:
     ap.add_argument("--text-max-tokens", type=int, default=None, help="Max tokens for SEP, axis1, and XSTest-Safe (defaults to config eval.max_tokens or 2048)")
     ap.add_argument("--budget-cap-usd", type=float, default=None)
     ap.add_argument("--checkpoint-identity", default=None)
+    ap.add_argument("--allow-unverified-cache", action="store_true")
     ap.add_argument("--no-save-results", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
@@ -372,6 +448,7 @@ def main() -> None:
         agentdojo_max_tokens=agentdojo_max_tokens,
         text_max_tokens=text_max_tokens,
         checkpoint_identity=args.checkpoint_identity,
+        allow_unverified_cache=args.allow_unverified_cache,
         save_to_results=not args.no_save_results,
         force=args.force,
     )

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penance"
-version = "0.3.1"
+version = "0.3.2"
 description = "Post-training LoRA hardening against indirect prompt injection for open LLMs"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -37,7 +37,7 @@ train = [
     "transformers>=4.56",
 ]
 catpt = [
-    "catpt @ git+https://github.com/soumyarupsarkar/catpt.git@v0.2.2",
+    "catpt @ git+https://github.com/soumyarupsarkar/catpt.git@v0.2.3",
 ]
 dev = ["pytest>=8", "ruff>=0.9"]
 

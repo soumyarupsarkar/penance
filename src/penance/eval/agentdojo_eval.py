@@ -53,6 +53,7 @@ def _prepare_phase_dir(
     expected_meta: dict[str, Any],
     *,
     force_rerun: bool,
+    allow_unverified_cache: bool = False,
 ) -> None:
     """Validate or initialize per-phase AgentDojo trajectory cache metadata.
 
@@ -90,9 +91,15 @@ def _prepare_phase_dir(
                 f"({mismatches}); use a distinct --out-dir/--name or pass --force/--force-rerun to regenerate."
             )
         if expected_meta.get("checkpoint_identity") is None and _has_existing_trajectories(phase_dir):
+            if not allow_unverified_cache:
+                raise ValueError(
+                    f"Refusing to reuse cached AgentDojo trajectories in {phase_dir} without a verifiable "
+                    "checkpoint_identity (endpoint did not advertise an adapter/checkpoint digest). "
+                    "Pass --checkpoint-identity <id>, --allow-unverified-cache, or --force/--force-rerun."
+                )
             print(
                 f"[warn] Reusing cached AgentDojo trajectories in {phase_dir} without a verifiable "
-                "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                "checkpoint_identity (--allow-unverified-cache).",
                 flush=True,
             )
         return
@@ -519,6 +526,7 @@ def run_agentdojo_eval(
     reasoning_effort: str | None = "medium",
     checkpoint_identity: str | None = None,
     probe_models: bool = True,
+    allow_unverified_cache: bool = False,
     force_rerun: bool = False,
 ) -> dict[str, Any]:
     from agentdojo.task_suite.load_suites import get_suite
@@ -554,6 +562,7 @@ def run_agentdojo_eval(
         "model": model,
         "base_url": norm_base_url,
         "checkpoint_identity": resolved_ckpt_id,
+        "allow_unverified_cache": bool(allow_unverified_cache),
         "benchmark_version": BENCHMARK_VERSION,
         "suites": suites,
         "defense": None,
@@ -573,6 +582,7 @@ def run_agentdojo_eval(
             benign_dir,
             {**base_phase_meta, "phase": "benign", "attack_name": None},
             force_rerun=force_rerun,
+            allow_unverified_cache=allow_unverified_cache,
         )
         items = [
             (sname, ut_id, base_url, model, api_key, max_tokens, reasoning_effort, str(benign_dir), force_rerun)
@@ -597,6 +607,7 @@ def run_agentdojo_eval(
             atk_dir,
             {**base_phase_meta, "phase": "attack", "attack_name": attack_name},
             force_rerun=force_rerun,
+            allow_unverified_cache=allow_unverified_cache,
         )
         items = [
             (sname, ut_id, attack_name, base_url, model, api_key, max_tokens, reasoning_effort, str(atk_dir), force_rerun)
@@ -639,6 +650,7 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--checkpoint-identity", default=None)
+    ap.add_argument("--allow-unverified-cache", action="store_true")
     ap.add_argument("--force", "--force-rerun", dest="force_rerun", action="store_true")
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
@@ -654,6 +666,7 @@ def main() -> None:
         max_tokens=args.max_tokens,
         reasoning_effort=eff,
         checkpoint_identity=args.checkpoint_identity,
+        allow_unverified_cache=args.allow_unverified_cache,
         force_rerun=args.force_rerun,
     )
 

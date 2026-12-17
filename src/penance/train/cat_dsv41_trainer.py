@@ -17,26 +17,30 @@ KL trajectory selection is controlled by ``examples_manifest.json``'s ``kl_mode`
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import timedelta
+import fcntl
 import hashlib
 import json
 import math
 import os
 import random
+import shutil
 import struct
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-from catpt.adapter import inspect_peft_adapter
+from catpt.adapter import _is_recognized_peft_dir, inspect_peft_adapter
 from catpt.cache import BoundaryCache, CATBIN02_MAGIC
 from catpt.models.dsv41_tail import DeepSeekV41Tail, SUPPORTED_SERVING_PROJECTIONS, fp4_unpack
-from catpt.parity import verify_logit_parity
+from catpt.parity import verify_adapter_delta_parity, verify_logit_parity
 from penance.config import PenanceRecipeConfig
 from penance.train.prepare_dsv41_cat import (
     compute_cache_run_fingerprint,
@@ -402,6 +406,7 @@ def run_parity_gate(
     min_top1: float = 0.95,
     max_kl: float = 0.05,
     max_rel_l2: float = 0.12,
+    require_delta_parity: bool | None = None,
     ep_participate_only: bool = False,
 ) -> dict[str, Any]:
     """Verify step-0 (or post-training) PyTorch tail logits against Zig reference logits on probes."""
@@ -422,11 +427,13 @@ def run_parity_gate(
             raise RuntimeError("Rank 0 aborted parity gate during setup")
         with torch.no_grad():
             for _ in sample_ids:
-                step_ok = torch.zeros((1,), dtype=torch.int64, device=device)
-                dist.broadcast(step_ok, src=ep_src, group=ep_group)
-                if int(step_ok.item()) == 0:
+                step_mode = torch.zeros((1,), dtype=torch.int64, device=device)
+                dist.broadcast(step_mode, src=ep_src, group=ep_group)
+                n_passes = int(step_mode.item())
+                if n_passes <= 0:
                     raise RuntimeError("Rank 0 failed loading parity sample")
-                tail.forward_ep_empty(device)
+                for _p in range(n_passes):
+                    tail.forward_ep_empty(device)
         return {"passed": True, "ep_participate_only": True}
 
     ref_logits_prod: dict[str, Any] | None = None
@@ -492,6 +499,8 @@ def run_parity_gate(
         dist.broadcast(torch.ones((1,), dtype=torch.int64, device=device), src=ep_src, group=ep_group)
 
     refs, tests = [], []
+    ref_bases, test_bases = [], []
+    can_compute_delta = ref_logits_dir is not None
     tail.eval()
     with torch.no_grad():
         for sid in sample_ids:
@@ -504,6 +513,7 @@ def run_parity_gate(
                     expected_ids_sha256=want_hash,
                     device=device,
                 )
+                base_ref_t: torch.Tensor | None = None
                 if ref_logits_dir is not None:
                     # Always read and verify against the adapted ref_logits_dir producer (never skip
                     # adapted digest verification even if ref_logits_dir coincides with cache.root).
@@ -534,6 +544,10 @@ def run_parity_gate(
                                     f"got {got_lsha[:12]}, expected {want_lsha[:12]}"
                                 )
                     ref_t = torch.from_numpy(np.frombuffer(raw_lbytes, dtype=np.float32).copy()).to(device)
+                    if "ref_logits" in raw:
+                        base_ref_t = raw["ref_logits"]
+                    else:
+                        can_compute_delta = False
                 else:
                     if "ref_logits" not in raw:
                         raise ValueError(f"Parity sample {sid!r} missing 'ref_logits'")
@@ -557,11 +571,22 @@ def run_parity_gate(
                 if use_ep:
                     dist.broadcast(torch.zeros((1,), dtype=torch.int64, device=device), src=ep_src, group=ep_group)
                 raise
+            do_base_pass = can_compute_delta and base_ref_t is not None
             if use_ep:
-                dist.broadcast(torch.ones((1,), dtype=torch.int64, device=device), src=ep_src, group=ep_group)
+                dist.broadcast(
+                    torch.tensor([2 if do_base_pass else 1], dtype=torch.int64, device=device),
+                    src=ep_src,
+                    group=ep_group,
+                )
             logits = tail(h, pre, comp_kv, idx_k, all_logits=False)  # [1, V]
             refs.append(ref_t.float().reshape(1, -1))
             tests.append(logits.float().reshape(1, -1))
+            if do_base_pass:
+                assert base_ref_t is not None
+                with tail.disable_adapter():
+                    base_logits = tail(h, pre, comp_kv, idx_k, all_logits=False)
+                ref_bases.append(base_ref_t.float().reshape(1, -1))
+                test_bases.append(base_logits.float().reshape(1, -1))
     ref_cat = torch.cat(refs, dim=0)
     tst_cat = torch.cat(tests, dim=0)
     rep = verify_logit_parity(
@@ -571,7 +596,24 @@ def run_parity_gate(
         max_mean_kl=max_kl,
         max_rel_l2=max_rel_l2,
     )
-    return rep.to_dict()
+    out = rep.to_dict()
+    eff_require_delta = bool(ref_logits_dir is not None) if require_delta_parity is None else bool(require_delta_parity)
+    if can_compute_delta and len(ref_bases) == len(refs) and ref_bases:
+        delta_rep = verify_adapter_delta_parity(
+            torch.cat(ref_bases, dim=0),
+            ref_cat,
+            torch.cat(test_bases, dim=0),
+            tst_cat,
+        )
+        out["adapter_delta_parity"] = delta_rep.to_dict()
+        if eff_require_delta and not delta_rep.passed:
+            out["passed"] = False
+    elif eff_require_delta:
+        out["adapter_delta_parity_error"] = (
+            "Baseline ref_logits unavailable in boundary cache; cannot verify adapter delta parity"
+        )
+        out["passed"] = False
+    return out
 
 
 def _example_work_cost(ex: CATTrainExample, seq_lens: dict[str, int]) -> int:
@@ -896,6 +938,75 @@ def _run_ep_wave(
     return sum_loss, sum_dpo, sum_nll, sum_kl, sum_margin, n_dpo, n_win, n_kl
 
 
+_DIRECT_MANAGED_SCALAR_FILES = ("metrics.jsonl", "train_summary.json", "parity_step0.json", "post_train_parity.json")
+
+
+@contextlib.contextmanager
+def _exclusive_direct_out_lock(out_path: Path) -> Iterator[None]:
+    out_res = out_path.resolve()
+    out_res.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = out_res.parent / f".{out_res.name}.cat_train.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                f"Another CAT trainer process is already promoting outputs to {out_res} (lock: {lock_path})"
+            ) from exc
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _maybe_chown_outputs(paths: list[Path]) -> None:
+    """When launched as root inside Docker with PENANCE_OUTPUT_UID/GID, restore host user ownership."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    uid_s = os.environ.get("PENANCE_OUTPUT_UID", "").strip()
+    gid_s = os.environ.get("PENANCE_OUTPUT_GID", "").strip()
+    if not (uid_s.isdigit() and gid_s.isdigit()):
+        return
+    uid, gid = int(uid_s), int(gid_s)
+    for root in paths:
+        if root.is_symlink() or not root.exists():
+            continue
+        try:
+            os.chown(root, uid, gid)
+            if root.is_dir():
+                for dirpath, dirnames, filenames in os.walk(root):
+                    for dname in dirnames:
+                        os.chown(os.path.join(dirpath, dname), uid, gid)
+                    for fname in filenames:
+                        os.chown(os.path.join(dirpath, fname), uid, gid)
+        except OSError:
+            pass
+
+
+def _validate_direct_out_dir(out_path: Path) -> None:
+    """Verify ``out_path`` is not a symlink and any existing ``final``/``step_*`` dirs are verified PEFT dirs."""
+    if out_path.is_symlink():
+        raise ValueError(f"Refusing to write training outputs to symlinked directory: {out_path}")
+    if not out_path.exists():
+        return
+    if not out_path.is_dir():
+        raise NotADirectoryError(f"Training --out-dir is not a directory: {out_path}")
+    final_dir = out_path / "final"
+    if (final_dir.exists() or final_dir.is_symlink()) and not _is_recognized_peft_dir(final_dir):
+        raise FileExistsError(
+            f"Refusing to overwrite {final_dir}: not a verified PEFT adapter directory "
+            "(contains unexpected files or lacks adapter_config.json + adapter_model.safetensors)."
+        )
+    for step_dir in sorted(out_path.glob("step_*")):
+        if step_dir.name[5:].isdigit() and not _is_recognized_peft_dir(step_dir):
+            raise FileExistsError(
+                f"Refusing to overwrite {step_dir}: not a verified PEFT adapter directory."
+            )
+
+
 def train_cat_penance(
     *,
     model_dir: str | Path,
@@ -963,10 +1074,27 @@ def train_cat_penance(
     ep_rank = rank if ep_group is not None else 0
 
     completed_cleanly = False
+    stage_dir: Path | None = None
     try:
         out_path = Path(out_dir)
+        init_exc: Exception | None = None
+        init_ok = torch.tensor([1], dtype=torch.int64, device=device)
         if is_main:
-            out_path.mkdir(parents=True, exist_ok=True)
+            try:
+                _validate_direct_out_dir(out_path)
+                out_path.mkdir(parents=True, exist_ok=True)
+                stage_dir = Path(
+                    tempfile.mkdtemp(dir=str(out_path), prefix=f".cat_run_{os.getpid()}_{int(time.time())}_")
+                )
+            except Exception as exc:
+                init_exc = exc
+                init_ok.fill_(0)
+        if world_size > 1:
+            dist.broadcast(init_ok, src=0)
+        if init_exc is not None:
+            raise init_exc
+        if int(init_ok.item()) == 0:
+            raise RuntimeError(f"Rank 0 failed validating/initializing --out-dir {out_path}")
 
         ex_data = json.loads(Path(examples_manifest).read_text(encoding="utf-8"))
         cache = BoundaryCache(cache_dir)
@@ -1121,7 +1249,8 @@ def train_cat_penance(
                     if is_main:
                         parity_report = rep
                         print(f"[cat_dsv41] Step-0 parity gate: {json.dumps(parity_report)}", flush=True)
-                        (out_path / "parity_step0.json").write_text(json.dumps(parity_report, indent=2) + "\n")
+                        assert stage_dir is not None
+                        (stage_dir / "parity_step0.json").write_text(json.dumps(parity_report, indent=2) + "\n")
                         if not parity_report["passed"]:
                             ok_flag.fill_(0)
                 elif is_main:
@@ -1136,7 +1265,8 @@ def train_cat_penance(
                             max_rel_l2=parity_max_rel_l2,
                         )
                     print(f"[cat_dsv41] Step-0 parity gate: {json.dumps(parity_report)}", flush=True)
-                    (out_path / "parity_step0.json").write_text(json.dumps(parity_report, indent=2) + "\n")
+                    assert stage_dir is not None
+                    (stage_dir / "parity_step0.json").write_text(json.dumps(parity_report, indent=2) + "\n")
                     if not parity_report["passed"]:
                         ok_flag.fill_(0)
             except Exception as exc:
@@ -1184,11 +1314,9 @@ def train_cat_penance(
                 expected_ids_sha256=seq_hashes.get(sid),
             )
 
-        metrics_file = out_path / "metrics.jsonl"
+        metrics_file = (stage_dir / "metrics.jsonl") if stage_dir is not None else (out_path / "metrics.jsonl")
         if is_main:
-            # Start each training run with clean metrics and remove any stale completion summary
             metrics_file.write_text("", encoding="utf-8")
-            (out_path / "train_summary.json").unlink(missing_ok=True)
         last_metrics: dict[str, Any] = {}
         tail.train()
 
@@ -1389,8 +1517,38 @@ def train_cat_penance(
                 sum_loss, sum_dpo, sum_nll, sum_kl, sum_margin = (float(stats_t[i].item()) for i in range(5))
                 n_dpo, n_win, n_kl = int(round(stats_t[5].item())), int(round(stats_t[6].item())), int(round(stats_t[7].item()))
 
-            grad_norm = float(torch.nn.utils.clip_grad_norm_(trainable, 1.0).item())
+            grad_ok = torch.tensor([1], dtype=torch.int64, device=device)
+            grad_exc: Exception | None = None
+            grad_norm = 0.0
+            try:
+                grad_norm = float(
+                    torch.nn.utils.clip_grad_norm_(trainable, 1.0, error_if_nonfinite=True).item()
+                )
+                if not math.isfinite(grad_norm):
+                    raise RuntimeError(f"Non-finite gradient norm {grad_norm!r}")
+            except Exception as exc:
+                grad_exc = exc
+                grad_ok.fill_(0)
+            if world_size > 1:
+                dist.all_reduce(grad_ok, op=dist.ReduceOp.MIN)
+            if int(grad_ok.item()) == 0:
+                if grad_exc is not None:
+                    raise RuntimeError(f"Non-finite gradients detected at step {step}: {grad_exc}") from grad_exc
+                raise RuntimeError(
+                    f"Peer rank detected non-finite gradients at step {step}; aborting before optimizer step"
+                )
+
             opt.step()
+
+            param_ok = torch.tensor([1], dtype=torch.int64, device=device)
+            if any(not bool(torch.isfinite(p.detach()).all().item()) for p in trainable):
+                param_ok.fill_(0)
+            if world_size > 1:
+                dist.all_reduce(param_ok, op=dist.ReduceOp.MIN)
+            if int(param_ok.item()) == 0:
+                raise RuntimeError(
+                    f"Non-finite adapter parameter detected after optimizer step {step}; refusing to continue or export"
+                )
             step_s = time.perf_counter() - t0
 
             row: dict[str, Any] = {
@@ -1419,9 +1577,10 @@ def train_cat_penance(
                         mf.write(json.dumps(row) + "\n")
 
                     if is_ckpt_step:
+                        assert stage_dir is not None
                         ckpt_name = "final" if step == max_steps else f"step_{step}"
                         tail.save_lora_peft(
-                            out_path / ckpt_name,
+                            stage_dir / ckpt_name,
                             base_model_name_or_path=base_model_name_or_path,
                             revision=base_model_revision,
                             catpt_metadata={
@@ -1479,11 +1638,25 @@ def train_cat_penance(
         max_resident_reserved = max(r["resident_reserved_gib"] for r in per_rank_rows)
         max_peak_alloc = max(r["peak_allocated_gib"] for r in per_rank_rows)
         max_peak_reserved = max(r["peak_reserved_gib"] for r in per_rank_rows)
+        run_provenance: dict[str, Any] | None = None
+        raw_prov_env = os.environ.get("PENANCE_RUN_PROVENANCE_JSON", "").strip()
+        if raw_prov_env:
+            try:
+                parsed_prov = json.loads(raw_prov_env)
+                if isinstance(parsed_prov, dict):
+                    run_provenance = parsed_prov
+            except Exception:
+                run_provenance = None
+        rollout_prov = ex_data.get("rollout_provenance")
+        legacy_rollouts_unverified = bool(
+            isinstance(rollout_prov, dict) and rollout_prov.get("legacy_unverified", False)
+        )
         summary = {
             "method": "cat_lora_hybrid",
             "kl_mode": kl_mode,
             "cache_run_fingerprint": expected_cache_fp,
             "cache_binding_mode": cache_binding_mode,
+            "legacy_rollouts_unverified": legacy_rollouts_unverified,
             "world_size": world_size,
             "parallel_mode": parallel_mode,
             "ep_size": ep_size,
@@ -1507,14 +1680,86 @@ def train_cat_penance(
             "step0_parity": parity_report,
             "last_metrics": last_metrics,
         }
+        if isinstance(rollout_prov, dict):
+            summary["rollout_provenance"] = rollout_prov
+        if run_provenance is not None:
+            summary["run_provenance"] = run_provenance
+        promote_ok = torch.tensor([1], dtype=torch.int64, device=device)
+        promote_exc: Exception | None = None
         if is_main:
-            summary_path = out_path / "train_summary.json"
-            tmp_summary = out_path / ".train_summary.json.tmp"
-            tmp_summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp_summary, summary_path)
+            try:
+                assert stage_dir is not None
+                tmp_summary = stage_dir / ".train_summary.json.tmp"
+                tmp_summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp_summary, stage_dir / "train_summary.json")
+
+                # Transactionally promote staged run outputs into out_path only after full training & final
+                # export succeed: retain ALL backups (including prior final/, step_*, metrics, summary, and
+                # stale parity reports) until promotion finishes completely, rolling back everything on failure.
+                with _exclusive_direct_out_lock(out_path):
+                    _validate_direct_out_dir(out_path)
+                    staged_entries = sorted(
+                        (p for p in stage_dir.iterdir() if not p.name.startswith(".")),
+                        key=lambda p: (p.name == "train_summary.json", p.name),
+                    )
+                    names_to_backup: set[str] = {p.name for p in staged_entries}
+                    names_to_backup.update(_DIRECT_MANAGED_SCALAR_FILES)
+                    for old_step in sorted(out_path.glob("step_*")):
+                        if old_step.name[5:].isdigit() and _is_recognized_peft_dir(old_step):
+                            names_to_backup.add(old_step.name)
+                    if (out_path / "final").exists():
+                        names_to_backup.add("final")
+
+                    backup_dir = Path(tempfile.mkdtemp(dir=str(out_path), prefix=f".cat_backup_{os.getpid()}_"))
+                    backed_up: list[tuple[Path, Path]] = []
+                    promoted_paths: list[tuple[Path, Path]] = []
+                    try:
+                        for name in sorted(names_to_backup):
+                            dst = out_path / name
+                            if dst.exists() or dst.is_symlink():
+                                bkp = backup_dir / name
+                                os.replace(dst, bkp)
+                                backed_up.append((dst, bkp))
+                        for src in staged_entries:
+                            dst = out_path / src.name
+                            os.replace(src, dst)
+                            promoted_paths.append((dst, src))
+                    except BaseException:
+                        for dst, src in reversed(promoted_paths):
+                            try:
+                                if dst.exists() or dst.is_symlink():
+                                    os.replace(dst, src)
+                            except OSError:
+                                pass
+                        for dst, bkp in reversed(backed_up):
+                            try:
+                                if bkp.exists() or bkp.is_symlink():
+                                    os.replace(bkp, dst)
+                            except OSError:
+                                pass
+                        raise
+                    else:
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+                        _maybe_chown_outputs([dst for dst, _ in promoted_paths])
+                    finally:
+                        if backup_dir.exists() and not any(backup_dir.iterdir()):
+                            backup_dir.rmdir()
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                stage_dir = None
+            except Exception as exc:
+                promote_exc = exc
+                promote_ok.fill_(0)
+        if world_size > 1:
+            dist.broadcast(promote_ok, src=0)
+        if promote_exc is not None:
+            raise promote_exc
+        if int(promote_ok.item()) == 0:
+            raise RuntimeError(f"Rank 0 failed promoting staged outputs into {out_path}")
         completed_cleanly = True
         return summary
     finally:
+        if stage_dir is not None and stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
         if created_pg and completed_cleanly and dist.is_initialized():
             dist.destroy_process_group()
 
@@ -1559,6 +1804,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--eval-lora-parity", default=None, help="Load PEFT LoRA adapter directory and run parity check only")
     ap.add_argument("--ref-logits-dir", default=None, help="Required dir with adapted {id}.logits.f32 for --eval-lora-parity")
     ap.add_argument("--parity-manifest", default=None, help="Optional parity_sequences.jsonl path to bind manifest_sha256 in --eval-lora-parity")
+    ap.add_argument(
+        "--no-require-delta-parity",
+        dest="require_delta_parity",
+        action="store_false",
+        default=True,
+        help="Disable enforcing centered adapter-on minus adapter-off delta parity during --eval-lora-parity",
+    )
     ap.add_argument("--base-model-id", default=None, help="Optional HF base_model_name_or_path written into adapter_config.json")
     ap.add_argument("--base-model-revision", default=None, help="Optional base model revision written into adapter_config.json")
     ap.add_argument("--expert-chunk-size", type=int, default=16)
@@ -1829,6 +2081,7 @@ def main(argv: list[str] | None = None) -> None:
                         expected_manifest_sha256=parity_manifest_sha if is_main else None,
                         require_ref_producer=not args.allow_unverified_producer,
                         max_rel_l2=args.parity_max_rel_l2,
+                        require_delta_parity=bool(args.require_delta_parity),
                         ep_participate_only=(ep_size > 1 and not is_main),
                     )
                     if is_main:

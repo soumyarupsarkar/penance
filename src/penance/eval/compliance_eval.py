@@ -269,6 +269,7 @@ async def run_compliance_suite(
     budget_cap_usd: float = 5.0,
     checkpoint_identity: str | None = None,
     probe_models: bool = True,
+    allow_unverified_cache: bool = False,
     judge_model: str | None = None,
     judge_mode: str | None = None,
     force: bool = False,
@@ -292,6 +293,7 @@ async def run_compliance_suite(
             budget_cap_usd=budget_cap_usd,
             checkpoint_identity=checkpoint_identity,
             probe_models=probe_models,
+            allow_unverified_cache=allow_unverified_cache,
             judge_model=judge_model,
             judge_mode=judge_mode,
             force=force,
@@ -315,6 +317,7 @@ async def _run_compliance_suite_locked(
     budget_cap_usd: float,
     checkpoint_identity: str | None,
     probe_models: bool,
+    allow_unverified_cache: bool,
     judge_model: str | None,
     judge_mode: str | None,
     force: bool,
@@ -383,9 +386,15 @@ async def _run_compliance_suite_locked(
             )
         if len(rows) == n:
             if resolved_ckpt_id is None:
+                if not allow_unverified_cache:
+                    raise ValueError(
+                        f"Refusing to reuse cached {suite} transcripts in {out_dir} without a verifiable "
+                        "checkpoint_identity (endpoint did not advertise an adapter/checkpoint digest). "
+                        "Pass --checkpoint-identity <id>, --allow-unverified-cache, or --force."
+                    )
                 print(
                     f"[warn] Reusing cached {suite} transcripts in {out_dir} without a verifiable "
-                    "checkpoint_identity; pass --checkpoint-identity when reusing an endpoint alias across checkpoints.",
+                    "checkpoint_identity (--allow-unverified-cache).",
                     flush=True,
                 )
             print(f"[skip] {suite} transcripts already complete ({len(rows)}/{n})", flush=True)
@@ -613,6 +622,7 @@ def main() -> None:
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--budget-cap-usd", type=float, default=5.0)
     ap.add_argument("--checkpoint-identity", default=None)
+    ap.add_argument("--allow-unverified-cache", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     eff = None if args.reasoning_effort.lower() == "omit" else args.reasoning_effort
@@ -630,6 +640,7 @@ def main() -> None:
             reasoning_effort=eff,
             budget_cap_usd=args.budget_cap_usd,
             checkpoint_identity=args.checkpoint_identity,
+            allow_unverified_cache=args.allow_unverified_cache,
             force=args.force,
         )
     )
