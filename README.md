@@ -57,15 +57,15 @@ hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
   --local-dir "$PENANCE_DS_LORA_DIR"
 
-# 2. Clone Mia's 1214 recipe at v1.4.2 (configure scripts/local.sh & download EXL3 weights per its README if new)
+# 2. Clone Mia's 1214 recipe at v1.5.0 (configure scripts/local.sh & download EXL3 weights per its README if new)
 git clone https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks.git
 cd DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
-git checkout v1.4.2
+git checkout v1.5.0
 
 # 3. Drop the catpt PEFT serving patch into zig/patches-upstream/ and apply the LORA_OVERLAY hook to start.sh
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.3/patches/mia-1214/9000-dsv41-lora-serving.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/9000-dsv41-lora-serving.patch \
   -o zig/patches-upstream/9000-dsv41-lora-serving.patch
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.3/patches/mia-1214/start-sh-lora-overlay.patch | git apply
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/start-sh-lora-overlay.patch | git apply
 
 # 4. Serve Blackfrost 1214 + Penance LoRA (first run rebuilds & syncs the patched image to both Sparks)
 DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
@@ -489,7 +489,7 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 <details>
 <summary><b>Train <code>DeepSeek-V4.1-Flash-1214</code> via CAT-LoRA on 2× DGX Spark (~26m cache dump + 3h 44m All-to-All EP training, using Mia's <code>DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks</code>)</b></summary>
 
-Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.4.2`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.3/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
+Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.5.0`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.4/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
 
 ```bash
 export PENANCE_ROOT="$PWD"
@@ -501,7 +501,7 @@ export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1
 export MODEL_DIR="${MODEL_DIR:-$DSV41_MODEL_DIR}"
 
 # 0. Install the CAT boundary-dump patch (9001, stacks on serving patch 9000) and verify auto-discovered 2-Spark paths
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.3/patches/mia-1214/9001-dsv41-cat-dump.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/9001-dsv41-cat-dump.patch \
   -o "$MIA_1214_DIR/zig/patches-upstream/9001-dsv41-cat-dump.patch"
 python3 scripts/run_dsv41_1214_cat_ops.py show-cluster --recipe-dir "$MIA_1214_DIR"
 

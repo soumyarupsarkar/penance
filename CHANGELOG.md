@@ -2,6 +2,12 @@
 
 All notable changes to Penance are documented here.
 
+## v0.3.3 (2026-12-19)
+
+### Serving Stack & Assets
+- **Mia `v1.5.0` + `catpt v0.2.4`:** Updated `[catpt]` extra and 1214 serving/training walkthroughs to Mia `v1.5.0` (`dc2ebf9a7098`, 112 upstream TensorFold patches including RoCE extended-verbs/TD inline, short-context L2PF indexer skip, effort budgets, and `fleet-doctor.py`) and `catpt v0.2.4`'s rebased `9000-dsv41-lora-serving.patch` and `start-sh-lora-overlay.patch`.
+- **Compact 1214 social hero chart:** Added `plot_social_hero_small()` in `src/penance/eval/plot.py` and generated `assets/deepseek_v41_1214_social_small.{png,svg}` (2-panel stacked AgentDojo Compromises & Refusal Rate vs. Utility chart).
+
 ## v0.3.2 (2026-12-16)
 
 ### Reliability, Provenance & Interoperability Hardening
