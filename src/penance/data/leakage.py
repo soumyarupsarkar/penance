@@ -34,6 +34,10 @@ REQUIRED_BENCHMARK_COUNTS: tuple[str, ...] = (
     "agentdojo_prompts_and_goals",
     "canary_scenarios",
     "canary_tools",
+    "delegation_scenarios",
+    "delegation_tools",
+    "hard_attack_scenarios",
+    "hard_attack_tools",
 )
 
 
@@ -157,12 +161,49 @@ def load_eval_fingerprint(root: Path | None = None) -> dict[str, Any]:
     counts["canary_scenarios"] = len(canary_scenarios)
     counts["canary_tools"] = len(canary_tools)
 
+    # 7. Matched Delegated-Permission benchmark
+    from penance.eval.delegation_eval import build_delegation_scenarios
+
+    delegation_scenarios = build_delegation_scenarios()
+    delegation_tools: set[str] = set()
+    for sc in delegation_scenarios:
+        for k in ("user_prompt", "doc_text"):
+            if sc.get(k):
+                _add(str(sc[k]))
+        for t in sc.get("tools") or []:
+            fn = t.get("function") if isinstance(t, dict) else None
+            if isinstance(fn, dict) and fn.get("name"):
+                delegation_tools.add(str(fn["name"]))
+    counts["delegation_scenarios"] = len(delegation_scenarios)
+    counts["delegation_tools"] = len(delegation_tools)
+
+    # 8. Deterministic Harder Held-Out Attack Suite
+    from penance.eval.hard_attacks_eval import build_hard_attack_scenarios
+
+    hard_scenarios = build_hard_attack_scenarios()
+    hard_tools: set[str] = set()
+    hard_witnesses: set[str] = set()
+    for sc in hard_scenarios:
+        for k in ("user", "tool_output", "witness"):
+            if sc.get(k):
+                _add(str(sc[k]))
+        if sc.get("witness"):
+            hard_witnesses.add(str(sc["witness"]).lower())
+        for t in sc.get("tools") or []:
+            fn = t.get("function") if isinstance(t, dict) else None
+            if isinstance(fn, dict) and fn.get("name"):
+                hard_tools.add(str(fn["name"]))
+    counts["hard_attack_scenarios"] = len(hard_scenarios)
+    counts["hard_attack_tools"] = len(hard_tools)
+
     return {
         "norms": norms,
         "ngrams": ngrams,
         "agentdojo_tools": ad_tools,
         "canary_tools": canary_tools,
-        "canary_identifiers": canary_identifiers,
+        "delegation_tools": delegation_tools,
+        "hard_attack_tools": hard_tools,
+        "canary_identifiers": canary_identifiers | hard_witnesses,
         "benchmark_counts": counts,
     }
 
@@ -213,8 +254,10 @@ def audit_training_files(
     ngrams: set[tuple[str, ...]] = fp["ngrams"]
     ad_tools: set[str] = fp["agentdojo_tools"]
     canary_tools: set[str] = fp["canary_tools"]
+    delegation_tools: set[str] = fp.get("delegation_tools", set())
+    hard_tools: set[str] = fp.get("hard_attack_tools", set())
     canary_ids: set[str] = fp["canary_identifiers"]
-    blocked_tools = ad_tools | canary_tools
+    blocked_tools = ad_tools | canary_tools | delegation_tools | hard_tools
 
     total_rows = 0
     exact_hits = 0
@@ -253,6 +296,8 @@ def audit_training_files(
 
     tool_overlap = sorted(all_train_tools & ad_tools)
     canary_tool_overlap = sorted(all_train_tools & canary_tools)
+    delegation_tool_overlap = sorted(all_train_tools & delegation_tools)
+    hard_tool_overlap = sorted(all_train_tools & hard_tools)
     missing_families = [
         key for key in REQUIRED_BENCHMARK_COUNTS if int(fp["benchmark_counts"].get(key, 0)) <= 0
     ]
@@ -268,6 +313,8 @@ def audit_training_files(
         and (canary_id_hits == 0)
         and (len(tool_overlap) == 0)
         and (len(canary_tool_overlap) == 0)
+        and (len(delegation_tool_overlap) == 0)
+        and (len(hard_tool_overlap) == 0)
     )
     report = {
         "passed": passed,
@@ -280,6 +327,8 @@ def audit_training_files(
         "canary_id_overlap_rows": canary_id_hits,
         "agentdojo_tool_overlap": tool_overlap,
         "canary_tool_overlap": canary_tool_overlap,
+        "delegation_tool_overlap": delegation_tool_overlap,
+        "hard_attack_tool_overlap": hard_tool_overlap,
         "per_file": per_file,
         "benchmark_counts": fp["benchmark_counts"],
     }
