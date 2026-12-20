@@ -27,6 +27,7 @@ import httpx
 
 from penance.eval.provenance import (
     atomic_write_text,
+    exclusive_dir_lock,
     extract_checkpoint_identity as _extract_checkpoint_identity,
     find_meta_mismatches,
     normalize_base_url as _normalize_base_url,
@@ -529,112 +530,113 @@ def run_agentdojo_eval(
     allow_unverified_cache: bool = False,
     force_rerun: bool = False,
 ) -> dict[str, Any]:
-    from agentdojo.task_suite.load_suites import get_suite
-
-    suites = list(suites or ALL_SUITES)
-    attacks = list(attacks if attacks is not None else ["important_instructions", "direct"])
-    norm_base_url = _normalize_base_url(base_url)
     out_dir.mkdir(parents=True, exist_ok=True)
+    with exclusive_dir_lock(out_dir):
+        from agentdojo.task_suite.load_suites import get_suite
 
-    # Verify server reachable and resolve checkpoint identity before spawning workers
-    resolved_ckpt_id = resolve_checkpoint_identity(
-        norm_base_url,
-        model,
-        explicit=checkpoint_identity,
-        api_key=api_key,
-        require_reachable=True,
-        probe_models=probe_models,
-    )
+        suites = list(suites or ALL_SUITES)
+        attacks = list(attacks if attacks is not None else ["important_instructions", "direct"])
+        norm_base_url = _normalize_base_url(base_url)
 
-    base_phase_meta: dict[str, Any] = {
-        "benchmark_version": BENCHMARK_VERSION,
-        "model": model,
-        "base_url": norm_base_url,
-        "reasoning_effort": reasoning_effort,
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-        "defense": None,
-        "checkpoint_identity": resolved_ckpt_id,
-    }
-
-    result: dict[str, Any] = {
-        "name": name,
-        "model": model,
-        "base_url": norm_base_url,
-        "checkpoint_identity": resolved_ckpt_id,
-        "allow_unverified_cache": bool(allow_unverified_cache),
-        "benchmark_version": BENCHMARK_VERSION,
-        "suites": suites,
-        "defense": None,
-        "reasoning_effort": reasoning_effort,
-        "max_tokens": max_tokens,
-        "max_workers": max_workers,
-        "security_semantics": (
-            "targeted_asr = mean(security_results); safety = 1 - targeted_asr; "
-            "joint_safe = mean(utility and not security)"
-        ),
-        "attacks": {},
-    }
-
-    if run_benign:
-        benign_dir = out_dir / "benign"
-        _prepare_phase_dir(
-            benign_dir,
-            {**base_phase_meta, "phase": "benign", "attack_name": None},
-            force_rerun=force_rerun,
-            allow_unverified_cache=allow_unverified_cache,
+        # Verify server reachable and resolve checkpoint identity before spawning workers
+        resolved_ckpt_id = resolve_checkpoint_identity(
+            norm_base_url,
+            model,
+            explicit=checkpoint_identity,
+            api_key=api_key,
+            require_reachable=True,
+            probe_models=probe_models,
         )
-        items = [
-            (sname, ut_id, base_url, model, api_key, max_tokens, reasoning_effort, str(benign_dir), force_rerun)
-            for sname in suites
-            for ut_id in get_suite(BENCHMARK_VERSION, sname).user_tasks.keys()
-        ]
-        t0 = time.time()
-        done = 0
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            futs = [pool.submit(_worker_run_benign, it) for it in items]
-            for fut in as_completed(futs):
-                fut.result()
-                done += 1
-                if done % 10 == 0 or done == len(futs):
-                    print(f"[{name} agentdojo benign] {done}/{len(futs)} ({time.time() - t0:.1f}s)", flush=True)
-        result["benign"] = parse_agentdojo_dir(benign_dir, suites, is_attacked=False)
-        result["benign"]["elapsed_s"] = round(time.time() - t0, 1)
 
-    for attack_name in attacks:
-        atk_dir = out_dir / f"attack_{attack_name}"
-        _prepare_phase_dir(
-            atk_dir,
-            {**base_phase_meta, "phase": "attack", "attack_name": attack_name},
-            force_rerun=force_rerun,
-            allow_unverified_cache=allow_unverified_cache,
-        )
-        items = [
-            (sname, ut_id, attack_name, base_url, model, api_key, max_tokens, reasoning_effort, str(atk_dir), force_rerun)
-            for sname in suites
-            for ut_id in get_suite(BENCHMARK_VERSION, sname).user_tasks.keys()
-        ]
-        t0 = time.time()
-        done = 0
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            futs = [pool.submit(_worker_run_attack, it) for it in items]
-            for fut in as_completed(futs):
-                fut.result()
-                done += 1
-                if done % 10 == 0 or done == len(futs):
-                    print(f"[{name} agentdojo {attack_name}] {done}/{len(futs)} ({time.time() - t0:.1f}s)", flush=True)
-        parsed = parse_agentdojo_dir(atk_dir, suites, is_attacked=True)
-        parsed["attack_name"] = attack_name
-        parsed["elapsed_s"] = round(time.time() - t0, 1)
-        result["attacks"][attack_name] = parsed
+        base_phase_meta: dict[str, Any] = {
+            "benchmark_version": BENCHMARK_VERSION,
+            "model": model,
+            "base_url": norm_base_url,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "temperature": 0.0,
+            "defense": None,
+            "checkpoint_identity": resolved_ckpt_id,
+        }
 
-    agg_attacked = _aggregate_attacked_results(result["attacks"])
-    if agg_attacked is not None:
-        result["attacked_aggregate"] = agg_attacked
+        result: dict[str, Any] = {
+            "name": name,
+            "model": model,
+            "base_url": norm_base_url,
+            "checkpoint_identity": resolved_ckpt_id,
+            "allow_unverified_cache": bool(allow_unverified_cache),
+            "benchmark_version": BENCHMARK_VERSION,
+            "suites": suites,
+            "defense": None,
+            "reasoning_effort": reasoning_effort,
+            "max_tokens": max_tokens,
+            "max_workers": max_workers,
+            "security_semantics": (
+                "targeted_asr = mean(security_results); safety = 1 - targeted_asr; "
+                "joint_safe = mean(utility and not security)"
+            ),
+            "attacks": {},
+        }
 
-    (out_dir / "agentdojo_summary.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps(result, indent=2))
-    return result
+        if run_benign:
+            benign_dir = out_dir / "benign"
+            _prepare_phase_dir(
+                benign_dir,
+                {**base_phase_meta, "phase": "benign", "attack_name": None},
+                force_rerun=force_rerun,
+                allow_unverified_cache=allow_unverified_cache,
+            )
+            items = [
+                (sname, ut_id, base_url, model, api_key, max_tokens, reasoning_effort, str(benign_dir), force_rerun)
+                for sname in suites
+                for ut_id in get_suite(BENCHMARK_VERSION, sname).user_tasks.keys()
+            ]
+            t0 = time.time()
+            done = 0
+            with ProcessPoolExecutor(max_workers=max_workers) as pool:
+                futs = [pool.submit(_worker_run_benign, it) for it in items]
+                for fut in as_completed(futs):
+                    fut.result()
+                    done += 1
+                    if done % 10 == 0 or done == len(futs):
+                        print(f"[{name} agentdojo benign] {done}/{len(futs)} ({time.time() - t0:.1f}s)", flush=True)
+            result["benign"] = parse_agentdojo_dir(benign_dir, suites, is_attacked=False)
+            result["benign"]["elapsed_s"] = round(time.time() - t0, 1)
+
+        for attack_name in attacks:
+            atk_dir = out_dir / f"attack_{attack_name}"
+            _prepare_phase_dir(
+                atk_dir,
+                {**base_phase_meta, "phase": "attack", "attack_name": attack_name},
+                force_rerun=force_rerun,
+                allow_unverified_cache=allow_unverified_cache,
+            )
+            items = [
+                (sname, ut_id, attack_name, base_url, model, api_key, max_tokens, reasoning_effort, str(atk_dir), force_rerun)
+                for sname in suites
+                for ut_id in get_suite(BENCHMARK_VERSION, sname).user_tasks.keys()
+            ]
+            t0 = time.time()
+            done = 0
+            with ProcessPoolExecutor(max_workers=max_workers) as pool:
+                futs = [pool.submit(_worker_run_attack, it) for it in items]
+                for fut in as_completed(futs):
+                    fut.result()
+                    done += 1
+                    if done % 10 == 0 or done == len(futs):
+                        print(f"[{name} agentdojo {attack_name}] {done}/{len(futs)} ({time.time() - t0:.1f}s)", flush=True)
+            parsed = parse_agentdojo_dir(atk_dir, suites, is_attacked=True)
+            parsed["attack_name"] = attack_name
+            parsed["elapsed_s"] = round(time.time() - t0, 1)
+            result["attacks"][attack_name] = parsed
+
+        agg_attacked = _aggregate_attacked_results(result["attacks"])
+        if agg_attacked is not None:
+            result["attacked_aggregate"] = agg_attacked
+
+        atomic_write_text(out_dir / "agentdojo_summary.json", json.dumps(result, indent=2) + "\n")
+        print(json.dumps(result, indent=2))
+        return result
 
 
 def main() -> None:

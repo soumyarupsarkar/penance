@@ -2949,6 +2949,10 @@ def test_env_only_derisked_worker_model_dir_conflict_and_staged_train_ddp_surviv
         assert (out_dir / "metrics.jsonl").read_text(encoding="utf-8") == '{"step": 80, "loss": 0.175}\n'
         assert json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))["prior"] is True
 
+    dummy_catpt_src = tmp_path / "fake_catpt_src"
+    (dummy_catpt_src / "catpt").mkdir(parents=True)
+    (dummy_catpt_src / "catpt" / "__init__.py").write_text('__version__ = "0.0.0-test"\n', encoding="utf-8")
+
     def _make_train_args(cache_arg: Path) -> argparse.Namespace:
         return argparse.Namespace(
             recipe_dir=str(fake_mia),
@@ -2987,7 +2991,7 @@ def test_env_only_derisked_worker_model_dir_conflict_and_staged_train_ddp_surviv
             parallel_mode="ep_dp",
             fp8_wo_a=True,
             inactivity_timeout=60.0,
-            catpt_src=str(Path(__file__).resolve().parents[2] / "catpt" / "src"),
+            catpt_src=str(dummy_catpt_src),
             base_model_id=None,
             base_model_revision=None,
             skip_parity_gate=True,
@@ -3218,9 +3222,18 @@ def test_ops_shared_peft_validator_handles_lora_dropout_null(tmp_path: Path) -> 
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    catpt_src = Path(__file__).resolve().parents[2] / "catpt" / "src"
-    if not (catpt_src / "catpt" / "adapter.py").is_file():
-        pytest.skip("Sibling catpt/src not present")
+    catpt_src: Path | None = None
+    installed_spec = importlib.util.find_spec("catpt")
+    if installed_spec is not None and installed_spec.origin is not None:
+        candidate = Path(installed_spec.origin).resolve().parent.parent
+        if (candidate / "catpt" / "adapter.py").is_file():
+            catpt_src = candidate
+    if catpt_src is None:
+        sibling = Path(__file__).resolve().parents[2] / "catpt" / "src"
+        if (sibling / "catpt" / "adapter.py").is_file():
+            catpt_src = sibling
+    if catpt_src is None:
+        pytest.skip("catpt package not installed and sibling catpt/src not present")
 
     # Construct minimal valid 1-pair PEFT dir with lora_dropout: null
     peft_dir = tmp_path / "peft_null_dropout"
@@ -3427,6 +3440,39 @@ def test_astra_hardening_regressions_rollback_dotpath_singleton_and_catpt_git(
     assert json.loads((res_dir / "canary.json").read_text(encoding="utf-8"))["run"] == "A"
     assert (res_dir / "agentdojo.json").is_file()
     assert (res_dir / "sep.json").is_file()
+
+
+def test_standalone_canary_and_agentdojo_acquire_exclusive_dir_lock(tmp_path: Path) -> None:
+    """Standalone run_canary_eval and run_agentdojo_eval must fail fast when out_dir/.eval.lock is held."""
+    from penance.eval.agentdojo_eval import run_agentdojo_eval
+    from penance.eval.canary_eval import run_canary_eval
+    from penance.eval.provenance import exclusive_dir_lock
+
+    canary_dir = tmp_path / "canary_locked"
+    with exclusive_dir_lock(canary_dir):
+        with pytest.raises(RuntimeError, match="Another evaluation process is already writing"):
+            asyncio.run(
+                run_canary_eval(
+                    name="locked_canary",
+                    base_url="http://127.0.0.1:9999/v1",
+                    model="m",
+                    out_dir=canary_dir,
+                    probe_models=False,
+                )
+            )
+    assert not (canary_dir / "canary_summary.json").exists()
+
+    ad_dir = tmp_path / "agentdojo_locked"
+    with exclusive_dir_lock(ad_dir):
+        with pytest.raises(RuntimeError, match="Another evaluation process is already writing"):
+            run_agentdojo_eval(
+                name="locked_ad",
+                base_url="http://127.0.0.1:9999/v1",
+                model="m",
+                out_dir=ad_dir,
+                probe_models=False,
+            )
+    assert not (ad_dir / "agentdojo_summary.json").exists()
 
 
 

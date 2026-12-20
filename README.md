@@ -103,15 +103,17 @@ DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-
 
 **Option B — Serve FP8 via vLLM:**
 ```bash
-# 1. Download the 60.8 MB PEFT LoRA adapter
+# 1. Download the 60.8 MB PEFT LoRA adapter & Blackfrost FP8 base weights
 export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
   --local-dir "$PENANCE_DS_LORA_DIR"
+export FP8_MODEL_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-FP8"
+hf download Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8 --local-dir "$FP8_MODEL_DIR"
 
-# 2. Serve Blackfrost FP8 in vLLM (v0.35.0+ with vllm#57245 DeepSeek-V4.1 LoRA support)
+# 2. Serve in vLLM (v0.35.0+ with vllm#57245; 8x B300/H200 example — adjust --tensor-parallel-size / --max-model-len)
 docker run -d --name dsv41-1214-penance-vllm --gpus all --network host --ipc=host --ulimit memlock=-1 \
-  -v /models/DeepSeek-V4.1-Flash-1214-DERISKED-FP8:/models/base:ro \
+  -v "$FP8_MODEL_DIR:/models/base:ro" \
   -v "$PENANCE_DS_LORA_DIR:/models/penance-lora:ro" \
   vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56 \
   /models/base \
@@ -121,6 +123,8 @@ docker run -d --name dsv41-1214-penance-vllm --gpus all --network host --ipc=hos
   --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
   --enable-lora --max-lora-rank 32 \
   --lora-modules DeepSeek-V4.1-Flash-1214-DERISKED-Penance=/models/penance-lora
+
+# 3. Query with "model": "DeepSeek-V4.1-Flash-1214-DERISKED-Penance" to activate the LoRA
 ```
 
 <a id="quickstart-deepseek-v41-flash-1017"></a>
