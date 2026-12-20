@@ -50,10 +50,16 @@ class TrainConfig:
     save_every: int = 100
     bf16: bool = True
     tail_start_layer: int | None = None
+    preference_reference_context: Literal["attacked", "clean"] = "attacked"
 
     def __post_init__(self) -> None:
         if self.algorithm not in ("dpo_nll", "offline_clean_kl", "hybrid"):
             raise ValueError(f"Unknown training algorithm {self.algorithm!r}")
+        if self.preference_reference_context not in ("attacked", "clean"):
+            raise ValueError(
+                f"Unknown preference_reference_context {self.preference_reference_context!r}; "
+                "expected 'attacked' or 'clean'"
+            )
         if self.beta <= 0:
             raise ValueError("beta must be positive")
         if self.nll_weight < 0 or self.clean_kl_weight < 0:

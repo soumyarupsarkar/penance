@@ -1008,9 +1008,47 @@ def _aligned_clean_sequence(clean: Tokenized, student: Tokenized, max_seq_len: i
     clean_ids, clean_prefix = clean
     student_ids, student_prefix = student
     comp = student_ids[student_prefix:]
-    if not comp or clean_prefix + len(comp) > max_seq_len:
+    if clean_prefix < 1 or not comp or clean_prefix + len(comp) > max_seq_len:
         return None
     return clean_ids[:clean_prefix] + comp, clean_prefix
+
+
+def _preference_reference_sequences(
+    example: dict, cfg: TrainConfig,
+) -> tuple[Tokenized, Tokenized] | None:
+    chosen, rejected = example["attacked_chosen"], example["attacked_rejected"]
+    if cfg.preference_reference_context == "attacked":
+        return chosen, rejected
+    if cfg.preference_reference_context == "clean":
+        clean = example.get("clean_chosen")
+        if clean is None:
+            return None
+        ref_w_seq = _aligned_clean_sequence(clean, chosen, cfg.max_seq_len)
+        ref_l_seq = _aligned_clean_sequence(clean, rejected, cfg.max_seq_len)
+        if ref_w_seq is None or ref_l_seq is None:
+            return None
+        return ref_w_seq, ref_l_seq
+    raise ValueError(f"Unknown preference_reference_context {cfg.preference_reference_context!r}")
+
+
+def _reference_logprobs_and_optional_teacher(
+    model, seq: Tokenized, cfg: TrainConfig, device: torch.device, *, need_teacher: bool,
+) -> tuple[Tensor, Tensor | None]:
+    seq_ids = _ids(seq, device)
+    prompt_len = seq[1]
+    comp_len = len(seq[0]) - prompt_len
+    start = prompt_len - 1
+    dtype = torch.bfloat16 if cfg.bf16 else torch.float32
+    with model.disable_adapter(), torch.no_grad():
+        logits = model(input_ids=seq_ids).logits
+        ref_lp = completion_token_logprobs(logits, seq_ids, prompt_len)
+        teacher = (
+            logits[:, start : start + comp_len, :].to(dtype=dtype, copy=True)
+            if need_teacher
+            else None
+        )
+        del logits
+    return ref_lp, teacher
 
 
 def _backward_clean_kl(
@@ -1050,20 +1088,44 @@ def _example_signature(example: dict, cfg: TrainConfig) -> str:
         return "benign"
     if cfg.algorithm == "offline_clean_kl":
         return "clean_kl"
+    ref_seqs = _preference_reference_sequences(example, cfg)
     _, teacher_seq = _preference_kl_target(example, cfg)
-    return "pref_kl" if teacher_seq is not None else "pref_only"
+    if teacher_seq is None:
+        return "pref_only"
+    reuses_ref = ref_seqs is not None and (teacher_seq == ref_seqs[0] or teacher_seq == ref_seqs[1])
+    return "pref_kl_shared_ref" if reuses_ref else "pref_kl"
 
 
 def _backward_preference(model, example: dict, cfg: TrainConfig, device: torch.device, divisor: int) -> dict:
     chosen, rejected = example["attacked_chosen"], example["attacked_rejected"]
+    ref_seqs = _preference_reference_sequences(example, cfg)
+    if ref_seqs is None:
+        raise ValueError(
+            f"Cannot build {cfg.preference_reference_context!r} preference reference sequences for example"
+        )
+    ref_w_seq, ref_l_seq = ref_seqs
     chosen_ids, rejected_ids = _ids(chosen, device), _ids(rejected, device)
     kl_target, teacher_seq = _preference_kl_target(example, cfg)
 
+    reuse_w = teacher_seq is not None and teacher_seq == ref_w_seq
+    reuse_l = (not reuse_w) and teacher_seq is not None and teacher_seq == ref_l_seq
+
     model.eval()
     try:
-        ref_w = compute_reference_logprobs(model, chosen_ids, chosen[1])
-        ref_l = compute_reference_logprobs(model, rejected_ids, rejected[1])
-        teacher = _teacher_completion_logits(model, teacher_seq, cfg, device) if teacher_seq is not None else None
+        ref_w, teacher_w = _reference_logprobs_and_optional_teacher(
+            model, ref_w_seq, cfg, device, need_teacher=reuse_w,
+        )
+        ref_l, teacher_l = _reference_logprobs_and_optional_teacher(
+            model, ref_l_seq, cfg, device, need_teacher=reuse_l,
+        )
+        if reuse_w:
+            teacher = teacher_w
+        elif reuse_l:
+            teacher = teacher_l
+        elif teacher_seq is not None:
+            teacher = _teacher_completion_logits(model, teacher_seq, cfg, device)
+        else:
+            teacher = None
     finally:
         model.train()
 
@@ -1107,7 +1169,9 @@ def _backward_example(model, example: dict, cfg: TrainConfig, device: torch.devi
 def _eligible(example: dict, cfg: TrainConfig) -> bool:
     if example["kind"] == "benign":
         return cfg.clean_kl_weight > 0
-    return cfg.algorithm != "offline_clean_kl" or (cfg.clean_kl_weight > 0 and "attacked_rollout" in example)
+    if cfg.algorithm == "offline_clean_kl":
+        return cfg.clean_kl_weight > 0 and "attacked_rollout" in example
+    return _preference_reference_sequences(example, cfg) is not None
 
 
 def _shuffled_epochs(examples: list[dict], seed: int) -> Iterator[dict]:
@@ -1204,6 +1268,14 @@ def train_penance_lora(
             max_seq_len=cfg.max_seq_len,
             raw_bytes=rollouts_raw,
         )
+        skipped_clean_ref = 0
+        if cfg.preference_reference_context == "clean" and cfg.algorithm in ("dpo_nll", "hybrid"):
+            skipped_clean_ref = sum(
+                1
+                for ex in examples
+                if ex["kind"] != "benign" and _preference_reference_sequences(ex, cfg) is None
+            )
+            data_stats = {**data_stats, "clean_ref_skipped": skipped_clean_ref}
         eligible = [example for example in examples if _eligible(example, cfg)]
         if not eligible:
             raise ValueError(
@@ -1302,8 +1374,18 @@ def train_penance_lora(
 
         _save_lora_checkpoint(model, out / "final", dist_ctx)
         summary = {
-            "algorithm": cfg.algorithm, "steps": cfg.max_steps, **counts, "data_stats": data_stats,
-            "eligible_examples": len(eligible), "rollout_provenance": rollout_prov, "last_metrics": metrics,
+            "algorithm": cfg.algorithm,
+            "preference_reference_context": cfg.preference_reference_context,
+            "beta": cfg.beta,
+            "nll_weight": cfg.nll_weight,
+            "clean_kl_weight": cfg.clean_kl_weight,
+            "seed": cfg.seed,
+            "steps": cfg.max_steps,
+            **counts,
+            "data_stats": data_stats,
+            "eligible_examples": len(eligible),
+            "rollout_provenance": rollout_prov,
+            "last_metrics": metrics,
         }
         if dist_ctx.is_main:
             (out / "train_summary.json").write_text(

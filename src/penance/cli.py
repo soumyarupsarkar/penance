@@ -45,10 +45,17 @@ def _train(args: argparse.Namespace) -> None:
         recipe.model.base_model_path = str(args.base_model)
     if args.algorithm:
         recipe.train.algorithm = args.algorithm
+    if args.preference_reference_context:
+        recipe.train.preference_reference_context = args.preference_reference_context
+    if args.beta is not None:
+        recipe.train.beta = args.beta
+    if args.seed is not None:
+        recipe.train.seed = args.seed
     if args.grad_accum is not None:
         recipe.train.grad_accum = args.grad_accum
     if args.max_steps is not None:
         recipe.train.max_steps = args.max_steps
+    recipe.train.__post_init__()
     train_penance_lora(
         recipe,
         args.rollouts,
@@ -121,6 +128,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         choices=("dpo_nll", "offline_clean_kl", "hybrid"),
         help="Override the recipe algorithm",
     )
+    train.add_argument(
+        "--preference-reference-context",
+        choices=("attacked", "clean"),
+        default=None,
+        help="Override train.preference_reference_context ('attacked' or 'clean')",
+    )
+    train.add_argument("--beta", type=float, default=None, help="Override train.beta from the recipe")
+    train.add_argument("--seed", type=int, default=None, help="Override train.seed from the recipe")
     train.add_argument(
         "--allow-legacy-rollouts",
         action="store_true",
