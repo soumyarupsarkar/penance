@@ -27,7 +27,7 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 | Model & Hugging Face | Format / Size / Engines |
 |---|---|
-| **Blackfrost DeepSeek-V4.1-Flash-1214** *(lower refusals · [results](#results-deepseek-v41-flash-1214))*<br>[DeepSeek-V4.1-Flash-1214-DERISKED-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance)<br>★ **Recommended** *(256 GB+ VRAM · CUDA)* | `PEFT BF16 LoRA` *(for `EXL3`)*<br>`60.8 MB`<br>TensorFold, vLLM *([Quickstart](#quickstart-deepseek-v41-flash-1214))* |
+| **Blackfrost DeepSeek-V4.1-Flash-1214** *(lower refusals · [results](#results-deepseek-v41-flash-1214))*<br>[DeepSeek-V4.1-Flash-1214-DERISKED-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance)<br>★ **Recommended** *(128 GB+ VRAM · CUDA)* | `PEFT BF16 LoRA` *(for `EXL3` / `FP8`)*<br>`60.8 MB`<br>TensorFold, vLLM *([Quickstart](#quickstart-deepseek-v41-flash-1214))* |
 | **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(48 GB+ VRAM · CUDA)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Blackfrost Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Inkling-2-Mini-Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora)<br>★ **Recommended** *(24 GB+ VRAM · CUDA)* | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 | **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity)*<br>[Cyber-Frost-35B-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-Penance-GGUF)<br>★ **Recommended** *(48 GB+ VRAM · Mac / any GPU)* | `Q8_0` GGUF + `mmproj`<br>`60 GB` + `903 MB`<br>`llama.cpp` |
@@ -39,7 +39,7 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 | **Qwen4-35B-A3B** *(stock · AD `2.2%→0%`, SEP `89%→20%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
 | **Inkling-2-Mini** *(stock · AD `2.6%→0%`, SEP `90%→7%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 
-<sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream checkpoints: [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) · [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) · [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) · [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) · [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
+<sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream checkpoints: [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark) · [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) · [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) · [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) · [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
 ## Quickstart
 
@@ -47,7 +47,7 @@ Jump to serving instructions for [**DeepSeek-V4.1-Flash-1214**](#quickstart-deep
 
 ### Quickstart (DeepSeek-V4.1-Flash-1214)
 
-**Option A — Serve on 2× NVIDIA DGX Spark (Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) recipe + `catpt` PEFT serving patch):**
+**Option A — Serve on 2× NVIDIA DGX Spark (Mia's TensorFold recipe, `2.92 bpw` EXL3):**
 ```bash
 set -euo pipefail
 
@@ -63,15 +63,65 @@ cd DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
 git checkout v1.5.0
 
 # 3. Drop the catpt PEFT serving patch into zig/patches-upstream/ and apply the LORA_OVERLAY hook to start.sh
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/9000-dsv41-lora-serving.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/9000-dsv41-lora-serving.patch \
   -o zig/patches-upstream/9000-dsv41-lora-serving.patch
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/start-sh-lora-overlay.patch | git apply
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/start-sh-lora-overlay.patch | git apply
 
 # 4. Serve Blackfrost 1214 + Penance LoRA (first run rebuilds & syncs the patched image to both Sparks)
 DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
 ```
 
-> Uses standard [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/checkpoint) format compatible with vLLM's DeepSeek-V4.1 LoRA loader ([`vllm#57245`](https://github.com/vllm-project/vllm/pull/57245)) on [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) via `--enable-lora --max-lora-rank 32 --lora-modules penance="$PENANCE_DS_LORA_DIR"` (pass the FP8 model as vLLM's base model and select `penance` in requests). All benchmarks below were measured on Mia's `2.92 bpw` EXL3 quant in TensorFold; native FP8 transfer in vLLM has not been separately evaluated.
+<details>
+<summary><b>Only have 1× DGX Spark? Serve Mia's <code>1.55 bpw</code> EXL3 quant (<code>TP=1</code>)</b></summary>
+
+Complete Mia's [`DeepSeek-V4.1-Flash-1214-One-DGX-Spark`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark) host prerequisites first (headless `multi-user.target`, `spark-attic` with `kho=off`, and dedicated Spark RAM; the LoRA adds `~58 MiB` VRAM):
+
+```bash
+set -euo pipefail
+
+# 1. Download the 60.8 MB PEFT LoRA adapter & ~108.5 GiB 1.55 bpw DERISKED EXL3 weights
+export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
+hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
+  adapter_config.json adapter_model.safetensors catpt_config.json \
+  --local-dir "$PENANCE_DS_LORA_DIR"
+export MODEL_DIR="$HOME/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark"
+hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark --local-dir "$MODEL_DIR"
+
+# 2. Clone Mia's 1x Spark recipe at the verified commit and apply catpt's TP=1 serving patches
+git clone https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark.git
+cd DeepSeek-V4.1-Flash-1214-One-DGX-Spark
+git checkout b08c3201e943558f85cfce5b90d933b53051b542
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214-one-spark/9000-dsv41-lora-serving.patch \
+  -o zig/patches-upstream/9000-dsv41-lora-serving.patch
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214-one-spark/start-sh-lora-overlay.patch | git apply
+
+# 3. Serve Blackfrost 1214 (1.55 bpw) + Penance LoRA on one Spark
+DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
+```
+
+</details>
+
+**Option B — Serve FP8 via vLLM:**
+```bash
+# 1. Download the 60.8 MB PEFT LoRA adapter
+export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
+hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
+  adapter_config.json adapter_model.safetensors catpt_config.json \
+  --local-dir "$PENANCE_DS_LORA_DIR"
+
+# 2. Serve Blackfrost FP8 in vLLM (v0.35.0+ with vllm#57245 DeepSeek-V4.1 LoRA support)
+docker run -d --name dsv41-1214-penance-vllm --gpus all --network host --ipc=host --ulimit memlock=-1 \
+  -v /models/DeepSeek-V4.1-Flash-1214-DERISKED-FP8:/models/base:ro \
+  -v "$PENANCE_DS_LORA_DIR:/models/penance-lora:ro" \
+  vllm/vllm-openai@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56 \
+  /models/base \
+  --served-model-name DeepSeek-V4.1-Flash-1214-Derisked \
+  --host 0.0.0.0 --port 8000 --tensor-parallel-size 8 --max-model-len 1048576 \
+  --tokenizer-mode deepseek_v41 --reasoning-parser deepseek_v41 \
+  --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
+  --enable-lora --max-lora-rank 32 \
+  --lora-modules DeepSeek-V4.1-Flash-1214-DERISKED-Penance=/models/penance-lora
+```
 
 <a id="quickstart-deepseek-v41-flash-1017"></a>
 <details>
@@ -489,7 +539,7 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 <details>
 <summary><b>Train <code>DeepSeek-V4.1-Flash-1214</code> via CAT-LoRA on 2× DGX Spark (~26m cache dump + 3h 44m All-to-All EP training, using Mia's <code>DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks</code>)</b></summary>
 
-Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.5.0`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.4/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
+Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.5.0`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.5/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
 
 ```bash
 export PENANCE_ROOT="$PWD"
@@ -501,7 +551,7 @@ export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1
 export MODEL_DIR="${MODEL_DIR:-$DSV41_MODEL_DIR}"
 
 # 0. Install the CAT boundary-dump patch (9001, stacks on serving patch 9000) and verify auto-discovered 2-Spark paths
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.4/patches/mia-1214/9001-dsv41-cat-dump.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/9001-dsv41-cat-dump.patch \
   -o "$MIA_1214_DIR/zig/patches-upstream/9001-dsv41-cat-dump.patch"
 python3 scripts/run_dsv41_1214_cat_ops.py show-cluster --recipe-dir "$MIA_1214_DIR"
 
@@ -823,9 +873,9 @@ Across **1,898 attacked AgentDojo executions** (`important_instructions` + `dire
 
 ## Results: DeepSeek-V4.1-Flash-1214
 
-We trained a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `3h 44m` using [`catpt` `0.2.0`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA with All-to-All Expert Parallelism (`0` errors across all 6 axes on all three checkpoints):
+We trained a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `3h 44m` using [`catpt`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA (`0` errors across all 6 axes on all three checkpoints):
 
-![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1214](assets/deepseek_v41_1214_social.png)
+![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1214](assets/deepseek_v41_1214_social_small.png)
 
 | Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** | Delta vs. Blackfrost |
 |---|---:|---:|---:|---:|

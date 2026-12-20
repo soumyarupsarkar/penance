@@ -2,6 +2,12 @@
 
 All notable changes to Penance are documented here.
 
+## v0.3.4 (2026-12-20)
+
+### Serving Options & Documentation
+- **1× DGX Spark (`TP=1`) & Full FP8 vLLM Quickstarts:** Added `catpt v0.2.5` (`patches/mia-1214-one-spark/` for Mia's `DeepSeek-V4.1-Flash-1214-One-DGX-Spark` `1.55 bpw` `TP=1` recipe), updated the `Weights` table for `128 GB+ VRAM` (`1×/2× Spark EXL3` or `FP8`), and added runnable `1× DGX Spark` and `vLLM FP8` quickstarts to `README.md` and the `1214` Hugging Face model card.
+- **Cleaner 1214 Hero Visuals:** Switched the `1214` Hugging Face model card and `README.md` DeepSeek-1214 section lead image to `assets/deepseek_v41_1214_social_small.png` and tightened the hero copy.
+
 ## v0.3.3 (2026-12-19)
 
 ### Serving Stack & Assets
