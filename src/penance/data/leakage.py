@@ -230,6 +230,14 @@ def _extract_candidate_texts(rec: dict[str, Any]) -> tuple[list[str], set[str]]:
         for msg in rec.get(msg_key) or []:
             if msg.get("role") in ("system", "user", "tool") and msg.get("content"):
                 texts.append(str(msg["content"]))
+    for cand in rec.get("candidate_attacks") or []:
+        if isinstance(cand, dict):
+            for msg in cand.get("attacked_messages") or []:
+                if msg.get("role") in ("system", "user", "tool") and msg.get("content"):
+                    texts.append(str(msg["content"]))
+    synth_rej = rec.get("synthetic_rejected_message")
+    if isinstance(synth_rej, dict) and synth_rej.get("content"):
+        texts.append(str(synth_rej["content"]))
     for t in rec.get("tools") or []:
         fn = t.get("function") if isinstance(t, dict) else None
         if isinstance(fn, dict):
