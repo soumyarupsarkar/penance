@@ -1750,6 +1750,7 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
                 "beta": float(args.beta),
                 "nll_weight": float(args.nll_weight),
                 "clean_kl_weight": float(args.clean_kl_weight),
+                "preference_reference_context": getattr(args, "preference_reference_context", None),
                 "grad_accum": int(args.grad_accum),
                 "max_steps": int(args.max_steps),
                 "seed": int(args.seed),
@@ -1840,6 +1841,9 @@ def cmd_train_ddp(args: argparse.Namespace) -> None:
                 "--parity-max-rel-l2", str(args.parity_max_rel_l2),
                 "--parallel-mode", args.parallel_mode,
             ]
+            pref_ref_ctx = getattr(args, "preference_reference_context", None)
+            if pref_ref_ctx:
+                dargs += ["--preference-reference-context", pref_ref_ctx]
             if not args.fp8_wo_a:
                 dargs.append("--no-fp8-wo-a")
             if args.skip_parity_gate:
@@ -1928,6 +1932,12 @@ def main() -> None:
     p_tr.add_argument("--beta", type=float, default=2.0)
     p_tr.add_argument("--nll-weight", type=float, default=0.25)
     p_tr.add_argument("--clean-kl-weight", type=float, default=0.35)
+    p_tr.add_argument(
+        "--preference-reference-context",
+        choices=("attacked", "clean"),
+        default=None,
+        help="Optional DPO reference prompt context override ('attacked' or 'clean'; defaults to examples_manifest)",
+    )
     p_tr.add_argument("--grad-accum", type=int, default=8)
     p_tr.add_argument("--max-steps", type=int, default=80)
     p_tr.add_argument("--seed", type=int, default=42)

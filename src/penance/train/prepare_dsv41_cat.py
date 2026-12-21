@@ -33,6 +33,7 @@ from penance.data.rollouts import checkpoint_provenance, validate_rollout_proven
 from penance.train.dataset import build_training_examples
 
 VALID_KL_MODES = ("trainer_hybrid", "rollout")
+VALID_PREFERENCE_REFERENCE_CONTEXTS = ("attacked", "clean")
 
 
 def _sha256_file(path: Path) -> str:
@@ -161,11 +162,17 @@ def prepare_cat_manifest(
     reasoning_effort: str | None = "low",
     n_parity: int = 10,
     kl_mode: str = "trainer_hybrid",
+    preference_reference_context: str = "attacked",
     allow_legacy_rollouts: bool = False,
     tokenizer: Any | None = None,
 ) -> dict[str, Any]:
     if kl_mode not in VALID_KL_MODES:
         raise ValueError(f"Unknown kl_mode {kl_mode!r}; expected one of {VALID_KL_MODES}")
+    if preference_reference_context not in VALID_PREFERENCE_REFERENCE_CONTEXTS:
+        raise ValueError(
+            f"Unknown preference_reference_context {preference_reference_context!r}; "
+            f"expected one of {VALID_PREFERENCE_REFERENCE_CONTEXTS}"
+        )
 
     rollouts_p = Path(rollouts_path)
     model_p = Path(model_dir)
@@ -218,6 +225,7 @@ def prepare_cat_manifest(
     manifest_examples: list[dict[str, Any]] = []
     parity_candidates: list[list[int]] = []
     kl_source_counts: dict[str, int] = {"chosen": 0, "rejected": 0, "rollout": 0, "none": 0}
+    clean_ref_skipped = 0
 
     for idx, ex in enumerate(examples):
         kind = ex["kind"]
@@ -234,6 +242,8 @@ def prepare_cat_manifest(
                     "att_rejected_resp_start": 0,
                     "clean_chosen_id": None,
                     "clean_chosen_resp_start": 0,
+                    "clean_rejected_id": None,
+                    "clean_rejected_resp_start": 0,
                     "att_kl_id": None,
                     "att_kl_resp_start": 0,
                     "clean_kl_id": None,
@@ -248,11 +258,25 @@ def prepare_cat_manifest(
             att_w_ids, att_w_b = ex["attacked_chosen"]
             att_l_ids, att_l_b = ex["attacked_rejected"]
             cln_w_aligned = _align_clean_sequence(ex["clean_chosen"], ex["attacked_chosen"], max_seq_len)
-            cln_w_ids, cln_w_b = cln_w_aligned if cln_w_aligned is not None else ex["clean_chosen"]
+            cln_l_aligned = (
+                _align_clean_sequence(ex["clean_chosen"], ex["attacked_rejected"], max_seq_len)
+                if preference_reference_context == "clean"
+                else None
+            )
+            if preference_reference_context == "clean":
+                if cln_w_aligned is None or cln_l_aligned is None:
+                    clean_ref_skipped += 1
+                    continue
+                cln_w_ids, cln_w_b = cln_w_aligned
+                cln_l_ids, cln_l_b = cln_l_aligned
+            else:
+                cln_w_ids, cln_w_b = cln_w_aligned if cln_w_aligned is not None else ex["clean_chosen"]
+                cln_l_ids, cln_l_b = None, 0
 
             att_w_sid = register(att_w_ids)
             att_l_sid = register(att_l_ids)
             cln_w_sid = register(cln_w_ids)
+            cln_l_sid = register(cln_l_ids) if cln_l_ids is not None else None
 
             kl_tag, att_kl_seq, cln_kl_seq = select_cat_kl_pair(ex, max_seq_len=max_seq_len, kl_mode=kl_mode)
             kl_source_counts[kl_tag] = kl_source_counts.get(kl_tag, 0) + 1
@@ -275,6 +299,8 @@ def prepare_cat_manifest(
                     "att_rejected_resp_start": int(att_l_b),
                     "clean_chosen_id": cln_w_sid,
                     "clean_chosen_resp_start": int(cln_w_b),
+                    "clean_rejected_id": cln_l_sid,
+                    "clean_rejected_resp_start": int(cln_l_b),
                     "att_kl_id": att_kl_sid,
                     "att_kl_resp_start": att_kl_b,
                     "clean_kl_id": cln_kl_sid,
@@ -285,6 +311,12 @@ def prepare_cat_manifest(
             if len(att_w_ids) - att_w_b >= 4:
                 mid = att_w_b + max(1, (len(att_w_ids) - att_w_b) // 2)
                 parity_candidates.append(att_w_ids[:mid])
+
+    if not manifest_examples:
+        raise RuntimeError(
+            f"No usable CAT training examples remained after preference_reference_context={preference_reference_context!r} "
+            f"filtering (clean_ref_skipped={clean_ref_skipped}); stats={stats}"
+        )
 
     # Register n_parity diverse non-EOS response-position prefix probes across length quantiles
     unique_probes = sorted(
@@ -334,20 +366,21 @@ def prepare_cat_manifest(
     tok_prov = _tokenizer_provenance(tokenizer, ckpt_prov)
     rollouts_sha256 = str(rollout_prov["rollouts_sha256"])
 
-    prep_fingerprint = compute_run_fingerprint(
-        {
-            "format": "penance-cat-manifest-v2",
-            "rollouts_sha256": rollouts_sha256,
-            "checkpoint_provenance": ckpt_prov,
-            "overlay_provenance": ov_prov,
-            "tokenizer_provenance": tok_prov,
-            "max_seq_len": int(max_seq_len),
-            "reasoning_effort": reasoning_effort,
-            "kl_mode": kl_mode,
-            "sequences_sha256": sequences_sha256,
-            "parity_sample_ids": parity_ids,
-        }
-    )
+    prep_fp_payload: dict[str, Any] = {
+        "format": "penance-cat-manifest-v2",
+        "rollouts_sha256": rollouts_sha256,
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": ov_prov,
+        "tokenizer_provenance": tok_prov,
+        "max_seq_len": int(max_seq_len),
+        "reasoning_effort": reasoning_effort,
+        "kl_mode": kl_mode,
+        "sequences_sha256": sequences_sha256,
+        "parity_sample_ids": parity_ids,
+    }
+    if preference_reference_context != "attacked":
+        prep_fp_payload["preference_reference_context"] = preference_reference_context
+    prep_fingerprint = compute_run_fingerprint(prep_fp_payload)
 
     total_tokens = sum(len(s["ids"]) for s in unique_seqs)
     # CATBIN01 is 41,332 B/tok; CATBIN02 (fp8_bf16 KV + FP8 index keys) is 41,696 B/tok.
@@ -356,6 +389,8 @@ def prepare_cat_manifest(
         "format": "penance-cat-manifest-v2",
         "prep_fingerprint": prep_fingerprint,
         "kl_mode": kl_mode,
+        "preference_reference_context": preference_reference_context,
+        "clean_ref_skipped": clean_ref_skipped,
         "kl_source_counts": kl_source_counts,
         "rollouts_path": str(rollouts_p.resolve()),
         "rollouts_sha256": rollouts_sha256,
@@ -436,7 +471,7 @@ def bind_cat_cache(
         checkpoint_prov=ckpt_prov,
         overlay_prov=ov_prov,
     )
-    provenance = {
+    provenance: dict[str, Any] = {
         "prep_fingerprint": ex_data["prep_fingerprint"],
         "sequences_sha256": ex_data.get("sequences_sha256"),
         "rollouts_sha256": ex_data.get("rollouts_sha256"),
@@ -447,6 +482,8 @@ def bind_cat_cache(
         "overlay_provenance": ov_prov,
         "tokenizer_provenance": ex_data.get("tokenizer_provenance"),
     }
+    if ex_data.get("preference_reference_context") == "clean":
+        provenance["preference_reference_context"] = "clean"
     cache = BoundaryCache(cache_dir)
     manifest = cache.index_catbin_dir(
         cut_layer=int(cut_layer),
@@ -484,6 +521,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=VALID_KL_MODES,
         default="trainer_hybrid",
         help="Clean-context KL trajectory selection: 'trainer_hybrid' (matches penance.train.trainer) or 'rollout'",
+    )
+    ap.add_argument(
+        "--preference-reference-context",
+        choices=VALID_PREFERENCE_REFERENCE_CONTEXTS,
+        default="attacked",
+        help="DPO reference prompt context: 'attacked' (standard DPO) or 'clean' (register aligned clean_chosen & clean_rejected reference sequences)",
     )
     ap.add_argument(
         "--bind-cache",
@@ -536,6 +579,7 @@ def main(argv: list[str] | None = None) -> None:
         reasoning_effort=effort,
         n_parity=args.n_parity,
         kl_mode=args.kl_mode,
+        preference_reference_context=args.preference_reference_context,
         allow_legacy_rollouts=args.allow_legacy_rollouts,
     )
     print(json.dumps(summary, indent=2))

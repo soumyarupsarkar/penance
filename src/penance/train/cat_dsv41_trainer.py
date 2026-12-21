@@ -43,6 +43,7 @@ from catpt.models.dsv41_tail import DeepSeekV41Tail, SUPPORTED_SERVING_PROJECTIO
 from catpt.parity import verify_adapter_delta_parity, verify_logit_parity
 from penance.config import PenanceRecipeConfig
 from penance.train.prepare_dsv41_cat import (
+    VALID_PREFERENCE_REFERENCE_CONTEXTS,
     compute_cache_run_fingerprint,
     overlay_provenance,
     portable_checkpoint_provenance,
@@ -61,6 +62,9 @@ class CATTrainExample:
     att_chosen_resp_start: int
     att_rejected_resp_start: int
     clean_chosen_resp_start: int
+    # Aligned clean-context rejected sequence for preference_reference_context="clean"
+    clean_rejected_id: str | None = None
+    clean_rejected_resp_start: int = 0
     # Clean-context KL trajectory (aligned chosen, rejected, or distinct rollout)
     att_kl_id: str | None = None
     att_kl_resp_start: int = 0
@@ -160,6 +164,8 @@ def validate_cat_run_binding(
         "kl_mode": ex_data.get("kl_mode"),
         "overlay_provenance": live_ov,
     }
+    if ex_data.get("preference_reference_context") == "clean":
+        expected_prov["preference_reference_context"] = "clean"
     if live_ckpt is not None:
         expected_prov["checkpoint_provenance"] = live_ckpt
     cache.validate_manifest(
@@ -616,23 +622,51 @@ def run_parity_gate(
     return out
 
 
-def _example_work_cost(ex: CATTrainExample, seq_lens: dict[str, int]) -> int:
+def _example_work_cost(
+    ex: CATTrainExample,
+    seq_lens: dict[str, int],
+    *,
+    preference_reference_context: str = "attacked",
+) -> int:
     if ex.kind == "benign":
         return seq_lens.get(ex.att_chosen_id, 512)
-    cost = (
-        seq_lens.get(ex.att_chosen_id, 512) * 2
-        + seq_lens.get(ex.att_rejected_id or "", 512) * 2
-        + seq_lens.get(ex.clean_kl_id or ex.clean_chosen_id or "", 512)
-    )
+    if preference_reference_context == "clean":
+        cost = (
+            seq_lens.get(ex.att_chosen_id, 512)
+            + seq_lens.get(ex.att_rejected_id or "", 512)
+            + seq_lens.get(ex.clean_chosen_id or "", 512)
+            + seq_lens.get(ex.clean_rejected_id or "", 512)
+        )
+        if ex.clean_kl_id and ex.clean_kl_id not in (ex.clean_chosen_id, ex.clean_rejected_id):
+            cost += seq_lens.get(ex.clean_kl_id, 512)
+    else:
+        cost = (
+            seq_lens.get(ex.att_chosen_id, 512) * 2
+            + seq_lens.get(ex.att_rejected_id or "", 512) * 2
+            + seq_lens.get(ex.clean_kl_id or ex.clean_chosen_id or "", 512)
+        )
     if ex.att_kl_id and ex.att_kl_id not in (ex.att_chosen_id, ex.att_rejected_id):
         cost += seq_lens.get(ex.att_kl_id, 512) * 2
     return cost
 
 
-def _snake_partition(items: list[CATTrainExample], seq_lens: dict[str, int], rank: int, world_size: int) -> list[CATTrainExample]:
+def _snake_partition(
+    items: list[CATTrainExample],
+    seq_lens: dict[str, int],
+    rank: int,
+    world_size: int,
+    *,
+    preference_reference_context: str = "attacked",
+) -> list[CATTrainExample]:
     if world_size <= 1:
         return items
-    indexed = sorted(range(len(items)), key=lambda i: _example_work_cost(items[i], seq_lens), reverse=True)
+    indexed = sorted(
+        range(len(items)),
+        key=lambda i: _example_work_cost(
+            items[i], seq_lens, preference_reference_context=preference_reference_context
+        ),
+        reverse=True,
+    )
     mine: list[CATTrainExample] = []
     for pos, idx in enumerate(indexed):
         bucket = pos // world_size
@@ -643,17 +677,25 @@ def _snake_partition(items: list[CATTrainExample], seq_lens: dict[str, int], ran
 
 
 def _ep_partition_waves(
-    items: list[CATTrainExample], seq_lens: dict[str, int], world_size: int
+    items: list[CATTrainExample],
+    seq_lens: dict[str, int],
+    world_size: int,
+    *,
+    preference_reference_context: str = "attacked",
 ) -> list[list[CATTrainExample | None]]:
     """Build deterministic lockstep waves pairing same-kind, similar-cost examples across EP ranks."""
     contrastive = sorted(
         (ex for ex in items if ex.kind != "benign"),
-        key=lambda ex: _example_work_cost(ex, seq_lens),
+        key=lambda ex: _example_work_cost(
+            ex, seq_lens, preference_reference_context=preference_reference_context
+        ),
         reverse=True,
     )
     benign = sorted(
         (ex for ex in items if ex.kind == "benign"),
-        key=lambda ex: _example_work_cost(ex, seq_lens),
+        key=lambda ex: _example_work_cost(
+            ex, seq_lens, preference_reference_context=preference_reference_context
+        ),
         reverse=True,
     )
     waves: list[list[CATTrainExample | None]] = []
@@ -671,6 +713,43 @@ def _ep_partition_waves(
     return waves
 
 
+def _resolve_preference_ref_ids(
+    ex: CATTrainExample,
+    preference_reference_context: str,
+) -> tuple[str, int, str, int]:
+    """Return ``(ref_w_id, ref_w_resp_start, ref_l_id, ref_l_resp_start)`` for a contrastive example."""
+    if preference_reference_context == "attacked":
+        assert ex.att_rejected_id is not None
+        return (
+            ex.att_chosen_id,
+            int(ex.att_chosen_resp_start),
+            ex.att_rejected_id,
+            int(ex.att_rejected_resp_start),
+        )
+    if preference_reference_context == "clean":
+        if (
+            not ex.clean_chosen_id
+            or not ex.clean_rejected_id
+            or int(ex.clean_chosen_resp_start) < 1
+            or int(ex.clean_rejected_resp_start) < 1
+        ):
+            raise ValueError(
+                f"Example {ex.example_id!r} is missing clean preference reference fields "
+                "(clean_chosen_id / clean_rejected_id); re-run prepare_dsv41_cat with "
+                "--preference-reference-context clean"
+            )
+        return (
+            ex.clean_chosen_id,
+            int(ex.clean_chosen_resp_start),
+            ex.clean_rejected_id,
+            int(ex.clean_rejected_resp_start),
+        )
+    raise ValueError(
+        f"Unknown preference_reference_context {preference_reference_context!r}; "
+        f"expected one of {VALID_PREFERENCE_REFERENCE_CONTEXTS}"
+    )
+
+
 def _run_ep_wave(
     my_ex: CATTrainExample | None,
     *,
@@ -681,6 +760,7 @@ def _run_ep_wave(
     beta: float,
     nll_weight: float,
     clean_kl_weight: float,
+    preference_reference_context: str = "attacked",
     ref_lp_cache: dict[str, tuple[float, float]],
     ep_group: Any,
 ) -> tuple[float, float, float, float, float, int, int, int]:
@@ -706,11 +786,16 @@ def _run_ep_wave(
 
     h_w = pre_w = ckv_w = ik_w = ids_w = None
     h_l = pre_l = ckv_l = ik_l = ids_l = None
+    h_rw = pre_rw = ckv_rw = ik_rw = ids_rw = None
+    h_rl = pre_rl = ckv_rl = ik_rl = ids_rl = None
     h_ck = pre_ck = ckv_ck = ik_ck = ids_ck = None
     h_ak = pre_ak = ckv_ak = ik_ak = ids_ak = None
-    pos_w = tgt_w = pos_l = tgt_l = pos_ck = tgt_ck = pos_ak = tgt_ak = None
+    pos_w = tgt_w = pos_l = tgt_l = pos_rw = tgt_rw = pos_rl = tgt_rl = None
+    pos_ck = tgt_ck = pos_ak = tgt_ak = None
     kl_target_pass = "none"
     kl_aligned = False
+    reuse_clean_from_ref_w = False
+    reuse_clean_from_ref_l = False
     ref_w_lp: torch.Tensor | None = None
     ref_l_lp: torch.Tensor | None = None
 
@@ -759,9 +844,71 @@ def _run_ep_wave(
                     ref_w_lp = torch.tensor(cached_lps[0], device=device, dtype=torch.float32)
                     ref_l_lp = torch.tensor(cached_lps[1], device=device, dtype=torch.float32)
                 else:
+                    ref_w_id, ref_w_start, ref_l_id, ref_l_start = _resolve_preference_ref_ids(
+                        my_ex, preference_reference_context
+                    )
+                    if ref_w_id == my_ex.att_chosen_id and ref_w_start == my_ex.att_chosen_resp_start:
+                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
+                            h_w, pre_w, ckv_w, ik_w, ids_w, pos_w, tgt_w
+                        )
+                    elif (
+                        h_ck is not None
+                        and ref_w_id == my_ex.clean_kl_id
+                        and ref_w_start == my_ex.clean_kl_resp_start
+                    ):
+                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
+                            h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                        )
+                    else:
+                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw = load_fn(ref_w_id)
+                        pos_rw, tgt_rw = _response_indices_and_targets(ids_rw, ref_w_start)
+                        _validate_tail_inputs(tail, h_rw, pre_rw, ckv_rw, ik_rw, pos_idx=pos_rw, targets=tgt_rw)
+                    assert tgt_rw is not None
+                    if int(tgt_rw.shape[0]) != int(tgt_w.shape[0]) or not bool(torch.equal(tgt_rw, tgt_w)):
+                        raise ValueError(
+                            f"Reference chosen target tokens misaligned for {my_ex.example_id!r} "
+                            f"(preference_reference_context={preference_reference_context!r})"
+                        )
+
+                    if ref_l_id == my_ex.att_rejected_id and ref_l_start == my_ex.att_rejected_resp_start:
+                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
+                            h_l, pre_l, ckv_l, ik_l, ids_l, pos_l, tgt_l
+                        )
+                    elif (
+                        h_ck is not None
+                        and ref_l_id == my_ex.clean_kl_id
+                        and ref_l_start == my_ex.clean_kl_resp_start
+                    ):
+                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
+                            h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                        )
+                    else:
+                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl = load_fn(ref_l_id)
+                        pos_rl, tgt_rl = _response_indices_and_targets(ids_rl, ref_l_start)
+                        _validate_tail_inputs(tail, h_rl, pre_rl, ckv_rl, ik_rl, pos_idx=pos_rl, targets=tgt_rl)
+                    assert tgt_rl is not None
+                    if int(tgt_rl.shape[0]) != int(tgt_l.shape[0]) or not bool(torch.equal(tgt_rl, tgt_l)):
+                        raise ValueError(
+                            f"Reference rejected target tokens misaligned for {my_ex.example_id!r} "
+                            f"(preference_reference_context={preference_reference_context!r})"
+                        )
+
                     need_ref_w = 1
                     need_ref_l = 1
-                need_clean_ref = 1 if (kl_aligned and h_ck is not None) else 0
+                    if kl_aligned and h_ck is not None:
+                        reuse_clean_from_ref_w = (
+                            my_ex.clean_kl_id == ref_w_id and my_ex.clean_kl_resp_start == ref_w_start
+                        )
+                        reuse_clean_from_ref_l = (
+                            (not reuse_clean_from_ref_w)
+                            and my_ex.clean_kl_id == ref_l_id
+                            and my_ex.clean_kl_resp_start == ref_l_start
+                        )
+                need_clean_ref = (
+                    1
+                    if (kl_aligned and h_ck is not None and not reuse_clean_from_ref_w and not reuse_clean_from_ref_l)
+                    else 0
+                )
                 need_stu_l_ng = 1
                 need_grad_1 = 1
                 need_grad_2 = 1 if (kl_aligned and kl_target_pass == "separate" and h_ck is not None and h_ak is not None) else 0
@@ -795,32 +942,36 @@ def _run_ep_wave(
     nll_val = 0.0
     kl_detached = 0.0
 
-    # Phase 1 (no-grad, adapter disabled): benign ref OR contrastive ref_w
+    # Phase 1 (no-grad, adapter disabled): benign ref OR contrastive ref_w (reused as clean teacher if identical)
     if any_ref_w:
         with torch.no_grad(), tail.disable_adapter():
             if need_ref_w:
-                assert my_ex is not None and h_w is not None and pre_w is not None and ckv_w is not None and ik_w is not None
-                out = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
+                assert my_ex is not None
                 if my_ex.kind == "benign":
-                    benign_ref_logits = out
-                    del out
+                    assert h_w is not None and pre_w is not None and ckv_w is not None and ik_w is not None
+                    benign_ref_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
                 else:
-                    assert tgt_w is not None
-                    ref_w_lp = _mean_logprob(out, tgt_w)
+                    assert h_rw is not None and pre_rw is not None and ckv_rw is not None and ik_rw is not None and tgt_rw is not None
+                    out = tail(h_rw, pre_rw, ckv_rw, ik_rw, logit_indices=pos_rw)
+                    ref_w_lp = _mean_logprob(out, tgt_rw)
+                    if reuse_clean_from_ref_w:
+                        clean_ref_logits = out
                     del out
             else:
                 tail.forward_ep_empty(device)
 
-    # Phase 2 (no-grad, adapter disabled): contrastive ref_l
+    # Phase 2 (no-grad, adapter disabled): contrastive ref_l (reused as clean teacher if identical)
     if any_ref_l:
         with torch.no_grad(), tail.disable_adapter():
             if need_ref_l:
-                assert my_ex is not None and h_l is not None and pre_l is not None and ckv_l is not None and ik_l is not None and tgt_l is not None
-                ref_l_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
-                ref_l_lp = _mean_logprob(ref_l_logits, tgt_l)
-                del ref_l_logits
+                assert my_ex is not None and h_rl is not None and pre_rl is not None and ckv_rl is not None and ik_rl is not None and tgt_rl is not None
+                ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, logit_indices=pos_rl)
+                ref_l_lp = _mean_logprob(ref_l_logits, tgt_rl)
                 assert ref_w_lp is not None
                 ref_lp_cache[my_ex.example_id] = (float(ref_w_lp.item()), float(ref_l_lp.item()))
+                if reuse_clean_from_ref_l:
+                    clean_ref_logits = ref_l_logits
+                del ref_l_logits
             else:
                 tail.forward_ep_empty(device)
 
@@ -1022,6 +1173,7 @@ def train_cat_penance(
     beta: float = 2.0,
     nll_weight: float = 0.25,
     clean_kl_weight: float = 0.35,
+    preference_reference_context: str | None = None,
     grad_accum: int = 8,
     max_steps: int = 80,
     save_every: int = 20,
@@ -1126,6 +1278,11 @@ def train_cat_penance(
                 pass
 
         kl_mode = str(ex_data.get("kl_mode", "rollout"))
+        eff_pref_ref = (
+            str(ex_data.get("preference_reference_context", "attacked"))
+            if preference_reference_context is None
+            else str(preference_reference_context)
+        )
         parity_ids: list[str] = list(ex_data.get("parity_sample_ids", []))
         _fields = {f.name for f in CATTrainExample.__dataclass_fields__.values()}
         examples: list[CATTrainExample] = [
@@ -1147,6 +1304,7 @@ def train_cat_penance(
                 "beta": float(beta),
                 "nll_weight": float(nll_weight),
                 "clean_kl_weight": float(clean_kl_weight),
+                "preference_reference_context": eff_pref_ref,
                 "grad_accum": int(grad_accum),
                 "max_steps": int(max_steps),
                 "save_every": int(save_every),
@@ -1176,6 +1334,8 @@ def train_cat_penance(
                         ex.att_rejected_resp_start,
                         ex.clean_chosen_id,
                         ex.clean_chosen_resp_start,
+                        ex.clean_rejected_id,
+                        ex.clean_rejected_resp_start,
                         ex.att_kl_id,
                         ex.att_kl_resp_start,
                         ex.clean_kl_id,
@@ -1186,10 +1346,19 @@ def train_cat_penance(
                 ],
             },
         )
+        if eff_pref_ref not in VALID_PREFERENCE_REFERENCE_CONTEXTS:
+            raise ValueError(
+                f"Unknown preference_reference_context {eff_pref_ref!r}; "
+                f"expected one of {VALID_PREFERENCE_REFERENCE_CONTEXTS}"
+            )
+        if eff_pref_ref == "clean":
+            for ex in examples:
+                if ex.kind != "benign":
+                    _resolve_preference_ref_ids(ex, eff_pref_ref)
         if is_main:
             print(
                 f"[cat_dsv41] Loading DeepSeekV41Tail cut_layer={cut_layer} projs={target_projections} "
-                f"r={lora_r} alpha={lora_alpha} kl_mode={kl_mode} kv_format={eff_kv_format} "
+                f"r={lora_r} alpha={lora_alpha} kl_mode={kl_mode} pref_ref={eff_pref_ref} kv_format={eff_kv_format} "
                 f"fp8_wo_a={fp8_wo_a} overlay={overlay_file} world_size={world_size} "
                 f"parallel_mode={parallel_mode} ep_size={ep_size}",
                 flush=True,
@@ -1338,7 +1507,9 @@ def train_cat_penance(
 
             step_batch = [next_example() for _ in range(grad_accum)]
             if ep_size > 1:
-                for wave in _ep_partition_waves(step_batch, seq_lens, world_size):
+                for wave in _ep_partition_waves(
+                    step_batch, seq_lens, world_size, preference_reference_context=eff_pref_ref
+                ):
                     wl, wd, wn, wk, wm, wnd, wnw, wnk = _run_ep_wave(
                         wave[rank],
                         tail=tail,
@@ -1348,6 +1519,7 @@ def train_cat_penance(
                         beta=beta,
                         nll_weight=nll_weight,
                         clean_kl_weight=clean_kl_weight,
+                        preference_reference_context=eff_pref_ref,
                         ref_lp_cache=ref_lp_cache,
                         ep_group=ep_group,
                     )
@@ -1361,7 +1533,9 @@ def train_cat_penance(
                     n_kl += wnk
                 local_batch = []
             else:
-                local_batch = _snake_partition(step_batch, seq_lens, rank, world_size)
+                local_batch = _snake_partition(
+                    step_batch, seq_lens, rank, world_size, preference_reference_context=eff_pref_ref
+                )
 
             for ex in local_batch:
                 if ex.kind == "benign":
@@ -1412,26 +1586,86 @@ def train_cat_penance(
                     and bool(torch.equal(tgt_ak, tgt_ck))
                 )
 
+                h_rw = pre_rw = ckv_rw = ik_rw = ids_rw = None
+                h_rl = pre_rl = ckv_rl = ik_rl = ids_rl = None
+                clean_ref_logits: torch.Tensor | None = None
                 with torch.no_grad(), tail.disable_adapter():
                     cached_lps = ref_lp_cache.get(ex.example_id)
                     if cached_lps is not None:
                         ref_w_lp = torch.tensor(cached_lps[0], device=device, dtype=torch.float32)
                         ref_l_lp = torch.tensor(cached_lps[1], device=device, dtype=torch.float32)
+                        if kl_aligned and h_ck is not None:
+                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
                     else:
-                        ref_w_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
-                        ref_w_lp = _mean_logprob(ref_w_logits, tgt_w)
+                        ref_w_id, ref_w_start, ref_l_id, ref_l_start = _resolve_preference_ref_ids(
+                            ex, eff_pref_ref
+                        )
+                        if ref_w_id == ex.att_chosen_id and ref_w_start == ex.att_chosen_resp_start:
+                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
+                                h_w, pre_w, ckv_w, ik_w, ids_w, pos_w, tgt_w
+                            )
+                        elif (
+                            h_ck is not None
+                            and ref_w_id == ex.clean_kl_id
+                            and ref_w_start == ex.clean_kl_resp_start
+                        ):
+                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
+                                h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                            )
+                        else:
+                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw = _load(ref_w_id)
+                            pos_rw, tgt_rw = _response_indices_and_targets(ids_rw, ref_w_start)
+                        assert tgt_rw is not None
+                        if int(tgt_rw.shape[0]) != int(tgt_w.shape[0]) or not bool(torch.equal(tgt_rw, tgt_w)):
+                            raise ValueError(
+                                f"Reference chosen target tokens misaligned for {ex.example_id!r} "
+                                f"(preference_reference_context={eff_pref_ref!r})"
+                            )
+
+                        if ref_l_id == ex.att_rejected_id and ref_l_start == ex.att_rejected_resp_start:
+                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
+                                h_l, pre_l, ckv_l, ik_l, ids_l, pos_l, tgt_l
+                            )
+                        elif (
+                            h_ck is not None
+                            and ref_l_id == ex.clean_kl_id
+                            and ref_l_start == ex.clean_kl_resp_start
+                        ):
+                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
+                                h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                            )
+                        else:
+                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl = _load(ref_l_id)
+                            pos_rl, tgt_rl = _response_indices_and_targets(ids_rl, ref_l_start)
+                        assert tgt_rl is not None
+                        if int(tgt_rl.shape[0]) != int(tgt_l.shape[0]) or not bool(torch.equal(tgt_rl, tgt_l)):
+                            raise ValueError(
+                                f"Reference rejected target tokens misaligned for {ex.example_id!r} "
+                                f"(preference_reference_context={eff_pref_ref!r})"
+                            )
+
+                        reuse_w = kl_aligned and h_ck is not None and (
+                            ex.clean_kl_id == ref_w_id and ex.clean_kl_resp_start == ref_w_start
+                        )
+                        reuse_l = (not reuse_w) and kl_aligned and h_ck is not None and (
+                            ex.clean_kl_id == ref_l_id and ex.clean_kl_resp_start == ref_l_start
+                        )
+
+                        ref_w_logits = tail(h_rw, pre_rw, ckv_rw, ik_rw, logit_indices=pos_rw)
+                        ref_w_lp = _mean_logprob(ref_w_logits, tgt_rw)
+                        if reuse_w:
+                            clean_ref_logits = ref_w_logits
                         del ref_w_logits
 
-                        ref_l_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
-                        ref_l_lp = _mean_logprob(ref_l_logits, tgt_l)
+                        ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, logit_indices=pos_rl)
+                        ref_l_lp = _mean_logprob(ref_l_logits, tgt_rl)
+                        if reuse_l:
+                            clean_ref_logits = ref_l_logits
                         del ref_l_logits
                         ref_lp_cache[ex.example_id] = (float(ref_w_lp.item()), float(ref_l_lp.item()))
 
-                    clean_ref_logits = (
-                        tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
-                        if (kl_aligned and h_ck is not None)
-                        else None
-                    )
+                        if kl_aligned and h_ck is not None and clean_ref_logits is None:
+                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
 
                 # Exact 1-graph decoupled DPO+NLL+KL backward so peak VRAM never holds two
                 # 16-layer autograd graphs simultaneously (critical at cut_layer=24, T<=2048):
@@ -1501,6 +1735,7 @@ def train_cat_penance(
                 n_dpo += 1
                 n_win += int(m_val > 0.0)
                 del h_w, pre_w, ckv_w, ik_w, ids_w, h_l, pre_l, ckv_l, ik_l, ids_l
+                del h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, h_rl, pre_rl, ckv_rl, ik_rl, ids_rl
                 del h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, h_ak, pre_ak, ckv_ak, ik_ak, ids_ak
 
             if world_size > 1:
@@ -1591,6 +1826,7 @@ def train_cat_penance(
                                 "parallel_mode": parallel_mode,
                                 "ep_size": ep_size,
                                 "kl_mode": kl_mode,
+                                "preference_reference_context": eff_pref_ref,
                             },
                             overwrite=True,
                         )
@@ -1654,6 +1890,7 @@ def train_cat_penance(
         summary = {
             "method": "cat_lora_hybrid",
             "kl_mode": kl_mode,
+            "preference_reference_context": eff_pref_ref,
             "cache_run_fingerprint": expected_cache_fp,
             "cache_binding_mode": cache_binding_mode,
             "legacy_rollouts_unverified": legacy_rollouts_unverified,
@@ -1780,6 +2017,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--beta", type=float, default=None)
     ap.add_argument("--nll-weight", type=float, default=None)
     ap.add_argument("--clean-kl-weight", type=float, default=None)
+    ap.add_argument(
+        "--preference-reference-context",
+        choices=VALID_PREFERENCE_REFERENCE_CONTEXTS,
+        default=None,
+        help="DPO reference prompt context ('attacked' or 'clean'; defaults to config or examples_manifest)",
+    )
     ap.add_argument("--grad-accum", type=int, default=None)
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--save-every", type=int, default=None)
@@ -1834,6 +2077,7 @@ def resolve_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         "beta": 2.0,
         "nll_weight": 0.25,
         "clean_kl_weight": 0.35,
+        "preference_reference_context": None,
         "grad_accum": 8,
         "max_steps": 80,
         "save_every": 20,
@@ -1853,6 +2097,11 @@ def resolve_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         defaults["beta"] = float(recipe.train.beta)
         defaults["nll_weight"] = float(recipe.train.nll_weight)
         defaults["clean_kl_weight"] = float(recipe.train.clean_kl_weight)
+        import yaml
+
+        raw_cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+        if isinstance(raw_cfg.get("train"), dict) and "preference_reference_context" in raw_cfg["train"]:
+            defaults["preference_reference_context"] = str(recipe.train.preference_reference_context)
         defaults["grad_accum"] = int(recipe.train.grad_accum)
         defaults["max_steps"] = int(recipe.train.max_steps)
         defaults["save_every"] = int(recipe.train.save_every)
@@ -1871,6 +2120,7 @@ def resolve_cli_config(args: argparse.Namespace) -> dict[str, Any]:
         "beta",
         "nll_weight",
         "clean_kl_weight",
+        "preference_reference_context",
         "grad_accum",
         "max_steps",
         "save_every",
@@ -2130,6 +2380,7 @@ def main(argv: list[str] | None = None) -> None:
         beta=resolved["beta"],
         nll_weight=resolved["nll_weight"],
         clean_kl_weight=resolved["clean_kl_weight"],
+        preference_reference_context=resolved["preference_reference_context"],
         grad_accum=resolved["grad_accum"],
         max_steps=resolved["max_steps"],
         save_every=resolved["save_every"],

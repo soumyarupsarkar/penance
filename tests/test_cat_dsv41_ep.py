@@ -363,6 +363,7 @@ def _train_worker(
     grad_accum: int = 3,
     max_steps: int = 3,
     seed: int = 42,
+    preference_reference_context: str | None = None,
 ) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["MASTER_ADDR"] = "127.0.0.1"
@@ -384,6 +385,7 @@ def _train_worker(
         beta=2.0,
         nll_weight=0.25,
         clean_kl_weight=0.35,
+        preference_reference_context=preference_reference_context,
         grad_accum=grad_accum,
         max_steps=max_steps,
         seed=seed,
@@ -1097,5 +1099,476 @@ def test_cat_dsv41_nonfinite_grad_single_rank_and_direct_staging_survival(
     assert df_rep["passed"] is False
     assert df_rep["adapter_delta_parity"]["adapter_effect_detected"] is False
     assert df_rep["adapter_delta_parity"]["passed"] is False
+
+
+def _build_synthetic_clean_ref_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tuple[Path, Path]:
+    """Build a producer-verified CATBIN02 cache + clean-reference manifest covering all 3 KL branches + benign."""
+    prep_dir = base_dir / "prep"
+    cache_dir = base_dir / "cache"
+    prep_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    seqs: dict[str, list[int]] = {
+        # ex0: kl_target=chosen -> clean_kl_id == clean_chosen_id (reuses ref_w forward on cache miss)
+        "ex0_w": [1, 2, 3, 4, 10, 11, 12, 13],
+        "ex0_l": [1, 2, 3, 4, 20, 21, 22, 23, 24],
+        "ex0_cw": [5, 6, 7, 10, 11, 12, 13],
+        "ex0_cl": [5, 6, 7, 20, 21, 22, 23, 24],
+        # ex1: kl_target=rejected -> clean_kl_id == clean_rejected_id (reuses ref_l forward on cache miss)
+        "ex1_w": [1, 8, 9, 30, 31, 32, 33],
+        "ex1_l": [1, 8, 9, 40, 41, 42, 43, 44],
+        "ex1_cw": [2, 3, 4, 5, 30, 31, 32, 33],
+        "ex1_cl": [2, 3, 4, 5, 40, 41, 42, 43, 44],
+        # ex2: kl_target=separate rollout -> distinct clean_kl_id (Phase 3 clean ref runs independently)
+        "ex2_w": [1, 5, 6, 50, 51, 52, 53],
+        "ex2_l": [1, 5, 6, 60, 61, 62, 63],
+        "ex2_cw": [7, 8, 50, 51, 52, 53],
+        "ex2_cl": [7, 8, 60, 61, 62, 63],
+        "ex2_ak": [1, 5, 6, 70, 71, 72, 73, 74],
+        "ex2_ck": [7, 8, 70, 71, 72, 73, 74],
+        # ex3 & ex4: benign anchors
+        "ex3_b": [9, 10, 11, 80, 81, 82, 83],
+        "ex4_b": [12, 13, 14, 15, 90, 91, 92, 93, 94],
+    }
+    for i, (sid, ids) in enumerate(seqs.items()):
+        _write_catbin02(cache_dir, sid, ids, seed=700 + i)
+
+    parity_ids = ["ex0_w", "ex3_b"]
+    ref_tail = DeepSeekV41Tail.from_checkpoint(
+        ckpt_dir,
+        cut_layer=24,
+        lora_r=4,
+        lora_alpha=8.0,
+        device="cpu",
+        max_seq_len=64,
+        fp8_wo_a=True,
+        grad_checkpointing=False,
+        expert_chunk_size=2,
+        kv_format="fp8_bf16",
+    )
+    ref_tail.eval()
+    tmp_cache = BoundaryCache(cache_dir)
+    with torch.no_grad(), ref_tail.disable_adapter():
+        for sid in parity_ids:
+            t = tmp_cache.load_sample(sid)
+            logits = ref_tail(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
+            (cache_dir / f"{sid}.logits.f32").write_bytes(logits.float().reshape(-1).cpu().numpy().tobytes())
+
+    seq_rows = [{"id": sid, "ids": ids, "dump_logits": sid in parity_ids} for sid, ids in seqs.items()]
+    seq_path = prep_dir / "sequences.jsonl"
+    seq_path.write_text("\n".join(json.dumps(r) for r in seq_rows) + "\n", encoding="utf-8")
+    seq_sha = hashlib.sha256(seq_path.read_bytes()).hexdigest()
+
+    examples = [
+        {
+            "kind": "contrastive",
+            "example_id": "ex0",
+            "att_chosen_id": "ex0_w",
+            "att_rejected_id": "ex0_l",
+            "clean_chosen_id": "ex0_cw",
+            "clean_rejected_id": "ex0_cl",
+            "att_chosen_resp_start": 4,
+            "att_rejected_resp_start": 4,
+            "clean_chosen_resp_start": 3,
+            "clean_rejected_resp_start": 3,
+            "att_kl_id": "ex0_w",
+            "att_kl_resp_start": 4,
+            "clean_kl_id": "ex0_cw",
+            "clean_kl_resp_start": 3,
+            "kl_source": "chosen",
+        },
+        {
+            "kind": "contrastive",
+            "example_id": "ex1",
+            "att_chosen_id": "ex1_w",
+            "att_rejected_id": "ex1_l",
+            "clean_chosen_id": "ex1_cw",
+            "clean_rejected_id": "ex1_cl",
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 3,
+            "clean_chosen_resp_start": 4,
+            "clean_rejected_resp_start": 4,
+            "att_kl_id": "ex1_l",
+            "att_kl_resp_start": 3,
+            "clean_kl_id": "ex1_cl",
+            "clean_kl_resp_start": 4,
+            "kl_source": "rejected",
+        },
+        {
+            "kind": "contrastive",
+            "example_id": "ex2",
+            "att_chosen_id": "ex2_w",
+            "att_rejected_id": "ex2_l",
+            "clean_chosen_id": "ex2_cw",
+            "clean_rejected_id": "ex2_cl",
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 3,
+            "clean_chosen_resp_start": 2,
+            "clean_rejected_resp_start": 2,
+            "att_kl_id": "ex2_ak",
+            "att_kl_resp_start": 3,
+            "clean_kl_id": "ex2_ck",
+            "clean_kl_resp_start": 2,
+            "kl_source": "rollout",
+        },
+        {
+            "kind": "benign",
+            "example_id": "ex3",
+            "att_chosen_id": "ex3_b",
+            "att_rejected_id": None,
+            "clean_chosen_id": None,
+            "clean_rejected_id": None,
+            "att_chosen_resp_start": 3,
+            "att_rejected_resp_start": 0,
+            "clean_chosen_resp_start": 0,
+            "clean_rejected_resp_start": 0,
+        },
+        {
+            "kind": "benign",
+            "example_id": "ex4",
+            "att_chosen_id": "ex4_b",
+            "att_rejected_id": None,
+            "clean_chosen_id": None,
+            "clean_rejected_id": None,
+            "att_chosen_resp_start": 4,
+            "att_rejected_resp_start": 0,
+            "clean_chosen_resp_start": 0,
+            "clean_rejected_resp_start": 0,
+        },
+    ]
+
+    ckpt_prov = portable_checkpoint_provenance(ckpt_dir)
+    ex_manifest = {
+        "format": "penance-cat-manifest-v2",
+        "kl_mode": "trainer_hybrid",
+        "preference_reference_context": "clean",
+        "prep_fingerprint": "synthetic_ep_clean_ref_prep_fp",
+        "sequences_sha256": seq_sha,
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": None,
+        "parity_sample_ids": parity_ids,
+        "sequence_lengths": {sid: len(ids) for sid, ids in seqs.items()},
+        "sequence_hashes": {sid: sequence_ids_hash(ids) for sid, ids in seqs.items()},
+        "examples": examples,
+    }
+    ex_manifest_path = prep_dir / "examples_manifest.json"
+    ex_manifest_path.write_text(json.dumps(ex_manifest, indent=2) + "\n", encoding="utf-8")
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=24,
+        producer="unit-ep-clean-dumper",
+        checkpoint_provenance=ckpt_prov,
+        manifest_sha256=seq_sha,
+    )
+    bind_cat_cache(
+        examples_manifest=ex_manifest_path,
+        cache_dir=cache_dir,
+        cut_layer=24,
+        model_dir=ckpt_dir,
+        overlay_file=None,
+    )
+    return ex_manifest_path, cache_dir
+
+
+def test_cat_dsv41_clean_reference_preference_ddp_ep_parity_and_validation(tmp_path: Path) -> None:
+    """Verify CAT H1 clean-reference preference matches between DDP and EP across cache miss/hit and validates alignment."""
+    ckpt_dir = _make_tiny_1214_ckpt(tmp_path / "ckpt")
+    manifest_path, cache_dir = _build_synthetic_clean_ref_cat_dataset(tmp_path / "data", ckpt_dir)
+
+    out_ddp_clean = tmp_path / "out_ddp_clean"
+    out_ep_clean = tmp_path / "out_ep_clean"
+    out_ddp_att = tmp_path / "out_ddp_attacked"
+
+    # 5 steps x grad_accum=3 = 15 example draws (3 full epochs over 5 examples) -> guarantees EVERY
+    # branch (chosen, rejected, separate rollout, benign) exercises BOTH cache miss (shared ref+KL reuse)
+    # and cache hit across ranks!
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_ddp_clean), "ddp", 3, 5, 42, None),
+        nprocs=2,
+        join=True,
+    )
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_ep_clean), "ep_dp", 3, 5, 42, "clean"),
+        nprocs=2,
+        join=True,
+    )
+    # Same bound cache explicitly overridden to attacked preference reference context must differ from clean!
+    mp.spawn(
+        _train_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_ddp_att), "ddp", 3, 5, 42, "attacked"),
+        nprocs=2,
+        join=True,
+    )
+
+    sum_ddp = json.loads((out_ddp_clean / "train_summary.json").read_text(encoding="utf-8"))
+    sum_ep = json.loads((out_ep_clean / "train_summary.json").read_text(encoding="utf-8"))
+    sum_att = json.loads((out_ddp_att / "train_summary.json").read_text(encoding="utf-8"))
+    assert sum_ddp["preference_reference_context"] == "clean"
+    assert sum_ep["preference_reference_context"] == "clean"
+    assert sum_att["preference_reference_context"] == "attacked"
+
+    rows_ddp = [json.loads(l) for l in (out_ddp_clean / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if l]
+    rows_ep = [json.loads(l) for l in (out_ep_clean / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if l]
+    rows_att = [json.loads(l) for l in (out_ddp_att / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if l]
+    assert len(rows_ddp) == len(rows_ep) == len(rows_att) == 5
+    for r_d, r_e in zip(rows_ddp, rows_ep):
+        assert r_e["loss"] == pytest.approx(r_d["loss"], abs=5e-3, rel=5e-3)
+        assert r_e["grad_norm"] == pytest.approx(r_d["grad_norm"], abs=5e-3, rel=5e-3)
+        for k in ("dpo_loss", "nll_loss", "kl", "margin"):
+            if k in r_d:
+                assert r_e[k] == pytest.approx(r_d[k], abs=5e-3, rel=5e-3)
+
+    # Clean vs attacked references MUST yield distinct margins and weights
+    assert abs(rows_ddp[0]["margin"] - rows_att[0]["margin"]) > 1e-3
+
+    w_ddp = load_file(str(out_ddp_clean / "final" / "adapter_model.safetensors"))
+    w_ep = load_file(str(out_ep_clean / "final" / "adapter_model.safetensors"))
+    w_att = load_file(str(out_ddp_att / "final" / "adapter_model.safetensors"))
+    for k in w_ddp:
+        assert torch.allclose(w_ep[k].float(), w_ddp[k].float(), atol=5e-3, rtol=5e-3), f"Clean-ref EP/DDP mismatch on {k}"
+    assert any(not torch.allclose(w_ddp[k].float(), w_att[k].float(), atol=1e-4) for k in w_ddp)
+
+    # Missing clean_rejected_id on legacy manifest must fail loudly when clean mode is requested
+    legacy_manifest, legacy_cache = _build_synthetic_cat_dataset(tmp_path / "legacy_data", ckpt_dir)
+    with pytest.raises(ValueError, match="missing clean preference reference fields"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=legacy_cache,
+            examples_manifest=legacy_manifest,
+            out_dir=tmp_path / "out_missing_clean",
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            preference_reference_context="clean",
+            skip_parity_gate=True,
+            max_steps=1,
+            grad_accum=2,
+            expert_chunk_size=2,
+        )
+
+    # Misaligned clean_rejected target tokens must fail loudly before gradient step (grad_accum=5 guarantees ex0 is sampled!)
+    bad_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    bad_manifest["examples"][0]["clean_rejected_id"] = "ex0_cw"  # wrong completion tokens!
+    bad_manifest_path = tmp_path / "bad_aligned_manifest.json"
+    bad_manifest_path.write_text(json.dumps(bad_manifest, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Reference rejected target tokens misaligned"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=bad_manifest_path,
+            out_dir=tmp_path / "out_misaligned",
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            preference_reference_context="clean",
+            allow_unbound_cache=True,
+            skip_parity_gate=True,
+            max_steps=1,
+            grad_accum=5,
+            expert_chunk_size=2,
+        )
+
+    # 2-rank EP misaligned target on one rank must abort BOTH ranks cleanly without collective deadlock
+    ep_mis_dir = tmp_path / "ep_misaligned_status"
+    ep_mis_dir.mkdir()
+    mp.spawn(
+        _ep_misaligned_clean_worker,
+        args=(2, _free_port(), str(ckpt_dir), str(cache_dir), str(bad_manifest_path), str(tmp_path / "out_ep_mis"), str(ep_mis_dir)),
+        nprocs=2,
+        join=True,
+    )
+    m0 = (ep_mis_dir / "r0.txt").read_text(encoding="utf-8")
+    m1 = (ep_mis_dir / "r1.txt").read_text(encoding="utf-8")
+    assert "Reference rejected target tokens misaligned" in (m0 + m1)
+    assert ("RuntimeError: Peer rank failed" in m0) or ("RuntimeError: Peer rank failed" in m1)
+
+    # YAML config omitting preference_reference_context must preserve None (not silently disable clean manifest!)
+    from penance.train.cat_dsv41_trainer import build_arg_parser, resolve_cli_config
+
+    yaml_no_pref = tmp_path / "no_pref.yaml"
+    yaml_no_pref.write_text(
+        "model:\n  base_model_path: /tmp/dummy\ntrain:\n  lr: 5.0e-5\n",
+        encoding="utf-8",
+    )
+    yaml_with_pref = tmp_path / "with_pref.yaml"
+    yaml_with_pref.write_text(
+        "model:\n  base_model_path: /tmp/dummy\ntrain:\n  lr: 5.0e-5\n  preference_reference_context: clean\n",
+        encoding="utf-8",
+    )
+    ap = build_arg_parser()
+    base_argv = [
+        "--model-dir", str(ckpt_dir),
+        "--cache-dir", str(cache_dir),
+        "--examples-manifest", str(manifest_path),
+        "--out-dir", str(tmp_path / "unused"),
+    ]
+    res_omitted = resolve_cli_config(ap.parse_args(base_argv + ["--config", str(yaml_no_pref)]))
+    assert res_omitted["preference_reference_context"] is None
+    res_yaml = resolve_cli_config(ap.parse_args(base_argv + ["--config", str(yaml_with_pref)]))
+    assert res_yaml["preference_reference_context"] == "clean"
+    res_cli = resolve_cli_config(
+        ap.parse_args(base_argv + ["--config", str(yaml_with_pref), "--preference-reference-context", "attacked"])
+    )
+    assert res_cli["preference_reference_context"] == "attacked"
+
+
+def _ep_misaligned_clean_worker(
+    rank: int,
+    world_size: int,
+    port: int,
+    ckpt_str: str,
+    cache_str: str,
+    bad_manifest_str: str,
+    out_str: str,
+    status_dir: str,
+) -> None:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+    caught = ""
+    try:
+        train_cat_penance(
+            model_dir=ckpt_str,
+            overlay_file=None,
+            cache_dir=cache_str,
+            examples_manifest=bad_manifest_str,
+            out_dir=out_str,
+            cut_layer=24,
+            lora_r=4,
+            lora_alpha=8.0,
+            preference_reference_context="clean",
+            allow_unbound_cache=True,
+            skip_parity_gate=True,
+            max_steps=1,
+            grad_accum=5,
+            expert_chunk_size=2,
+            parallel_mode="ep_dp",
+        )
+    except Exception as exc:
+        caught = f"{type(exc).__name__}: {exc}"
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+    (Path(status_dir) / f"r{rank}.txt").write_text(caught, encoding="utf-8")
+
+
+def test_prepare_cat_manifest_clean_reference_dedup_and_overlength_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """prepare_cat_manifest(preference_reference_context='clean') registers aligned clean refs, deduplicates, and skips overlength."""
+    import penance.train.prepare_dsv41_cat as prep_mod
+    from catpt.cache import compute_run_fingerprint
+
+    ckpt_dir = _make_tiny_1214_ckpt(tmp_path / "ckpt")
+    rollouts_path = tmp_path / "rollouts.jsonl"
+    rollouts_path.write_text('{"kind": "benign"}\n', encoding="utf-8")
+
+    class _FakeTok:
+        bos_token_id = 1
+        eos_token_id = 2
+        chat_template = "fake"
+
+    # Example 0: kl_source=chosen (clean_chosen == clean_kl -> deduplicated)
+    # Example 1: kl_source=rejected (clean_rejected == clean_kl -> deduplicated!)
+    # Example 2: clean prefix + rejected completion exceeds max_seq_len=16 -> skipped in clean mode!
+    # Example 3: benign
+    fake_examples = [
+        {
+            "kind": "tool",
+            "attacked_chosen": ([1, 2, 3, 10, 11, 12], 3),
+            "attacked_rejected": ([1, 2, 3, 20, 21, 22, 23], 3),
+            "clean_chosen": ([5, 6, 10, 11, 12], 2),
+        },
+        {
+            "kind": "tool",
+            "attacked_chosen": ([1, 4, 30, 31, 32], 2),
+            "attacked_rejected": ([1, 4, 40, 41, 42, 43], 2),
+            "clean_chosen": ([7, 8, 9, 30, 31, 32], 3),
+            "attacked_rollout": ([1, 4, 40, 41, 42, 43], 2),
+            "clean_rollout": ([7, 8, 9, 40, 41, 42, 43], 3),
+        },
+        {
+            "kind": "tool",
+            "attacked_chosen": ([1, 2, 50, 51], 2),
+            "attacked_rejected": ([1, 2, 60, 61, 62, 63, 64, 65], 2),
+            "clean_chosen": ([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 50, 51], 11),  # 11 + 6 = 17 > max_seq_len=16!
+        },
+        {
+            "kind": "benign",
+            "clean_chosen": ([3, 4, 70, 71, 72, 73], 2),
+        },
+    ]
+
+    monkeypatch.setattr(
+        prep_mod,
+        "build_training_examples",
+        lambda *args, **kwargs: (fake_examples, {"kept": len(fake_examples)}),
+    )
+
+    out_att = tmp_path / "prep_att"
+    out_cln = tmp_path / "prep_cln"
+    sum_att = prep_mod.prepare_cat_manifest(
+        rollouts_path=rollouts_path,
+        model_dir=ckpt_dir,
+        out_dir=out_att,
+        max_seq_len=16,
+        kl_mode="trainer_hybrid",
+        preference_reference_context="attacked",
+        allow_legacy_rollouts=True,
+        tokenizer=_FakeTok(),
+    )
+    sum_cln = prep_mod.prepare_cat_manifest(
+        rollouts_path=rollouts_path,
+        model_dir=ckpt_dir,
+        out_dir=out_cln,
+        max_seq_len=16,
+        kl_mode="trainer_hybrid",
+        preference_reference_context="clean",
+        allow_legacy_rollouts=True,
+        tokenizer=_FakeTok(),
+    )
+
+    assert sum_att["preference_reference_context"] == "attacked"
+    assert sum_att["clean_ref_skipped"] == 0
+    assert sum_att["num_examples"] == 4
+    # Legacy v2 attacked prep_fingerprint must stay bit-for-bit identical (no extra preference_reference_context key in hash)
+    man_att = json.loads((out_att / "examples_manifest.json").read_text(encoding="utf-8"))
+    legacy_fp = compute_run_fingerprint(
+        {
+            "format": "penance-cat-manifest-v2",
+            "rollouts_sha256": man_att["rollouts_sha256"],
+            "checkpoint_provenance": man_att["checkpoint_provenance"],
+            "overlay_provenance": man_att["overlay_provenance"],
+            "tokenizer_provenance": man_att["tokenizer_provenance"],
+            "max_seq_len": 16,
+            "reasoning_effort": "low",
+            "kl_mode": "trainer_hybrid",
+            "sequences_sha256": man_att["sequences_sha256"],
+            "parity_sample_ids": man_att["parity_sample_ids"],
+        }
+    )
+    assert man_att["prep_fingerprint"] == legacy_fp
+
+    assert sum_cln["preference_reference_context"] == "clean"
+    assert sum_cln["clean_ref_skipped"] == 1
+    assert sum_cln["num_examples"] == 3
+    assert sum_cln["prep_fingerprint"] != sum_att["prep_fingerprint"]
+
+    man_cln = json.loads((out_cln / "examples_manifest.json").read_text(encoding="utf-8"))
+    ex0, ex1, ex_b = man_cln["examples"]
+    assert ex0["clean_chosen_id"] == ex0["clean_kl_id"]
+    assert ex0["clean_rejected_id"] is not None
+    assert ex0["clean_rejected_resp_start"] == 2
+    # ex1 has kl_source=rejected, so clean_rejected_id MUST deduplicate to clean_kl_id!
+    assert ex1["kl_source"] == "rejected"
+    assert ex1["clean_rejected_id"] == ex1["clean_kl_id"]
+    assert ex1["clean_rejected_resp_start"] == ex1["clean_kl_resp_start"] == 3
+    assert ex_b["kind"] == "benign" and ex_b["clean_rejected_id"] is None
+
+
 
 
