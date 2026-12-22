@@ -507,7 +507,7 @@ def bind_cat_cache(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01/CATBIN02 cache"
+        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01/CATBIN02/CATBIN03 cache"
     )
     ap.add_argument("--rollouts", default=None, help="Harvested rollouts JSONL (prepare mode)")
     ap.add_argument("--model-dir", default=None, help="Local model/tokenizer checkpoint directory")
@@ -531,7 +531,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--bind-cache",
         default=None,
-        help="Bind & verify an existing dumped CATBIN01/CATBIN02 cache directory against --examples-manifest",
+        help="Bind & verify an existing dumped CATBIN01/CATBIN02/CATBIN03 cache directory against --examples-manifest",
     )
     ap.add_argument("--examples-manifest", default=None, help="examples_manifest.json path for --bind-cache")
     ap.add_argument("--cut-layer", type=int, default=None, help="CAT cut layer for --bind-cache")

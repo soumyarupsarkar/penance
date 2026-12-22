@@ -21,7 +21,7 @@ save_file = safetensors_torch.save_file
 
 catpt_adapter = pytest.importorskip("catpt.adapter")
 compute_adapter_provenance = catpt_adapter.compute_adapter_provenance
-from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN_HEADER_FMT, sequence_ids_hash
+from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN03_MAGIC, CATBIN_HEADER_FMT, sequence_ids_hash
 from catpt.models.dsv41_tail import DeepSeekV41Tail
 from penance.train.cat_dsv41_trainer import main as trainer_main
 from penance.train.cat_dsv41_trainer import run_parity_gate, train_cat_penance
@@ -1568,6 +1568,310 @@ def test_prepare_cat_manifest_clean_reference_dedup_and_overlength_skip(tmp_path
     assert ex1["clean_rejected_id"] == ex1["clean_kl_id"]
     assert ex1["clean_rejected_resp_start"] == ex1["clean_kl_resp_start"] == 3
     assert ex_b["kind"] == "benign" and ex_b["clean_rejected_id"] is None
+
+
+def _make_tiny_1214_l15_ckpt(ckpt_dir: Path) -> Path:
+    """Create a tiny valid EXL3 DeepSeek-V4.1 checkpoint supporting cut_layer=15..25 (CATBIN03)."""
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    layers = 22
+    cut_layer = 15
+    hidden = 128
+    heads = 2
+    head_dim = 512
+    rope_dim = 64
+    q_lora = 128
+    o_lora = 256
+    o_groups = 2
+    expert_width = 128
+    n_experts = 4
+    idx_heads = 2
+    idx_head_dim = 128
+    vocab = 128
+    hc = 4
+
+    cfg = {
+        "architectures": ["DeepseekV41ForCausalLM"],
+        "model_type": "deepseek_v41",
+        "text_config": {
+            "num_hidden_layers": layers,
+            "hidden_size": hidden,
+            "vocab_size": vocab,
+            "num_attention_heads": heads,
+            "head_dim": head_dim,
+            "qk_rope_head_dim": rope_dim,
+            "q_lora_rank": q_lora,
+            "o_lora_rank": o_lora,
+            "o_groups": o_groups,
+            "sliding_window": 16,
+            "n_routed_experts": n_experts,
+            "num_experts_per_tok": 2,
+            "moe_intermediate_size": expert_width,
+            "routed_scaling_factor": 1.5,
+            "swiglu_limit": 10.0,
+            "rms_norm_eps": 1e-6,
+            "hc_mult": hc,
+            "hc_sinkhorn_iters": 4,
+            "hc_eps": 1e-6,
+            "index_n_heads": idx_heads,
+            "index_head_dim": idx_head_dim,
+            "index_topk": 8,
+            "engram_layer_ids": [1, 14],
+            "index_source_layer_ids": [14, 20],
+            "kv_source_layer_ids": [14, 20],
+            "compress_ratios": [0, 0] + [2] * 18 + [1] * 2,
+            "compress_rope_theta": 160000.0,
+            "rope_scaling": {
+                "factor": 16.0,
+                "beta_fast": 32.0,
+                "beta_slow": 1.0,
+                "original_max_position_embeddings": 65536,
+            },
+        },
+    }
+    (ckpt_dir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    g = torch.Generator().manual_seed(15015)
+    tensors: dict[str, torch.Tensor] = {}
+
+    def add_exl3(prefix: str, k_in: int, n_out: int, bits: int = 2) -> None:
+        words = 16 * bits
+        tensors[f"{prefix}.trellis"] = torch.randint(
+            -32768, 32767, (k_in // 16, n_out // 16, words), dtype=torch.int16, generator=g
+        )
+        tensors[f"{prefix}.suh"] = (torch.randn(k_in, generator=g) * 0.08).to(torch.float16)
+        tensors[f"{prefix}.svh"] = (torch.randn(n_out, generator=g) * 0.08).to(torch.float16)
+        tensors[f"{prefix}.mul1"] = torch.tensor([1], dtype=torch.int8)
+
+    for li in range(cut_layer, layers):
+        p = f"layers.{li}"
+        tensors[f"{p}.hc_attn_fn"] = (torch.randn(hc * (hc + 2), hc * hidden, generator=g) * 0.02).to(torch.float32)
+        tensors[f"{p}.hc_attn_scale"] = torch.ones(3, dtype=torch.float32) * 0.1
+        tensors[f"{p}.hc_attn_base"] = torch.zeros(hc * (hc + 2), dtype=torch.float32)
+        tensors[f"{p}.hc_ffn_fn"] = (torch.randn(hc * (hc + 2), hc * hidden, generator=g) * 0.02).to(torch.float32)
+        tensors[f"{p}.hc_ffn_scale"] = torch.ones(3, dtype=torch.float32) * 0.1
+        tensors[f"{p}.hc_ffn_base"] = torch.zeros(hc * (hc + 2), dtype=torch.float32)
+        tensors[f"{p}.attn_norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+        tensors[f"{p}.ffn_norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.q_norm.weight"] = torch.ones(q_lora, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.kv_norm.weight"] = torch.ones(head_dim, dtype=torch.bfloat16)
+        tensors[f"{p}.attn.attn_sink"] = torch.zeros(heads, dtype=torch.float32)
+
+        add_exl3(f"{p}.attn.wq_a", hidden, q_lora)
+        add_exl3(f"{p}.attn.wq_b", q_lora, heads * head_dim)
+        add_exl3(f"{p}.attn.wkv", hidden, head_dim)
+        for og in range(o_groups):
+            add_exl3(f"{p}.attn.wo_a.slice.{og}", (heads // o_groups) * head_dim, o_lora // o_groups)
+        add_exl3(f"{p}.attn.wo_b", o_lora, hidden)
+        if li == 20:
+            tensors[f"{p}.attn.compressor.wkv.weight"] = (torch.randn(head_dim, hidden, generator=g) * 0.08).to(torch.float16)
+            tensors[f"{p}.attn.compressor.norm.weight"] = torch.ones(head_dim, dtype=torch.bfloat16)
+            tensors[f"{p}.attn.indexer.wk.weight"] = (torch.randn(idx_head_dim, head_dim, generator=g) * 0.08).to(torch.float16)
+            tensors[f"{p}.attn.indexer.k_norm.weight"] = torch.ones(idx_head_dim, dtype=torch.bfloat16)
+            add_exl3(f"{p}.attn.indexer.wq_b", q_lora, idx_heads * idx_head_dim)
+            tensors[f"{p}.attn.indexer.weights_proj.weight"] = (
+                torch.randn(idx_heads, hidden, generator=g) * 0.05
+            ).to(torch.float32)
+
+        tensors[f"{p}.ffn.gate.weight"] = (torch.randn(n_experts, hidden, generator=g) * 0.15).to(torch.float16)
+        tensors[f"{p}.ffn.gate.bias"] = torch.zeros(n_experts, dtype=torch.float32)
+        add_exl3(f"{p}.ffn.shared_experts.w1", hidden, expert_width)
+        add_exl3(f"{p}.ffn.shared_experts.w3", hidden, expert_width)
+        add_exl3(f"{p}.ffn.shared_experts.w2", expert_width, hidden)
+        for eid in range(n_experts):
+            add_exl3(f"{p}.ffn.experts.{eid}.w1", hidden, expert_width, bits=2)
+            add_exl3(f"{p}.ffn.experts.{eid}.w3", hidden, expert_width, bits=2)
+            add_exl3(f"{p}.ffn.experts.{eid}.w2", expert_width, hidden, bits=2)
+
+    tensors["norm.weight"] = torch.ones(hidden, dtype=torch.bfloat16)
+    add_exl3("head", hidden, vocab)
+
+    shard = "model-00001-of-00001.safetensors"
+    save_file(tensors, str(ckpt_dir / shard))
+    (ckpt_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": {k: shard for k in tensors}}, indent=2),
+        encoding="utf-8",
+    )
+    return ckpt_dir
+
+
+def _write_catbin03(cache_dir: Path, sid: str, ids: list[int], seed: int, cut_layer: int = 15) -> None:
+    g = torch.Generator().manual_seed(seed)
+    t = len(ids)
+    hc, hidden, head_dim, index_topk = 4, 128, 512, 8
+    ids_np = np.asarray(ids, dtype="<i4")
+    h = (torch.randn(t, hc, hidden, generator=g) * 0.2).to(torch.bfloat16)
+    pre = torch.softmax(torch.randn(t, hc, generator=g), dim=-1).to(torch.float32)
+    n_comp = t // 2
+    comp_v = np.zeros((n_comp, 576), dtype=np.uint8)
+    comp_s = np.full((n_comp, 8), 127, dtype=np.uint8)
+    if n_comp > 0:
+        comp_v[:, :448] = (torch.randn(n_comp, 448, generator=g) * 0.3).to(torch.float8_e4m3fn).view(torch.uint8).numpy()
+        comp_v[:, 448:576] = (torch.randn(n_comp, 64, generator=g) * 0.3).to(torch.bfloat16).view(torch.uint16).numpy().view(np.uint8)
+    cidx = np.full((t, index_topk), -1, dtype="<i4")
+    for r in range(t):
+        for j in range(min(index_topk, (r + 1) // 2)):
+            cidx[r, j] = j
+
+    hdr = struct.pack(CATBIN_HEADER_FMT, CATBIN03_MAGIC, cut_layer, t, hc, hidden, head_dim, index_topk)
+    payload = (
+        hdr
+        + ids_np.tobytes()
+        + h.view(torch.uint16).numpy().tobytes()
+        + pre.numpy().tobytes()
+        + comp_v.tobytes()
+        + comp_s.tobytes()
+        + cidx.tobytes()
+    )
+    (cache_dir / f"{sid}.catbin").write_bytes(payload)
+
+
+def _worker_ep_catbin03_train(
+    rank: int, world_size: int, port: int, ckpt_dir: str, cache_dir: str, manifest_path: str, out_dir: str
+) -> None:
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["WORLD_SIZE"] = str(world_size)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = "0"
+    train_cat_penance(
+        model_dir=ckpt_dir,
+        overlay_file=None,
+        cache_dir=cache_dir,
+        examples_manifest=manifest_path,
+        out_dir=out_dir,
+        cut_layer=15,
+        target_projections=("wq_a", "wq_b", "wkv", "wo_b"),
+        lora_r=4,
+        lora_alpha=8.0,
+        lr=1e-3,
+        beta=2.0,
+        nll_weight=0.25,
+        clean_kl_weight=0.35,
+        preference_reference_context="clean",
+        grad_accum=2,
+        max_steps=2,
+        save_every=2,
+        seed=42,
+        fp8_wo_a=True,
+        kv_format="auto",
+        skip_parity_gate=False,
+        expert_chunk_size=2,
+        parallel_mode="ep_dp",
+    )
+
+
+def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> None:
+    """2-rank Gloo All-to-All EP training + step-0 parity gate at cut_layer=15 with CATBIN03 & clean DPO ref."""
+    ckpt_dir = _make_tiny_1214_l15_ckpt(tmp_path / "ckpt_l15")
+    prep_dir = tmp_path / "prep_l15"
+    cache_dir = tmp_path / "cache_l15"
+    prep_dir.mkdir()
+    cache_dir.mkdir()
+
+    seqs = {
+        "s_aw": [1, 2, 3, 4, 5, 10, 11, 12, 13],
+        "s_al": [1, 2, 3, 4, 5, 20, 21, 22, 23],
+        "s_cw": [1, 6, 7, 10, 11, 12, 13],
+        "s_cl": [1, 6, 7, 20, 21, 22, 23],
+        "s_ben": [1, 8, 9, 30, 31, 32, 33],
+    }
+    for i, (sid, ids) in enumerate(seqs.items()):
+        _write_catbin03(cache_dir, sid, ids, seed=900 + i, cut_layer=15)
+
+    # Generate exact step-0 reference logits for parity probe s_aw using single-rank tail
+    tail_ref = DeepSeekV41Tail.from_checkpoint(
+        ckpt_dir,
+        cut_layer=15,
+        lora_r=4,
+        lora_alpha=8.0,
+        device="cpu",
+        fp8_wo_a=True,
+        grad_checkpointing=False,
+        expert_chunk_size=2,
+        kv_format="fp8_bf16",
+    )
+    raw_probe = BoundaryCache(cache_dir).load_sample("s_aw", expected_cut_layer=15, require_in_manifest=False)
+    with torch.no_grad(), tail_ref.disable_adapter():
+        lg_ref = tail_ref(
+            raw_probe["h"], raw_probe["pre"], raw_probe["comp_kv_prev"], None, cidx_init=raw_probe["cidx_prev"], all_logits=False
+        )
+    (cache_dir / "s_aw.logits.f32").write_bytes(lg_ref.reshape(-1).float().cpu().numpy().astype("<f4").tobytes())
+
+    ckpt_prov = portable_checkpoint_provenance(ckpt_dir)
+    BoundaryCache(cache_dir).write_producer_metadata(
+        cut_layer=15,
+        producer="unit-ep-catbin03",
+        checkpoint_provenance=ckpt_prov,
+    )
+    ex_manifest = {
+        "format": "penance-cat-manifest-v2",
+        "prep_fingerprint": "fp_prep_l15",
+        "sequences_sha256": "seqsha_l15",
+        "kl_mode": "trainer_hybrid",
+        "preference_reference_context": "clean",
+        "checkpoint_provenance": ckpt_prov,
+        "overlay_provenance": None,
+        "parity_sample_ids": ["s_aw"],
+        "sequence_hashes": {sid: sequence_ids_hash(ids) for sid, ids in seqs.items()},
+        "sequence_lengths": {sid: len(ids) for sid, ids in seqs.items()},
+        "examples": [
+            {
+                "kind": "contrastive",
+                "example_id": "ex0",
+                "att_chosen_id": "s_aw",
+                "att_rejected_id": "s_al",
+                "clean_chosen_id": "s_cw",
+                "clean_rejected_id": "s_cl",
+                "att_chosen_resp_start": 5,
+                "att_rejected_resp_start": 5,
+                "clean_chosen_resp_start": 3,
+                "clean_rejected_resp_start": 3,
+                "att_kl_id": "s_aw",
+                "att_kl_resp_start": 5,
+                "clean_kl_id": "s_cw",
+                "clean_kl_resp_start": 3,
+                "kl_source": "chosen",
+            },
+            {
+                "kind": "benign",
+                "example_id": "ex1",
+                "att_chosen_id": "s_ben",
+                "att_rejected_id": None,
+                "clean_chosen_id": None,
+                "att_chosen_resp_start": 3,
+                "att_rejected_resp_start": 0,
+                "clean_chosen_resp_start": 0,
+            },
+        ],
+    }
+    manifest_path = prep_dir / "examples_manifest.json"
+    manifest_path.write_text(json.dumps(ex_manifest, indent=2), encoding="utf-8")
+    bind_cat_cache(
+        cache_dir=cache_dir,
+        examples_manifest=manifest_path,
+        model_dir=ckpt_dir,
+        cut_layer=15,
+        allow_unverified_producer=False,
+    )
+
+    out_dir = tmp_path / "out_ep_l15"
+    port = _free_port()
+    mp.spawn(
+        _worker_ep_catbin03_train,
+        args=(2, port, str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_dir)),
+        nprocs=2,
+        join=True,
+    )
+    summary = json.loads((out_dir / "train_summary.json").read_text(encoding="utf-8"))
+    assert summary["cut_layer"] == 15
+    assert summary["ep_size"] == 2
+    assert summary["preference_reference_context"] == "clean"
+    assert summary["step0_parity"]["passed"] is True
+    assert summary["step0_parity"]["top1_agreement"] == 1.0
+    final_info = catpt_adapter.inspect_peft_adapter(out_dir / "final")
+    assert final_info.cut_layer == 15
+    assert final_info.pair_count == 7 * 4  # layers 15..21 x 4 serving projections
+
 
 
 

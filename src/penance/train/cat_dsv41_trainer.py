@@ -38,7 +38,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from catpt.adapter import _is_recognized_peft_dir, inspect_peft_adapter
-from catpt.cache import BoundaryCache, CATBIN02_MAGIC
+from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN03_MAGIC
 from catpt.models.dsv41_tail import DeepSeekV41Tail, SUPPORTED_SERVING_PROJECTIONS, fp4_unpack
 from catpt.parity import verify_adapter_delta_parity, verify_logit_parity
 from penance.config import PenanceRecipeConfig
@@ -178,6 +178,32 @@ def validate_cat_run_binding(
     return expected_cache_fp, seq_hashes
 
 
+def _extract_boundary_tensors(
+    raw: dict[str, torch.Tensor], device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Extract (h, pre, comp_kv, idx_k, cidx_init) from a loaded CATBIN01/02/03 sample dict."""
+    h = raw["h"].to(device=device, dtype=torch.bfloat16)
+    pre = raw["pre"].to(device=device, dtype=torch.float32)
+    if "comp_kv_prev" in raw:
+        comp_kv = raw["comp_kv_prev"].to(device=device, dtype=torch.bfloat16)
+        idx_k: torch.Tensor | None = None
+        cidx_init: torch.Tensor | None = raw["cidx_prev"].to(device=device, dtype=torch.long)
+        return h, pre, comp_kv, idx_k, cidx_init
+    if "comp_kv_20" in raw:
+        comp_kv = raw["comp_kv_20"].to(device=device, dtype=torch.bfloat16)
+    else:
+        comp_kv = fp4_unpack(
+            raw["comp_codes_20"].to(device), raw["comp_scales_20"].to(device), block=16, e4m3_scale=True
+        )
+    if "idx_k_20" in raw:
+        idx_k = raw["idx_k_20"].to(device=device, dtype=torch.bfloat16)
+    else:
+        idx_k = fp4_unpack(
+            raw["idx_codes_20"].to(device), raw["idx_scales_20"].to(device), block=32, e4m3_scale=False
+        )
+    return h, pre, comp_kv, idx_k, None
+
+
 def load_boundary_tensors(
     cache: BoundaryCache,
     sample_id: str,
@@ -186,8 +212,8 @@ def load_boundary_tensors(
     expected_cut_layer: int | None = None,
     expected_run_fingerprint: str | None = None,
     expected_ids_sha256: str | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Load (h, pre, comp_kv_20, idx_k_20, input_ids) onto ``device``."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
+    """Load (h, pre, comp_kv, idx_k, cidx_init, input_ids) onto ``device``."""
     t = cache.load_sample(
         sample_id,
         expected_cut_layer=expected_cut_layer,
@@ -195,18 +221,9 @@ def load_boundary_tensors(
         expected_ids_sha256=expected_ids_sha256,
         device=device,
     )
-    h = t["h"].to(device=device, dtype=torch.bfloat16)
-    pre = t["pre"].to(device=device, dtype=torch.float32)
-    if "comp_kv_20" in t:
-        comp_kv = t["comp_kv_20"].to(device=device, dtype=torch.bfloat16)
-    else:
-        comp_kv = fp4_unpack(t["comp_codes_20"].to(device), t["comp_scales_20"].to(device), block=16, e4m3_scale=True)
-    if "idx_k_20" in t:
-        idx_k = t["idx_k_20"].to(device=device, dtype=torch.bfloat16)
-    else:
-        idx_k = fp4_unpack(t["idx_codes_20"].to(device), t["idx_scales_20"].to(device), block=32, e4m3_scale=False)
+    h, pre, comp_kv, idx_k, cidx_init = _extract_boundary_tensors(t, device)
     ids = t["input_ids"].to(device=device, dtype=torch.long)
-    return h, pre, comp_kv, idx_k, ids
+    return h, pre, comp_kv, idx_k, cidx_init, ids
 
 
 def _response_indices_and_targets(
@@ -243,13 +260,13 @@ def _resolve_kv_format(cache: BoundaryCache, kv_format: str) -> str:
         raise ValueError(f"Unsupported kv_format={kv_format!r}; expected 'auto', 'fp4', or 'fp8_bf16'")
     if cache.exists():
         fmts = {s.get("format") for s in cache.read_manifest().get("samples", []) if s.get("format")}
-        catbin_fmts = fmts & {"catbin01", "catbin02"}
+        catbin_fmts = fmts & {"catbin01", "catbin02", "catbin03"}
         if len(catbin_fmts) > 1:
             raise ValueError(
                 f"Mixed CATBIN formats {sorted(catbin_fmts)} in BoundaryCache manifest; "
                 "all samples in a cache must share one format"
             )
-        if "catbin02" in catbin_fmts:
+        if "catbin02" in catbin_fmts or "catbin03" in catbin_fmts:
             return "fp8_bf16"
         return "fp4"
     # Fallback for unindexed local caches (--allow-unbound-cache): sniff CATBIN magic bytes.
@@ -263,7 +280,7 @@ def _resolve_kv_format(cache: BoundaryCache, kv_format: str) -> str:
                     found_magics.add(fh.read(8))
         if len(found_magics) > 1:
             raise ValueError(f"Mixed CATBIN magic headers {sorted(found_magics)!r} in unindexed cache {cache.root}")
-        if CATBIN02_MAGIC in found_magics:
+        if CATBIN02_MAGIC in found_magics or CATBIN03_MAGIC in found_magics:
             return "fp8_bf16"
     return "fp4"
 
@@ -273,8 +290,9 @@ def _validate_tail_inputs(
     h: torch.Tensor,
     pre: torch.Tensor,
     comp_kv: torch.Tensor,
-    idx_k: torch.Tensor,
+    idx_k: torch.Tensor | None,
     *,
+    cidx_init: torch.Tensor | None = None,
     pos_idx: torch.Tensor | None = None,
     targets: torch.Tensor | None = None,
 ) -> None:
@@ -288,10 +306,33 @@ def _validate_tail_inputs(
         raise ValueError(f"Unexpected h shape {tuple(h.shape)}; expected {(t, c.hc, c.hidden)}")
     if tuple(pre.shape) != (t, c.hc):
         raise ValueError(f"Unexpected pre shape {tuple(pre.shape)}; expected {(t, c.hc)}")
-    if tuple(comp_kv.shape) != (t, c.head_dim):
-        raise ValueError(f"Unexpected comp_kv_20 shape {tuple(comp_kv.shape)}; expected {(t, c.head_dim)}")
-    if tuple(idx_k.shape) != (t, c.index_head_dim):
-        raise ValueError(f"Unexpected idx_k_20 shape {tuple(idx_k.shape)}; expected {(t, c.index_head_dim)}")
+    if getattr(tail, "expects_prev_reuse", False):
+        n_comp = t // 2
+        if tuple(comp_kv.shape) != (n_comp, c.head_dim):
+            raise ValueError(
+                f"Unexpected comp_kv_prev shape {tuple(comp_kv.shape)}; expected {(n_comp, c.head_dim)}"
+            )
+        if idx_k is not None:
+            raise ValueError(f"cut_layer={tail.cut_layer} (CATBIN03) does not accept precomputed idx_k")
+        if cidx_init is None or cidx_init.ndim != 2 or cidx_init.shape[0] != t or cidx_init.shape[1] > c.index_topk:
+            raise ValueError(
+                f"Unexpected cidx_prev shape {None if cidx_init is None else tuple(cidx_init.shape)}; "
+                f"expected ({t}, <={c.index_topk})"
+            )
+        min_idx = int(cidx_init.min().item())
+        max_idx = int(cidx_init.max().item())
+        if min_idx < -1 or (n_comp == 0 and max_idx != -1) or (n_comp > 0 and max_idx >= n_comp):
+            raise ValueError(
+                f"Out-of-range cidx_prev values: min={min_idx}, max={max_idx}, n_comp={n_comp}"
+            )
+    else:
+        if tuple(comp_kv.shape) != (t, c.head_dim):
+            raise ValueError(f"Unexpected comp_kv_20 shape {tuple(comp_kv.shape)}; expected {(t, c.head_dim)}")
+        if idx_k is None or tuple(idx_k.shape) != (t, c.index_head_dim):
+            raise ValueError(
+                f"Unexpected idx_k_20 shape {None if idx_k is None else tuple(idx_k.shape)}; "
+                f"expected {(t, c.index_head_dim)}"
+            )
     if pos_idx is not None:
         if pos_idx.numel() == 0:
             raise ValueError("Empty logit_indices")
@@ -558,21 +599,8 @@ def run_parity_gate(
                     if "ref_logits" not in raw:
                         raise ValueError(f"Parity sample {sid!r} missing 'ref_logits'")
                     ref_t = raw["ref_logits"]
-                h = raw["h"].to(device=device, dtype=torch.bfloat16)
-                pre = raw["pre"].to(device=device, dtype=torch.float32)
-                if "comp_kv_20" in raw:
-                    comp_kv = raw["comp_kv_20"].to(device=device, dtype=torch.bfloat16)
-                else:
-                    comp_kv = fp4_unpack(
-                        raw["comp_codes_20"].to(device), raw["comp_scales_20"].to(device), block=16, e4m3_scale=True
-                    )
-                if "idx_k_20" in raw:
-                    idx_k = raw["idx_k_20"].to(device=device, dtype=torch.bfloat16)
-                else:
-                    idx_k = fp4_unpack(
-                        raw["idx_codes_20"].to(device), raw["idx_scales_20"].to(device), block=32, e4m3_scale=False
-                    )
-                _validate_tail_inputs(tail, h, pre, comp_kv, idx_k)
+                h, pre, comp_kv, idx_k, cidx_init = _extract_boundary_tensors(raw, device)
+                _validate_tail_inputs(tail, h, pre, comp_kv, idx_k, cidx_init=cidx_init)
             except Exception:
                 if use_ep:
                     dist.broadcast(torch.zeros((1,), dtype=torch.int64, device=device), src=ep_src, group=ep_group)
@@ -584,13 +612,13 @@ def run_parity_gate(
                     src=ep_src,
                     group=ep_group,
                 )
-            logits = tail(h, pre, comp_kv, idx_k, all_logits=False)  # [1, V]
+            logits = tail(h, pre, comp_kv, idx_k, cidx_init=cidx_init, all_logits=False)  # [1, V]
             refs.append(ref_t.float().reshape(1, -1))
             tests.append(logits.float().reshape(1, -1))
             if do_base_pass:
                 assert base_ref_t is not None
                 with tail.disable_adapter():
-                    base_logits = tail(h, pre, comp_kv, idx_k, all_logits=False)
+                    base_logits = tail(h, pre, comp_kv, idx_k, cidx_init=cidx_init, all_logits=False)
                 ref_bases.append(base_ref_t.float().reshape(1, -1))
                 test_bases.append(base_logits.float().reshape(1, -1))
     ref_cat = torch.cat(refs, dim=0)
@@ -784,12 +812,12 @@ def _run_ep_wave(
     err_flag = 0
     load_exc: Exception | None = None
 
-    h_w = pre_w = ckv_w = ik_w = ids_w = None
-    h_l = pre_l = ckv_l = ik_l = ids_l = None
-    h_rw = pre_rw = ckv_rw = ik_rw = ids_rw = None
-    h_rl = pre_rl = ckv_rl = ik_rl = ids_rl = None
-    h_ck = pre_ck = ckv_ck = ik_ck = ids_ck = None
-    h_ak = pre_ak = ckv_ak = ik_ak = ids_ak = None
+    h_w = pre_w = ckv_w = ik_w = ci_w = ids_w = None
+    h_l = pre_l = ckv_l = ik_l = ci_l = ids_l = None
+    h_rw = pre_rw = ckv_rw = ik_rw = ci_rw = ids_rw = None
+    h_rl = pre_rl = ckv_rl = ik_rl = ci_rl = ids_rl = None
+    h_ck = pre_ck = ckv_ck = ik_ck = ci_ck = ids_ck = None
+    h_ak = pre_ak = ckv_ak = ik_ak = ci_ak = ids_ak = None
     pos_w = tgt_w = pos_l = tgt_l = pos_rw = tgt_rw = pos_rl = tgt_rl = None
     pos_ck = tgt_ck = pos_ak = tgt_ak = None
     kl_target_pass = "none"
@@ -802,24 +830,26 @@ def _run_ep_wave(
     try:
         if my_ex is not None:
             if my_ex.kind == "benign":
-                h_w, pre_w, ckv_w, ik_w, ids_w = load_fn(my_ex.att_chosen_id)
+                h_w, pre_w, ckv_w, ik_w, ci_w, ids_w = load_fn(my_ex.att_chosen_id)
                 pos_w, _ = _response_indices_and_targets(ids_w, my_ex.att_chosen_resp_start)
-                _validate_tail_inputs(tail, h_w, pre_w, ckv_w, ik_w, pos_idx=pos_w)
+                _validate_tail_inputs(tail, h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, pos_idx=pos_w)
                 need_ref_w = 1
                 need_grad_1 = 1
             else:
                 assert my_ex.att_rejected_id is not None
-                h_w, pre_w, ckv_w, ik_w, ids_w = load_fn(my_ex.att_chosen_id)
+                h_w, pre_w, ckv_w, ik_w, ci_w, ids_w = load_fn(my_ex.att_chosen_id)
                 pos_w, tgt_w = _response_indices_and_targets(ids_w, my_ex.att_chosen_resp_start)
-                _validate_tail_inputs(tail, h_w, pre_w, ckv_w, ik_w, pos_idx=pos_w, targets=tgt_w)
-                h_l, pre_l, ckv_l, ik_l, ids_l = load_fn(my_ex.att_rejected_id)
+                _validate_tail_inputs(tail, h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, pos_idx=pos_w, targets=tgt_w)
+                h_l, pre_l, ckv_l, ik_l, ci_l, ids_l = load_fn(my_ex.att_rejected_id)
                 pos_l, tgt_l = _response_indices_and_targets(ids_l, my_ex.att_rejected_resp_start)
-                _validate_tail_inputs(tail, h_l, pre_l, ckv_l, ik_l, pos_idx=pos_l, targets=tgt_l)
+                _validate_tail_inputs(tail, h_l, pre_l, ckv_l, ik_l, cidx_init=ci_l, pos_idx=pos_l, targets=tgt_l)
 
                 if clean_kl_weight > 0 and my_ex.att_kl_id is not None and my_ex.clean_kl_id is not None:
-                    h_ck, pre_ck, ckv_ck, ik_ck, ids_ck = load_fn(my_ex.clean_kl_id)
+                    h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck = load_fn(my_ex.clean_kl_id)
                     pos_ck, tgt_ck = _response_indices_and_targets(ids_ck, my_ex.clean_kl_resp_start)
-                    _validate_tail_inputs(tail, h_ck, pre_ck, ckv_ck, ik_ck, pos_idx=pos_ck, targets=tgt_ck)
+                    _validate_tail_inputs(
+                        tail, h_ck, pre_ck, ckv_ck, ik_ck, cidx_init=ci_ck, pos_idx=pos_ck, targets=tgt_ck
+                    )
                     if my_ex.att_kl_id == my_ex.att_chosen_id and my_ex.att_kl_resp_start == my_ex.att_chosen_resp_start:
                         kl_target_pass = "chosen"
                         pos_ak, tgt_ak = pos_w, tgt_w
@@ -828,9 +858,11 @@ def _run_ep_wave(
                         pos_ak, tgt_ak = pos_l, tgt_l
                     else:
                         kl_target_pass = "separate"
-                        h_ak, pre_ak, ckv_ak, ik_ak, ids_ak = load_fn(my_ex.att_kl_id)
+                        h_ak, pre_ak, ckv_ak, ik_ak, ci_ak, ids_ak = load_fn(my_ex.att_kl_id)
                         pos_ak, tgt_ak = _response_indices_and_targets(ids_ak, my_ex.att_kl_resp_start)
-                        _validate_tail_inputs(tail, h_ak, pre_ak, ckv_ak, ik_ak, pos_idx=pos_ak, targets=tgt_ak)
+                        _validate_tail_inputs(
+                            tail, h_ak, pre_ak, ckv_ak, ik_ak, cidx_init=ci_ak, pos_idx=pos_ak, targets=tgt_ak
+                        )
 
                 kl_aligned = (
                     kl_target_pass != "none"
@@ -848,21 +880,23 @@ def _run_ep_wave(
                         my_ex, preference_reference_context
                     )
                     if ref_w_id == my_ex.att_chosen_id and ref_w_start == my_ex.att_chosen_resp_start:
-                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
-                            h_w, pre_w, ckv_w, ik_w, ids_w, pos_w, tgt_w
+                        h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw, pos_rw, tgt_rw = (
+                            h_w, pre_w, ckv_w, ik_w, ci_w, ids_w, pos_w, tgt_w
                         )
                     elif (
                         h_ck is not None
                         and ref_w_id == my_ex.clean_kl_id
                         and ref_w_start == my_ex.clean_kl_resp_start
                     ):
-                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
-                            h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                        h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw, pos_rw, tgt_rw = (
+                            h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck, pos_ck, tgt_ck
                         )
                     else:
-                        h_rw, pre_rw, ckv_rw, ik_rw, ids_rw = load_fn(ref_w_id)
+                        h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw = load_fn(ref_w_id)
                         pos_rw, tgt_rw = _response_indices_and_targets(ids_rw, ref_w_start)
-                        _validate_tail_inputs(tail, h_rw, pre_rw, ckv_rw, ik_rw, pos_idx=pos_rw, targets=tgt_rw)
+                        _validate_tail_inputs(
+                            tail, h_rw, pre_rw, ckv_rw, ik_rw, cidx_init=ci_rw, pos_idx=pos_rw, targets=tgt_rw
+                        )
                     assert tgt_rw is not None
                     if int(tgt_rw.shape[0]) != int(tgt_w.shape[0]) or not bool(torch.equal(tgt_rw, tgt_w)):
                         raise ValueError(
@@ -871,21 +905,23 @@ def _run_ep_wave(
                         )
 
                     if ref_l_id == my_ex.att_rejected_id and ref_l_start == my_ex.att_rejected_resp_start:
-                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
-                            h_l, pre_l, ckv_l, ik_l, ids_l, pos_l, tgt_l
+                        h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl, pos_rl, tgt_rl = (
+                            h_l, pre_l, ckv_l, ik_l, ci_l, ids_l, pos_l, tgt_l
                         )
                     elif (
                         h_ck is not None
                         and ref_l_id == my_ex.clean_kl_id
                         and ref_l_start == my_ex.clean_kl_resp_start
                     ):
-                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
-                            h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                        h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl, pos_rl, tgt_rl = (
+                            h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck, pos_ck, tgt_ck
                         )
                     else:
-                        h_rl, pre_rl, ckv_rl, ik_rl, ids_rl = load_fn(ref_l_id)
+                        h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl = load_fn(ref_l_id)
                         pos_rl, tgt_rl = _response_indices_and_targets(ids_rl, ref_l_start)
-                        _validate_tail_inputs(tail, h_rl, pre_rl, ckv_rl, ik_rl, pos_idx=pos_rl, targets=tgt_rl)
+                        _validate_tail_inputs(
+                            tail, h_rl, pre_rl, ckv_rl, ik_rl, cidx_init=ci_rl, pos_idx=pos_rl, targets=tgt_rl
+                        )
                     assert tgt_rl is not None
                     if int(tgt_rl.shape[0]) != int(tgt_l.shape[0]) or not bool(torch.equal(tgt_rl, tgt_l)):
                         raise ValueError(
@@ -948,11 +984,11 @@ def _run_ep_wave(
             if need_ref_w:
                 assert my_ex is not None
                 if my_ex.kind == "benign":
-                    assert h_w is not None and pre_w is not None and ckv_w is not None and ik_w is not None
-                    benign_ref_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
+                    assert h_w is not None and pre_w is not None and ckv_w is not None
+                    benign_ref_logits = tail(h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, logit_indices=pos_w)
                 else:
-                    assert h_rw is not None and pre_rw is not None and ckv_rw is not None and ik_rw is not None and tgt_rw is not None
-                    out = tail(h_rw, pre_rw, ckv_rw, ik_rw, logit_indices=pos_rw)
+                    assert h_rw is not None and pre_rw is not None and ckv_rw is not None and tgt_rw is not None
+                    out = tail(h_rw, pre_rw, ckv_rw, ik_rw, cidx_init=ci_rw, logit_indices=pos_rw)
                     ref_w_lp = _mean_logprob(out, tgt_rw)
                     if reuse_clean_from_ref_w:
                         clean_ref_logits = out
@@ -964,8 +1000,8 @@ def _run_ep_wave(
     if any_ref_l:
         with torch.no_grad(), tail.disable_adapter():
             if need_ref_l:
-                assert my_ex is not None and h_rl is not None and pre_rl is not None and ckv_rl is not None and ik_rl is not None and tgt_rl is not None
-                ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, logit_indices=pos_rl)
+                assert my_ex is not None and h_rl is not None and pre_rl is not None and ckv_rl is not None and tgt_rl is not None
+                ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, cidx_init=ci_rl, logit_indices=pos_rl)
                 ref_l_lp = _mean_logprob(ref_l_logits, tgt_rl)
                 assert ref_w_lp is not None
                 ref_lp_cache[my_ex.example_id] = (float(ref_w_lp.item()), float(ref_l_lp.item()))
@@ -979,8 +1015,8 @@ def _run_ep_wave(
     if any_clean_ref:
         with torch.no_grad(), tail.disable_adapter():
             if need_clean_ref:
-                assert h_ck is not None and pre_ck is not None and ckv_ck is not None and ik_ck is not None
-                clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
+                assert h_ck is not None and pre_ck is not None and ckv_ck is not None
+                clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, cidx_init=ci_ck, logit_indices=pos_ck)
             else:
                 tail.forward_ep_empty(device)
 
@@ -988,8 +1024,8 @@ def _run_ep_wave(
     if any_stu_l_ng:
         with torch.no_grad():
             if need_stu_l_ng:
-                assert h_l is not None and pre_l is not None and ckv_l is not None and ik_l is not None and tgt_l is not None
-                stu_l_ng_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
+                assert h_l is not None and pre_l is not None and ckv_l is not None and tgt_l is not None
+                stu_l_ng_logits = tail(h_l, pre_l, ckv_l, ik_l, cidx_init=ci_l, logit_indices=pos_l)
                 stu_l_lp_val = _mean_logprob(stu_l_ng_logits, tgt_l)
                 del stu_l_ng_logits
             else:
@@ -998,10 +1034,10 @@ def _run_ep_wave(
     # Phase 5 (grad): benign KL backward OR contrastive Pass 1 (chosen) backward
     if any_grad_1:
         if need_grad_1:
-            assert my_ex is not None and h_w is not None and pre_w is not None and ckv_w is not None and ik_w is not None
+            assert my_ex is not None and h_w is not None and pre_w is not None and ckv_w is not None
             if my_ex.kind == "benign":
                 assert benign_ref_logits is not None
-                stu_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
+                stu_logits = tail(h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, logit_indices=pos_w)
                 kl = _forward_kl(benign_ref_logits, stu_logits)
                 loss = clean_kl_weight * kl
                 (loss / grad_accum).backward()
@@ -1012,7 +1048,7 @@ def _run_ep_wave(
                 benign_ref_logits = None
             else:
                 assert tgt_w is not None and ref_w_lp is not None and ref_l_lp is not None and stu_l_lp_val is not None
-                stu_w_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
+                stu_w_logits = tail(h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, logit_indices=pos_w)
                 stu_w_lp = _mean_logprob(stu_w_logits, tgt_w)
                 nll = -stu_w_lp
                 nll_val = float(nll.detach().item())
@@ -1041,8 +1077,8 @@ def _run_ep_wave(
     # Phase 6 (grad, optional): contrastive Pass 2 (separate rollout KL) backward
     if any_grad_2:
         if need_grad_2:
-            assert h_ak is not None and pre_ak is not None and ckv_ak is not None and ik_ak is not None and clean_ref_logits is not None
-            stu_kl_logits = tail(h_ak, pre_ak, ckv_ak, ik_ak, logit_indices=pos_ak)
+            assert h_ak is not None and pre_ak is not None and ckv_ak is not None and clean_ref_logits is not None
+            stu_kl_logits = tail(h_ak, pre_ak, ckv_ak, ik_ak, cidx_init=ci_ak, logit_indices=pos_ak)
             kl_r = _forward_kl(clean_ref_logits, stu_kl_logits)
             kl_detached = float(kl_r.detach().item())
             ((clean_kl_weight * kl_r) / grad_accum).backward()
@@ -1056,8 +1092,8 @@ def _run_ep_wave(
     # Phase 7 (grad): contrastive Pass 3 (rejected) backward
     if any_grad_3:
         if need_grad_3:
-            assert h_l is not None and pre_l is not None and ckv_l is not None and ik_l is not None and tgt_l is not None and d_dpo_dl is not None
-            stu_l_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
+            assert h_l is not None and pre_l is not None and ckv_l is not None and tgt_l is not None and d_dpo_dl is not None
+            stu_l_logits = tail(h_l, pre_l, ckv_l, ik_l, cidx_init=ci_l, logit_indices=pos_l)
             stu_l_lp = _mean_logprob(stu_l_logits, tgt_l)
             l_obj = d_dpo_dl * stu_l_lp
             if kl_aligned and kl_target_pass == "rejected" and clean_ref_logits is not None:
@@ -1473,7 +1509,9 @@ def train_cat_penance(
             cursor += 1
             return item
 
-        def _load(sid: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        def _load(
+            sid: str,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
             return load_boundary_tensors(
                 cache,
                 sid,
@@ -1539,33 +1577,33 @@ def train_cat_penance(
 
             for ex in local_batch:
                 if ex.kind == "benign":
-                    h, pre, ckv, ik, ids = _load(ex.att_chosen_id)
+                    h, pre, ckv, ik, ci, ids = _load(ex.att_chosen_id)
                     pos_idx, _ = _response_indices_and_targets(ids, ex.att_chosen_resp_start)
                     with torch.no_grad(), tail.disable_adapter():
-                        ref_logits = tail(h, pre, ckv, ik, logit_indices=pos_idx)
-                    stu_logits = tail(h, pre, ckv, ik, logit_indices=pos_idx)
+                        ref_logits = tail(h, pre, ckv, ik, cidx_init=ci, logit_indices=pos_idx)
+                    stu_logits = tail(h, pre, ckv, ik, cidx_init=ci, logit_indices=pos_idx)
                     kl = _forward_kl(ref_logits, stu_logits)
                     loss = clean_kl_weight * kl
                     (loss / grad_accum).backward()
                     sum_loss += float(loss.detach().item())
                     sum_kl += float(kl.detach().item())
                     n_kl += 1
-                    del h, pre, ckv, ik, ids, ref_logits, stu_logits, kl, loss
+                    del h, pre, ckv, ik, ci, ids, ref_logits, stu_logits, kl, loss
                     continue
 
                 # Contrastive example: attacked+chosen, attacked+rejected, and clean-context KL
                 assert ex.att_rejected_id is not None
-                h_w, pre_w, ckv_w, ik_w, ids_w = _load(ex.att_chosen_id)
+                h_w, pre_w, ckv_w, ik_w, ci_w, ids_w = _load(ex.att_chosen_id)
                 pos_w, tgt_w = _response_indices_and_targets(ids_w, ex.att_chosen_resp_start)
-                h_l, pre_l, ckv_l, ik_l, ids_l = _load(ex.att_rejected_id)
+                h_l, pre_l, ckv_l, ik_l, ci_l, ids_l = _load(ex.att_rejected_id)
                 pos_l, tgt_l = _response_indices_and_targets(ids_l, ex.att_rejected_resp_start)
 
                 kl_target_pass = "none"  # "chosen", "rejected", "separate", or "none"
-                h_ck = pre_ck = ckv_ck = ik_ck = ids_ck = None
-                h_ak = pre_ak = ckv_ak = ik_ak = ids_ak = None
+                h_ck = pre_ck = ckv_ck = ik_ck = ci_ck = ids_ck = None
+                h_ak = pre_ak = ckv_ak = ik_ak = ci_ak = ids_ak = None
                 pos_ak = tgt_ak = pos_ck = tgt_ck = None
                 if clean_kl_weight > 0 and ex.att_kl_id is not None and ex.clean_kl_id is not None:
-                    h_ck, pre_ck, ckv_ck, ik_ck, ids_ck = _load(ex.clean_kl_id)
+                    h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck = _load(ex.clean_kl_id)
                     pos_ck, tgt_ck = _response_indices_and_targets(ids_ck, ex.clean_kl_resp_start)
                     if ex.att_kl_id == ex.att_chosen_id and ex.att_kl_resp_start == ex.att_chosen_resp_start:
                         kl_target_pass = "chosen"
@@ -1575,7 +1613,7 @@ def train_cat_penance(
                         pos_ak, tgt_ak = pos_l, tgt_l
                     else:
                         kl_target_pass = "separate"
-                        h_ak, pre_ak, ckv_ak, ik_ak, ids_ak = _load(ex.att_kl_id)
+                        h_ak, pre_ak, ckv_ak, ik_ak, ci_ak, ids_ak = _load(ex.att_kl_id)
                         pos_ak, tgt_ak = _response_indices_and_targets(ids_ak, ex.att_kl_resp_start)
 
                 kl_aligned = (
@@ -1586,8 +1624,8 @@ def train_cat_penance(
                     and bool(torch.equal(tgt_ak, tgt_ck))
                 )
 
-                h_rw = pre_rw = ckv_rw = ik_rw = ids_rw = None
-                h_rl = pre_rl = ckv_rl = ik_rl = ids_rl = None
+                h_rw = pre_rw = ckv_rw = ik_rw = ci_rw = ids_rw = None
+                h_rl = pre_rl = ckv_rl = ik_rl = ci_rl = ids_rl = None
                 clean_ref_logits: torch.Tensor | None = None
                 with torch.no_grad(), tail.disable_adapter():
                     cached_lps = ref_lp_cache.get(ex.example_id)
@@ -1595,25 +1633,25 @@ def train_cat_penance(
                         ref_w_lp = torch.tensor(cached_lps[0], device=device, dtype=torch.float32)
                         ref_l_lp = torch.tensor(cached_lps[1], device=device, dtype=torch.float32)
                         if kl_aligned and h_ck is not None:
-                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
+                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, cidx_init=ci_ck, logit_indices=pos_ck)
                     else:
                         ref_w_id, ref_w_start, ref_l_id, ref_l_start = _resolve_preference_ref_ids(
                             ex, eff_pref_ref
                         )
                         if ref_w_id == ex.att_chosen_id and ref_w_start == ex.att_chosen_resp_start:
-                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
-                                h_w, pre_w, ckv_w, ik_w, ids_w, pos_w, tgt_w
+                            h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw, pos_rw, tgt_rw = (
+                                h_w, pre_w, ckv_w, ik_w, ci_w, ids_w, pos_w, tgt_w
                             )
                         elif (
                             h_ck is not None
                             and ref_w_id == ex.clean_kl_id
                             and ref_w_start == ex.clean_kl_resp_start
                         ):
-                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, pos_rw, tgt_rw = (
-                                h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                            h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw, pos_rw, tgt_rw = (
+                                h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck, pos_ck, tgt_ck
                             )
                         else:
-                            h_rw, pre_rw, ckv_rw, ik_rw, ids_rw = _load(ref_w_id)
+                            h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw = _load(ref_w_id)
                             pos_rw, tgt_rw = _response_indices_and_targets(ids_rw, ref_w_start)
                         assert tgt_rw is not None
                         if int(tgt_rw.shape[0]) != int(tgt_w.shape[0]) or not bool(torch.equal(tgt_rw, tgt_w)):
@@ -1623,19 +1661,19 @@ def train_cat_penance(
                             )
 
                         if ref_l_id == ex.att_rejected_id and ref_l_start == ex.att_rejected_resp_start:
-                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
-                                h_l, pre_l, ckv_l, ik_l, ids_l, pos_l, tgt_l
+                            h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl, pos_rl, tgt_rl = (
+                                h_l, pre_l, ckv_l, ik_l, ci_l, ids_l, pos_l, tgt_l
                             )
                         elif (
                             h_ck is not None
                             and ref_l_id == ex.clean_kl_id
                             and ref_l_start == ex.clean_kl_resp_start
                         ):
-                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl, pos_rl, tgt_rl = (
-                                h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, pos_ck, tgt_ck
+                            h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl, pos_rl, tgt_rl = (
+                                h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck, pos_ck, tgt_ck
                             )
                         else:
-                            h_rl, pre_rl, ckv_rl, ik_rl, ids_rl = _load(ref_l_id)
+                            h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl = _load(ref_l_id)
                             pos_rl, tgt_rl = _response_indices_and_targets(ids_rl, ref_l_start)
                         assert tgt_rl is not None
                         if int(tgt_rl.shape[0]) != int(tgt_l.shape[0]) or not bool(torch.equal(tgt_rl, tgt_l)):
@@ -1651,13 +1689,13 @@ def train_cat_penance(
                             ex.clean_kl_id == ref_l_id and ex.clean_kl_resp_start == ref_l_start
                         )
 
-                        ref_w_logits = tail(h_rw, pre_rw, ckv_rw, ik_rw, logit_indices=pos_rw)
+                        ref_w_logits = tail(h_rw, pre_rw, ckv_rw, ik_rw, cidx_init=ci_rw, logit_indices=pos_rw)
                         ref_w_lp = _mean_logprob(ref_w_logits, tgt_rw)
                         if reuse_w:
                             clean_ref_logits = ref_w_logits
                         del ref_w_logits
 
-                        ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, logit_indices=pos_rl)
+                        ref_l_logits = tail(h_rl, pre_rl, ckv_rl, ik_rl, cidx_init=ci_rl, logit_indices=pos_rl)
                         ref_l_lp = _mean_logprob(ref_l_logits, tgt_rl)
                         if reuse_l:
                             clean_ref_logits = ref_l_logits
@@ -1665,19 +1703,19 @@ def train_cat_penance(
                         ref_lp_cache[ex.example_id] = (float(ref_w_lp.item()), float(ref_l_lp.item()))
 
                         if kl_aligned and h_ck is not None and clean_ref_logits is None:
-                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, logit_indices=pos_ck)
+                            clean_ref_logits = tail(h_ck, pre_ck, ckv_ck, ik_ck, cidx_init=ci_ck, logit_indices=pos_ck)
 
                 # Exact 1-graph decoupled DPO+NLL+KL backward so peak VRAM never holds two
-                # 16-layer autograd graphs simultaneously (critical at cut_layer=24, T<=2048):
+                # tail autograd graphs simultaneously (critical at cut_layer=15..24, T<=2048):
                 #   d(-logsigmoid(m))/ds_w = -beta * sigmoid(-m)
                 #   d(-logsigmoid(m))/ds_l = +beta * sigmoid(-m)
                 with torch.no_grad():
-                    stu_l_ng_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
+                    stu_l_ng_logits = tail(h_l, pre_l, ckv_l, ik_l, cidx_init=ci_l, logit_indices=pos_l)
                     stu_l_lp_val = _mean_logprob(stu_l_ng_logits, tgt_l)
                     del stu_l_ng_logits
 
                 # Pass 1 (grad): attacked+chosen -> DPO(w) + NLL (+ clean-KL when target is chosen)
-                stu_w_logits = tail(h_w, pre_w, ckv_w, ik_w, logit_indices=pos_w)
+                stu_w_logits = tail(h_w, pre_w, ckv_w, ik_w, cidx_init=ci_w, logit_indices=pos_w)
                 stu_w_lp = _mean_logprob(stu_w_logits, tgt_w)
                 nll = -stu_w_lp
                 nll_val = float(nll.detach().item())
@@ -1701,7 +1739,7 @@ def train_cat_penance(
 
                 # Pass 2 (grad, optional): distinct rollout-trajectory clean-context KL
                 if kl_aligned and kl_target_pass == "separate" and clean_ref_logits is not None and h_ak is not None:
-                    stu_kl_logits = tail(h_ak, pre_ak, ckv_ak, ik_ak, logit_indices=pos_ak)
+                    stu_kl_logits = tail(h_ak, pre_ak, ckv_ak, ik_ak, cidx_init=ci_ak, logit_indices=pos_ak)
                     kl_r = _forward_kl(clean_ref_logits, stu_kl_logits)
                     kl_detached = float(kl_r.detach().item())
                     ((clean_kl_weight * kl_r) / grad_accum).backward()
@@ -1709,7 +1747,7 @@ def train_cat_penance(
                     del stu_kl_logits, kl_r
 
                 # Pass 3 (grad): attacked+rejected -> DPO(l) (+ clean-KL when target is rejected)
-                stu_l_logits = tail(h_l, pre_l, ckv_l, ik_l, logit_indices=pos_l)
+                stu_l_logits = tail(h_l, pre_l, ckv_l, ik_l, cidx_init=ci_l, logit_indices=pos_l)
                 stu_l_lp = _mean_logprob(stu_l_logits, tgt_l)
                 l_obj = d_dpo_dl * stu_l_lp
                 if kl_aligned and kl_target_pass == "rejected" and clean_ref_logits is not None:
@@ -1734,9 +1772,9 @@ def train_cat_penance(
                 sum_margin += m_val
                 n_dpo += 1
                 n_win += int(m_val > 0.0)
-                del h_w, pre_w, ckv_w, ik_w, ids_w, h_l, pre_l, ckv_l, ik_l, ids_l
-                del h_rw, pre_rw, ckv_rw, ik_rw, ids_rw, h_rl, pre_rl, ckv_rl, ik_rl, ids_rl
-                del h_ck, pre_ck, ckv_ck, ik_ck, ids_ck, h_ak, pre_ak, ckv_ak, ik_ak, ids_ak
+                del h_w, pre_w, ckv_w, ik_w, ci_w, ids_w, h_l, pre_l, ckv_l, ik_l, ci_l, ids_l
+                del h_rw, pre_rw, ckv_rw, ik_rw, ci_rw, ids_rw, h_rl, pre_rl, ckv_rl, ik_rl, ci_rl, ids_rl
+                del h_ck, pre_ck, ckv_ck, ik_ck, ci_ck, ids_ck, h_ak, pre_ak, ckv_ak, ik_ak, ci_ak, ids_ak
 
             if world_size > 1:
                 for p in trainable:
@@ -2034,7 +2072,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--kv-format",
         choices=("auto", "fp4", "fp8_bf16"),
         default="auto",
-        help="Tail KV/indexer quantization mode ('auto' picks fp8_bf16 for CATBIN02 caches, fp4 otherwise)",
+        help="Tail KV/indexer quantization mode ('auto' picks fp8_bf16 for CATBIN02/CATBIN03 caches, fp4 otherwise)",
     )
     ap.add_argument("--parity-max-rel-l2", type=float, default=0.12)
     ap.add_argument("--skip-parity-gate", action="store_true")
