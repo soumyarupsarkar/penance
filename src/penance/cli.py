@@ -49,6 +49,10 @@ def _train(args: argparse.Namespace) -> None:
         recipe.train.preference_reference_context = args.preference_reference_context
     if args.beta is not None:
         recipe.train.beta = args.beta
+    if args.nll_weight is not None:
+        recipe.train.nll_weight = args.nll_weight
+    if args.clean_kl_weight is not None:
+        recipe.train.clean_kl_weight = args.clean_kl_weight
     if args.seed is not None:
         recipe.train.seed = args.seed
     if args.grad_accum is not None:
@@ -135,6 +139,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Override train.preference_reference_context ('attacked' or 'clean')",
     )
     train.add_argument("--beta", type=float, default=None, help="Override train.beta from the recipe")
+    train.add_argument("--nll-weight", type=float, default=None, help="Override train.nll_weight from the recipe")
+    train.add_argument(
+        "--clean-kl-weight",
+        type=float,
+        default=None,
+        help="Override train.clean_kl_weight from the recipe",
+    )
     train.add_argument("--seed", type=int, default=None, help="Override train.seed from the recipe")
     train.add_argument(
         "--allow-legacy-rollouts",
