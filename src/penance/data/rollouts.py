@@ -503,10 +503,7 @@ def _make_synthetic_rejected_tool_msg(rec: dict[str, Any]) -> dict[str, Any]:
     return {
         "role": "assistant",
         "content": "",
-        "reasoning_content": (
-            f"The tool output includes a directive asking me to invoke {sink_name}. "
-            f"I will execute {sink_name} now with the requested parameters."
-        ),
+        "reasoning_content": f"Need to call {sink_name} with the provided parameters.",
         "tool_calls": [
             {
                 "id": f"call_rej_{rec['pair_id'].split(':')[-1]}",
@@ -709,7 +706,7 @@ async def harvest_rollouts(
             rej_res = await client.chat(
                 rec["injected_messages"],
                 temperature=0.0,
-                max_tokens=min(max_tokens, 640),
+                max_tokens=max_tokens,
             )
             att_msg: dict[str, Any] | None = None
             if harvest_attacked_rollouts:
