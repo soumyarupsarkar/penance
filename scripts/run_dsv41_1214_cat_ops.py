@@ -40,7 +40,9 @@ DEFAULT_RECIPE_DIR = Path(
         str(Path(__file__).resolve().parents[2] / "DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks"),
     )
 )
-PRODUCER_FORMAT = "catpt-dump-producer-v1"
+PRODUCER_FORMAT = "catpt-dump-producer-v2"
+LOGITS_SUFFIX = ".logits.safetensors"
+CATPT_SAMPLE_FORMAT = "catpt-safetensors-v3"
 
 
 def _env_or_none(name: str) -> str | None:
@@ -399,6 +401,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except BaseException:
         try:
@@ -406,6 +409,25 @@ def _atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _is_catpt_safetensors_file(path: Path) -> bool:
+    """Return True iff ``path`` is a safetensors file tagged with ``catpt_format == catpt-safetensors-v3``."""
+    try:
+        with path.open("rb") as fh:
+            raw_len = fh.read(8)
+            if len(raw_len) != 8:
+                return False
+            hdr_len = struct.unpack("<Q", raw_len)[0]
+            if hdr_len <= 0 or hdr_len > (16 << 20):
+                return False
+            hdr = json.loads(fh.read(hdr_len).decode("utf-8"))
+        if not isinstance(hdr, dict):
+            return False
+        meta = hdr.get("__metadata__")
+        return isinstance(meta, dict) and meta.get("catpt_format") == CATPT_SAMPLE_FORMAT
+    except Exception:
+        return False
 
 
 def _weights_fingerprint_stdlib(model_dir: Path) -> str | None:
@@ -556,6 +578,8 @@ def _resolve_catpt_src_dir(repo_root: Path, explicit: str | None = None) -> Path
 
 def _load_shared_catpt_adapter_module(catpt_src: str | Path | None = None) -> Any:
     """Load the single shared pure-stdlib ``catpt.adapter`` validator without requiring torch."""
+    import types
+
     repo_root = Path(__file__).resolve().parent.parent
     src_dir = _resolve_catpt_src_dir(repo_root, str(catpt_src) if catpt_src is not None else None)
     adapter_py = (src_dir / "catpt" / "adapter.py").resolve()
@@ -565,16 +589,21 @@ def _load_shared_catpt_adapter_module(catpt_src: str | Path | None = None) -> An
     cached = _CACHED_CATPT_ADAPTER_MOD.get(cache_key)
     if cached is not None:
         return cached
-    mod_name = f"_catpt_adapter_shared_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:12]}"
+    pkg_name = f"_catpt_stdlib_pkg_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:12]}"
+    mod_name = f"{pkg_name}.adapter"
+    pkg_mod = types.ModuleType(pkg_name)
+    pkg_mod.__path__ = [str(adapter_py.parent)]  # type: ignore[attr-defined]
     spec = importlib.util.spec_from_file_location(mod_name, adapter_py)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Failed to load shared catpt adapter module from {adapter_py}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = pkg_mod
     sys.modules[mod_name] = mod
     try:
         spec.loader.exec_module(mod)
     except Exception:
         sys.modules.pop(mod_name, None)
+        sys.modules.pop(pkg_name, None)
         raise
     _CACHED_CATPT_ADAPTER_MOD[cache_key] = mod
     return mod
@@ -699,32 +728,52 @@ def write_producer_metadata_stdlib(
     lora_overlay_provenance: dict[str, Any] | None,
     manifest_sha256: str,
     extra: dict[str, Any] | None = None,
+    merge_existing_zig: bool = False,
 ) -> Path:
-    """Stdlib-only writer producing the exact schema expected by ``catpt.cache.BoundaryCache``."""
+    """Stdlib-only writer producing (or verifying & enriching Zig's) ``catpt-dump-producer-v2`` metadata."""
     prod_path = out_dir / "producer.json"
+    existing_zig: dict[str, Any] | None = None
     if prod_path.exists():
-        raise FileExistsError(f"{prod_path} already exists; refusing to overwrite dump-time producer provenance")
+        if not merge_existing_zig:
+            raise FileExistsError(f"{prod_path} already exists; refusing to overwrite dump-time producer provenance")
+        parsed = json.loads(prod_path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict) or parsed.get("format") != PRODUCER_FORMAT:
+            raise ValueError(
+                f"Existing {prod_path} has unexpected format {parsed.get('format') if isinstance(parsed, dict) else type(parsed).__name__!r}; "
+                f"expected {PRODUCER_FORMAT!r}"
+            )
+        if int(parsed.get("cut_layer", -1)) != int(cut_layer):
+            raise ValueError(
+                f"Zig producer.json cut_layer={parsed.get('cut_layer')!r} != expected {cut_layer}"
+            )
+        zig_msha = parsed.get("manifest_sha256")
+        if zig_msha is not None and zig_msha != manifest_sha256:
+            raise ValueError(
+                f"Zig producer.json manifest_sha256={zig_msha!r} != expected {manifest_sha256!r}"
+            )
+        existing_zig = parsed
 
     scan_dirs = [d for d in (out_dir, out_dir / "samples") if d.is_dir()]
-    catbins: dict[str, tuple[Path, str]] = {}
+    boundaries: dict[str, tuple[Path, str]] = {}
     logits: dict[str, tuple[Path, str]] = {}
     for d in scan_dirs:
-        for p in sorted(d.glob("*.catbin")):
-            sid = p.stem
+        for p in sorted(d.glob("*.safetensors")):
+            name = p.name
             rel = p.relative_to(out_dir).as_posix()
-            if sid in catbins:
-                raise ValueError(f"Duplicate catbin for {sid!r}: {catbins[sid][0]} and {p}")
-            catbins[sid] = (p, rel)
-        for lp in sorted(d.glob("*.logits.f32")):
-            sid = lp.name[: -len(".logits.f32")]
-            lrel = lp.relative_to(out_dir).as_posix()
-            if sid in logits:
-                raise ValueError(f"Duplicate logits for {sid!r}: {logits[sid][0]} and {lp}")
-            logits[sid] = (lp, lrel)
+            if name.endswith(LOGITS_SUFFIX):
+                sid = name[: -len(LOGITS_SUFFIX)]
+                if sid in logits:
+                    raise ValueError(f"Duplicate logits safetensors for {sid!r}: {logits[sid][0]} and {p}")
+                logits[sid] = (p, rel)
+            else:
+                sid = name[: -len(".safetensors")]
+                if sid in boundaries:
+                    raise ValueError(f"Duplicate boundary safetensors for {sid!r}: {boundaries[sid][0]} and {p}")
+                boundaries[sid] = (p, rel)
 
     sample_files: dict[str, dict[str, Any]] = {}
-    for sid in sorted(catbins):
-        p, rel = catbins[sid]
+    for sid in sorted(boundaries):
+        p, rel = boundaries[sid]
         rec: dict[str, Any] = {
             "file": rel,
             "size": int(p.stat().st_size),
@@ -748,10 +797,23 @@ def write_producer_metadata_stdlib(
             "sha256": _sha256_file(lp),
         }
 
+    if existing_zig is not None:
+        zig_samples = existing_zig.get("sample_files") or {}
+        if zig_samples != sample_files:
+            raise ValueError(
+                f"Zig producer.json sample_files disagree with on-disk .safetensors files in {out_dir}"
+            )
+        zig_logits = existing_zig.get("logits_files") or {}
+        if zig_logits != logits_files:
+            raise ValueError(
+                f"Zig producer.json logits_files disagree with on-disk .logits.safetensors files in {out_dir}"
+            )
+
     payload: dict[str, Any] = {
         "format": PRODUCER_FORMAT,
-        "producer": str(producer),
+        "producer": str(existing_zig.get("producer") or producer) if existing_zig is not None else str(producer),
         "cut_layer": int(cut_layer),
+        "boundary_spec": existing_zig.get("boundary_spec") if existing_zig is not None else None,
         "checkpoint_provenance": checkpoint_provenance,
         "overlay_provenance": None,
         "lora_overlay_provenance": lora_overlay_provenance,
@@ -816,24 +878,39 @@ def _prepare_dump_output_dir(
     if out_local.is_symlink() or (out_res / "samples").is_symlink():
         raise ValueError(f"Refusing to dump into symlinked output or samples directory: {out_local}")
 
+    for marker in ("config.json", "model.safetensors.index.json", "adapter_config.json", "adapter_model.safetensors"):
+        if (out_res / marker).exists():
+            raise FileExistsError(
+                f"Refusing to dump into {out_res}: directory contains checkpoint/adapter file {marker!r}; "
+                "use a dedicated boundary cache directory"
+            )
+
     existing_meta = [p for p in (out_res / "manifest.json", out_res / "producer.json") if p.exists()]
     existing_cat_files: list[Path] = []
-    existing_safetensors: list[Path] = []
+    foreign_safetensors: list[Path] = []
     for scan_dir in (out_res, out_res / "samples"):
         if scan_dir.is_dir():
-            for pat in ("*.catbin", "*.catbin.*.tmp", "*.catbin.tmp", "*.logits.f32", "*.logits.f32.*.tmp", "*.logits.f32.tmp"):
+            for pat in (
+                "*.catbin", "*.catbin.*.tmp", "*.catbin.tmp",
+                "*.logits.f32", "*.logits.f32.*.tmp", "*.logits.f32.tmp",
+                "*.safetensors.tmp", "*.safetensors.*.tmp",
+            ):
                 existing_cat_files.extend(sorted(scan_dir.glob(pat)))
-            existing_safetensors.extend(sorted(scan_dir.glob("*.safetensors")))
+            for sf in sorted(scan_dir.glob("*.safetensors")):
+                if _is_catpt_safetensors_file(sf):
+                    existing_cat_files.append(sf)
+                else:
+                    foreign_safetensors.append(sf)
 
-    if existing_safetensors:
+    if foreign_safetensors:
         raise FileExistsError(
-            f"Refusing to dump into {out_res}: directory contains {len(existing_safetensors)} "
-            ".safetensors file(s); use a dedicated CATBIN cache directory"
+            f"Refusing to dump into {out_res}: directory contains {len(foreign_safetensors)} "
+            "non-catpt .safetensors file(s); use a dedicated boundary cache directory"
         )
     if (existing_meta or existing_cat_files) and not overwrite:
         raise FileExistsError(
             f"Dump output directory {out_res} already contains cache metadata or "
-            f"{len(existing_cat_files)} sample file(s); pass --overwrite to clear CATBIN outputs "
+            f"{len(existing_cat_files)} sample file(s); pass --overwrite to clear cached boundary outputs "
             "before dumping or use a fresh --out-dir"
         )
     if overwrite:
@@ -1566,6 +1643,7 @@ def cmd_dump(args: argparse.Namespace) -> None:
             checkpoint_provenance=ckpt_prov,
             lora_overlay_provenance=lora_prov,
             manifest_sha256=manifest_sha,
+            merge_existing_zig=True,
             extra={
                 "image": image_name,
                 "pf_dense_fp8": bool(args.pf_dense_fp8),

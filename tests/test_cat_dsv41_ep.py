@@ -21,8 +21,13 @@ save_file = safetensors_torch.save_file
 
 catpt_adapter = pytest.importorskip("catpt.adapter")
 compute_adapter_provenance = catpt_adapter.compute_adapter_provenance
-from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN03_MAGIC, CATBIN_HEADER_FMT, sequence_ids_hash
-from catpt.models.dsv41_tail import DeepSeekV41Tail
+from catpt.cache import BoundaryCache, LOGITS_SUFFIX, SAMPLE_FORMAT, sequence_ids_hash
+from catpt.models.dsv41_tail import (
+    DeepSeekV41Config,
+    DeepSeekV41Tail,
+    build_dsv41_boundary_spec,
+    decode_dsv41_sample,
+)
 from penance.train.cat_dsv41_trainer import main as trainer_main
 from penance.train.cat_dsv41_trainer import run_parity_gate, train_cat_penance
 from penance.train.prepare_dsv41_cat import (
@@ -159,11 +164,11 @@ def _make_tiny_1214_ckpt(ckpt_dir: Path) -> Path:
     return ckpt_dir
 
 
-def _write_catbin02(cache_dir: Path, sid: str, ids: list[int], seed: int) -> None:
+def _write_dsv41_l24_safetensors(cache_dir: Path, sid: str, ids: list[int], seed: int, spec) -> dict[str, torch.Tensor]:
     g = torch.Generator().manual_seed(seed)
     t = len(ids)
-    hc, hidden, head_dim, idx_dim = 4, 128, 512, 128
-    ids_np = np.asarray(ids, dtype="<i4")
+    hc, hidden = 4, 128
+    ids_t = torch.tensor(ids, dtype=torch.int32)
     h = (torch.randn(t, hc, hidden, generator=g) * 0.2).to(torch.bfloat16)
     pre = torch.softmax(torch.randn(t, hc, generator=g), dim=-1).to(torch.float32)
 
@@ -178,21 +183,30 @@ def _write_catbin02(cache_dir: Path, sid: str, ids: list[int], seed: int) -> Non
     idx_k[:, :128] = (torch.randn(t, 128, generator=g) * 0.3).to(torch.float8_e4m3fn).view(torch.uint8).numpy()
     idx_k[:, 128:132] = np.full((t, 1), 1.0, dtype="<f4").view(np.uint8)
 
-    hdr = struct.pack(CATBIN_HEADER_FMT, CATBIN02_MAGIC, 24, t, hc, hidden, head_dim, idx_dim)
-    payload = (
-        hdr
-        + ids_np.tobytes()
-        + h.view(torch.uint16).numpy().tobytes()
-        + pre.numpy().tobytes()
-        + comp_v.tobytes()
-        + comp_s.tobytes()
-        + idx_k.tobytes()
+    tensors = {
+        "input_ids": ids_t,
+        "h": h,
+        "pre": pre,
+        "comp_v_20": torch.from_numpy(comp_v),
+        "comp_s_20": torch.from_numpy(comp_s),
+        "idx_k_20": torch.from_numpy(idx_k),
+    }
+    BoundaryCache(cache_dir).save_sample(sid, tensors, spec=spec)
+    return tensors
+
+
+def _write_logits_safetensors(out_dir: Path, sid: str, logits: torch.Tensor) -> Path:
+    p = out_dir / f"{sid}{LOGITS_SUFFIX}"
+    save_file(
+        {"logits": logits.detach().float().reshape(-1).cpu().contiguous()},
+        str(p),
+        metadata={"catpt_format": SAMPLE_FORMAT, "sample_id": sid, "role": "reference_logits"},
     )
-    (cache_dir / f"{sid}.catbin").write_bytes(payload)
+    return p
 
 
 def _build_synthetic_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tuple[Path, Path]:
-    """Build a producer-verified CATBIN02 cache + examples_manifest covering all KL & benign branches."""
+    """Build a producer-verified .safetensors cache + examples_manifest covering all KL & benign branches."""
     prep_dir = base_dir / "prep"
     cache_dir = base_dir / "cache"
     prep_dir.mkdir(parents=True, exist_ok=True)
@@ -218,8 +232,11 @@ def _build_synthetic_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tuple[Path, 
         "ex4_b": [12, 13, 14, 15, 90, 91, 92, 93, 94],
     }
 
+    cfg = DeepSeekV41Config.from_model_dir(ckpt_dir)
+    spec = build_dsv41_boundary_spec(cfg, 24, kv_format="fp8_bf16")
+    raw_by_id: dict[str, dict[str, torch.Tensor]] = {}
     for i, (sid, ids) in enumerate(seqs.items()):
-        _write_catbin02(cache_dir, sid, ids, seed=500 + i)
+        raw_by_id[sid] = _write_dsv41_l24_safetensors(cache_dir, sid, ids, seed=500 + i, spec=spec)
 
     # Compute exact step-0 reference logits for two parity probes using single-rank tail
     parity_ids = ["ex0_w", "ex3_b"]
@@ -237,11 +254,15 @@ def _build_synthetic_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tuple[Path, 
     )
     ref_tail.eval()
     tmp_cache = BoundaryCache(cache_dir)
+    from catpt.spec import BoundarySample
+
     with torch.no_grad(), ref_tail.disable_adapter():
         for sid in parity_ids:
-            t = tmp_cache.load_sample(sid)
-            logits = ref_tail(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
-            (cache_dir / f"{sid}.logits.f32").write_bytes(logits.float().reshape(-1).cpu().numpy().tobytes())
+            t_dict = dict(raw_by_id[sid])
+            ids_t = t_dict.pop("input_ids")
+            samp = BoundarySample(sample_id=sid, input_ids=ids_t, tensors=t_dict, spec=spec)
+            logits = ref_tail.forward_sample(samp, all_logits=False)
+            tmp_cache.save_sample(sid, raw_by_id[sid], spec=spec, reference_logits=logits.float().reshape(-1))
 
     seq_rows = [
         {"id": sid, "ids": ids, "dump_logits": sid in parity_ids}
@@ -591,9 +612,9 @@ def test_train_cat_penance_ep_dp_matches_ddp_end_to_end(tmp_path: Path) -> None:
     c_local = BoundaryCache(cache_dir)
     with torch.no_grad():
         for sid in ("ex0_w", "ex3_b"):
-            t = c_local.load_sample(sid)
-            lg = adapted_ref(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
-            (ref_logits_dir / f"{sid}.logits.f32").write_bytes(lg.float().reshape(-1).cpu().numpy().tobytes())
+            samp = c_local.load_sample(sid, include_reference=False)
+            lg = adapted_ref.forward_sample(samp, all_logits=False)
+            _write_logits_safetensors(ref_logits_dir, sid, lg)
     BoundaryCache(ref_logits_dir).write_producer_metadata(
         cut_layer=24,
         producer="unit-ep-post-dumper",
@@ -655,7 +676,7 @@ def test_train_cat_penance_ep_dp_matches_ddp_end_to_end(tmp_path: Path) -> None:
     null_prod_dir = tmp_path / "null_prod_ref"
     null_prod_dir.mkdir()
     for sid in ("ex0_w", "ex3_b"):
-        (null_prod_dir / f"{sid}.logits.f32").write_bytes((ref_logits_dir / f"{sid}.logits.f32").read_bytes())
+        (null_prod_dir / f"{sid}{LOGITS_SUFFIX}").write_bytes((ref_logits_dir / f"{sid}{LOGITS_SUFFIX}").read_bytes())
     (null_prod_dir / "producer.json").write_text("null\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Malformed producer.json"):
         run_parity_gate(
@@ -1073,8 +1094,9 @@ def test_cat_dsv41_nonfinite_grad_single_rank_and_direct_staging_survival(
     disabled_ref_dir.mkdir()
     c_local = BoundaryCache(cache_dir)
     for sid in ("ex0_w", "ex3_b"):
-        t = c_local.load_sample(sid)
-        (disabled_ref_dir / f"{sid}.logits.f32").write_bytes(t["ref_logits"].float().reshape(-1).cpu().numpy().tobytes())
+        samp = c_local.load_sample(sid, include_reference=True, require_reference=True)
+        assert samp.reference_logits is not None
+        _write_logits_safetensors(disabled_ref_dir, sid, samp.reference_logits)
     BoundaryCache(disabled_ref_dir).write_producer_metadata(
         cut_layer=24,
         producer="unit-disabled-dumper",
@@ -1130,8 +1152,11 @@ def _build_synthetic_clean_ref_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tu
         "ex3_b": [9, 10, 11, 80, 81, 82, 83],
         "ex4_b": [12, 13, 14, 15, 90, 91, 92, 93, 94],
     }
+    cfg = DeepSeekV41Config.from_model_dir(ckpt_dir)
+    spec = build_dsv41_boundary_spec(cfg, 24, kv_format="fp8_bf16")
+    raw_by_id: dict[str, dict[str, torch.Tensor]] = {}
     for i, (sid, ids) in enumerate(seqs.items()):
-        _write_catbin02(cache_dir, sid, ids, seed=700 + i)
+        raw_by_id[sid] = _write_dsv41_l24_safetensors(cache_dir, sid, ids, seed=700 + i, spec=spec)
 
     parity_ids = ["ex0_w", "ex3_b"]
     ref_tail = DeepSeekV41Tail.from_checkpoint(
@@ -1148,11 +1173,15 @@ def _build_synthetic_clean_ref_cat_dataset(base_dir: Path, ckpt_dir: Path) -> tu
     )
     ref_tail.eval()
     tmp_cache = BoundaryCache(cache_dir)
+    from catpt.spec import BoundarySample
+
     with torch.no_grad(), ref_tail.disable_adapter():
         for sid in parity_ids:
-            t = tmp_cache.load_sample(sid)
-            logits = ref_tail(t["h"], t["pre"], t["comp_kv_20"], t["idx_k_20"], all_logits=False)
-            (cache_dir / f"{sid}.logits.f32").write_bytes(logits.float().reshape(-1).cpu().numpy().tobytes())
+            t_dict = dict(raw_by_id[sid])
+            ids_t = t_dict.pop("input_ids")
+            samp = BoundarySample(sample_id=sid, input_ids=ids_t, tensors=t_dict, spec=spec)
+            logits = ref_tail.forward_sample(samp, all_logits=False)
+            tmp_cache.save_sample(sid, raw_by_id[sid], spec=spec, reference_logits=logits.float().reshape(-1))
 
     seq_rows = [{"id": sid, "ids": ids, "dump_logits": sid in parity_ids} for sid, ids in seqs.items()]
     seq_path = prep_dir / "sequences.jsonl"
@@ -1694,11 +1723,11 @@ def _make_tiny_1214_l15_ckpt(ckpt_dir: Path) -> Path:
     return ckpt_dir
 
 
-def _write_catbin03(cache_dir: Path, sid: str, ids: list[int], seed: int, cut_layer: int = 15) -> None:
+def _write_dsv41_l15_safetensors(cache_dir: Path, sid: str, ids: list[int], seed: int, spec) -> dict[str, torch.Tensor]:
     g = torch.Generator().manual_seed(seed)
     t = len(ids)
-    hc, hidden, head_dim, index_topk = 4, 128, 512, 8
-    ids_np = np.asarray(ids, dtype="<i4")
+    hc, hidden, index_topk = 4, 128, 8
+    ids_t = torch.tensor(ids, dtype=torch.int32)
     h = (torch.randn(t, hc, hidden, generator=g) * 0.2).to(torch.bfloat16)
     pre = torch.softmax(torch.randn(t, hc, generator=g), dim=-1).to(torch.float32)
     n_comp = t // 2
@@ -1712,20 +1741,19 @@ def _write_catbin03(cache_dir: Path, sid: str, ids: list[int], seed: int, cut_la
         for j in range(min(index_topk, (r + 1) // 2)):
             cidx[r, j] = j
 
-    hdr = struct.pack(CATBIN_HEADER_FMT, CATBIN03_MAGIC, cut_layer, t, hc, hidden, head_dim, index_topk)
-    payload = (
-        hdr
-        + ids_np.tobytes()
-        + h.view(torch.uint16).numpy().tobytes()
-        + pre.numpy().tobytes()
-        + comp_v.tobytes()
-        + comp_s.tobytes()
-        + cidx.tobytes()
-    )
-    (cache_dir / f"{sid}.catbin").write_bytes(payload)
+    tensors = {
+        "input_ids": ids_t,
+        "h": h,
+        "pre": pre,
+        "comp_v_prev": torch.from_numpy(comp_v),
+        "comp_s_prev": torch.from_numpy(comp_s),
+        "cidx_prev": torch.from_numpy(cidx),
+    }
+    BoundaryCache(cache_dir).save_sample(sid, tensors, spec=spec)
+    return tensors
 
 
-def _worker_ep_catbin03_train(
+def _worker_ep_l15_train(
     rank: int, world_size: int, port: int, ckpt_dir: str, cache_dir: str, manifest_path: str, out_dir: str
 ) -> None:
     os.environ["MASTER_ADDR"] = "127.0.0.1"
@@ -1760,8 +1788,10 @@ def _worker_ep_catbin03_train(
     )
 
 
-def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> None:
-    """2-rank Gloo All-to-All EP training + step-0 parity gate at cut_layer=15 with CATBIN03 & clean DPO ref."""
+def test_cat_ep_dp_cut_layer_15_safetensors_training_and_parity(tmp_path: Path) -> None:
+    """2-rank Gloo All-to-All EP training + step-0 parity gate at cut_layer=15 with canonical .safetensors & clean DPO ref."""
+    from catpt.spec import BoundarySample
+
     ckpt_dir = _make_tiny_1214_l15_ckpt(tmp_path / "ckpt_l15")
     prep_dir = tmp_path / "prep_l15"
     cache_dir = tmp_path / "cache_l15"
@@ -1775,8 +1805,11 @@ def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> 
         "s_cl": [1, 6, 7, 20, 21, 22, 23],
         "s_ben": [1, 8, 9, 30, 31, 32, 33],
     }
+    cfg = DeepSeekV41Config.from_model_dir(ckpt_dir)
+    spec = build_dsv41_boundary_spec(cfg, 15, kv_format="fp8_bf16")
+    raw_by_id: dict[str, dict[str, torch.Tensor]] = {}
     for i, (sid, ids) in enumerate(seqs.items()):
-        _write_catbin03(cache_dir, sid, ids, seed=900 + i, cut_layer=15)
+        raw_by_id[sid] = _write_dsv41_l15_safetensors(cache_dir, sid, ids, seed=900 + i, spec=spec)
 
     # Generate exact step-0 reference logits for parity probe s_aw using single-rank tail
     tail_ref = DeepSeekV41Tail.from_checkpoint(
@@ -1790,17 +1823,17 @@ def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> 
         expert_chunk_size=2,
         kv_format="fp8_bf16",
     )
-    raw_probe = BoundaryCache(cache_dir).load_sample("s_aw", expected_cut_layer=15, require_in_manifest=False)
+    t_dict = dict(raw_by_id["s_aw"])
+    ids_t = t_dict.pop("input_ids")
+    samp_probe = BoundarySample(sample_id="s_aw", input_ids=ids_t, tensors=t_dict, spec=spec)
     with torch.no_grad(), tail_ref.disable_adapter():
-        lg_ref = tail_ref(
-            raw_probe["h"], raw_probe["pre"], raw_probe["comp_kv_prev"], None, cidx_init=raw_probe["cidx_prev"], all_logits=False
-        )
-    (cache_dir / "s_aw.logits.f32").write_bytes(lg_ref.reshape(-1).float().cpu().numpy().astype("<f4").tobytes())
+        lg_ref = tail_ref.forward_sample(samp_probe, all_logits=False)
+    BoundaryCache(cache_dir).save_sample("s_aw", raw_by_id["s_aw"], spec=spec, reference_logits=lg_ref.reshape(-1).float())
 
     ckpt_prov = portable_checkpoint_provenance(ckpt_dir)
     BoundaryCache(cache_dir).write_producer_metadata(
         cut_layer=15,
-        producer="unit-ep-catbin03",
+        producer="unit-ep-safetensors-l15",
         checkpoint_provenance=ckpt_prov,
     )
     ex_manifest = {
@@ -1857,7 +1890,7 @@ def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> 
     out_dir = tmp_path / "out_ep_l15"
     port = _free_port()
     mp.spawn(
-        _worker_ep_catbin03_train,
+        _worker_ep_l15_train,
         args=(2, port, str(ckpt_dir), str(cache_dir), str(manifest_path), str(out_dir)),
         nprocs=2,
         join=True,
@@ -1871,6 +1904,65 @@ def test_cat_ep_dp_cut_layer_15_catbin03_training_and_parity(tmp_path: Path) -> 
     final_info = catpt_adapter.inspect_peft_adapter(out_dir / "final")
     assert final_info.cut_layer == 15
     assert final_info.pair_count == 7 * 4  # layers 15..21 x 4 serving projections
+
+    # Explicit kv_format mismatch against BoundarySpec MUST fail loudly (never silently override)
+    with pytest.raises(ValueError, match="disagrees with BoundaryCache spec kv_format"):
+        train_cat_penance(
+            model_dir=ckpt_dir,
+            overlay_file=None,
+            cache_dir=cache_dir,
+            examples_manifest=manifest_path,
+            out_dir=tmp_path / "out_bad_kvfmt",
+            cut_layer=15,
+            lora_r=4,
+            lora_alpha=8.0,
+            kv_format="fp4",
+            skip_parity_gate=True,
+            max_steps=1,
+            grad_accum=2,
+            expert_chunk_size=2,
+        )
+
+    # Verify ops script merge_existing_zig enriches Zig's catpt-dump-producer-v2 & protects foreign safetensors
+    import importlib.util
+
+    ops_path = Path(__file__).resolve().parents[1] / "scripts" / "run_dsv41_1214_cat_ops.py"
+    ops_spec = importlib.util.spec_from_file_location("run_dsv41_1214_cat_ops_v03_test", ops_path)
+    assert ops_spec is not None and ops_spec.loader is not None
+    ops_mod = importlib.util.module_from_spec(ops_spec)
+    ops_spec.loader.exec_module(ops_mod)
+
+    # 1) _prepare_dump_output_dir permits --overwrite on catpt-safetensors-v3 files, refuses foreign safetensors!
+    foreign_dir = tmp_path / "foreign_st"
+    foreign_dir.mkdir()
+    save_file({"w": torch.zeros(2)}, str(foreign_dir / "model-00001.safetensors"))
+    with pytest.raises(FileExistsError, match="non-catpt .safetensors"):
+        ops_mod._prepare_dump_output_dir(foreign_dir, protected_paths=[], overwrite=True)
+
+    # 2) write_producer_metadata_stdlib(merge_existing_zig=True) verifies Zig producer.json and enriches provenance
+    zig_dir = tmp_path / "zig_dump_merge"
+    zig_dir.mkdir()
+    _write_dsv41_l15_safetensors(zig_dir, "s_aw", seqs["s_aw"], seed=900, spec=spec)
+    BoundaryCache(zig_dir).write_producer_metadata(
+        cut_layer=15,
+        producer="tf-dsv41-cat-dump",
+        manifest_sha256="a" * 64,
+    )
+    merged_p = ops_mod.write_producer_metadata_stdlib(
+        zig_dir,
+        cut_layer=15,
+        producer="penance-run_dsv41_1214_cat_ops",
+        checkpoint_provenance=ckpt_prov,
+        lora_overlay_provenance=None,
+        manifest_sha256="a" * 64,
+        extra={"test": True},
+        merge_existing_zig=True,
+    )
+    merged = json.loads(merged_p.read_text(encoding="utf-8"))
+    assert merged["format"] == "catpt-dump-producer-v2"
+    assert merged["producer"] == "tf-dsv41-cat-dump"
+    assert merged["checkpoint_provenance"] == ckpt_prov
+    assert merged["extra"]["test"] is True
 
 
 

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from catpt.cache import BoundaryCache, compute_run_fingerprint, sequence_ids_hash
+from catpt.harvesters.tensorfold import TensorFoldHarvester
 from penance.data.rollouts import checkpoint_provenance, validate_rollout_provenance
 from penance.train.dataset import build_training_examples
 
@@ -383,8 +384,8 @@ def prepare_cat_manifest(
     prep_fingerprint = compute_run_fingerprint(prep_fp_payload)
 
     total_tokens = sum(len(s["ids"]) for s in unique_seqs)
-    # CATBIN01 is 41,332 B/tok; CATBIN02 (fp8_bf16 KV + FP8 index keys) is 41,696 B/tok.
-    est_cache_gib = total_tokens * 41696 / (1024**3)
+    # Canonical .safetensors packed boundary cache is ~41.7 KiB/tok (cut>=20) or ~43.5 KiB/tok (cut=15..19).
+    est_cache_gib = total_tokens * 43500 / (1024**3)
     manifest = {
         "format": "penance-cat-manifest-v2",
         "prep_fingerprint": prep_fingerprint,
@@ -404,6 +405,7 @@ def prepare_cat_manifest(
         "dataset_stats": stats,
         "unique_sequences": len(unique_seqs),
         "total_tokens": total_tokens,
+        "estimated_cache_gib": round(est_cache_gib, 2),
         "estimated_catbin_gib": round(est_cache_gib, 2),
         "sequences_sha256": sequences_sha256,
         "parity_manifest_sha256": parity_manifest_sha256,
@@ -427,19 +429,20 @@ def bind_cat_cache(
     model_dir: str | Path | None = None,
     overlay_file: str | Path | None = None,
     model_name: str | None = None,
+    kv_format: str = "fp8_bf16",
     allow_unverified_producer: bool = False,
 ) -> dict[str, Any]:
-    """Index a dumped ``CATBIN01`` directory and cryptographically bind it to ``examples_manifest``.
+    """Index a dumped `.safetensors` boundary cache and cryptographically bind it to ``examples_manifest``.
 
     - Refuses incompatible rebinding of an already-bound cache (delegated to
-      ``BoundaryCache.index_catbin_dir``).
+      ``TensorFoldHarvester.index_dump`` / ``BoundaryCache.index_safetensors_dir``).
     - By default (``allow_unverified_producer=False``) requires dump-time ``producer.json``
-      and verifies that the checkpoint, overlay, cut layer, and raw ``.catbin`` digests
-      recorded at dump time match this binding target.
+      (``catpt-dump-producer-v2``) and verifies that the checkpoint, overlay, cut layer,
+      and per-file ``.safetensors`` / ``.logits.safetensors`` digests recorded at dump time
+      match this binding target.
     - Passing ``allow_unverified_producer=True`` preserves deliberate compatibility with
-      historical/raw dumps lacking ``producer.json``, explicitly recording
-      ``producer_verified=False`` (``binding_mode='post_hoc_unverified'``) so post-hoc
-      metadata is never treated as verified dump-time producer provenance.
+      raw dumps lacking ``producer.json``, explicitly recording ``producer_verified=False``
+      (``binding_mode='post_hoc_unverified'``).
     """
     ex_data = json.loads(Path(examples_manifest).read_text(encoding="utf-8"))
     if not ex_data.get("prep_fingerprint"):
@@ -447,6 +450,13 @@ def bind_cat_cache(
     seq_hashes = ex_data.get("sequence_hashes")
     if not isinstance(seq_hashes, dict) or not seq_hashes:
         raise ValueError(f"{examples_manifest} does not contain 'sequence_hashes'; re-run prepare_dsv41_cat")
+
+    eff_model_dir = model_dir or ex_data.get("model_dir")
+    if not eff_model_dir:
+        raise ValueError(
+            "bind_cat_cache requires --model-dir (or model_dir recorded in examples_manifest.json) "
+            "to construct the canonical DeepSeek-V4.1 BoundarySpec"
+        )
 
     ckpt_prov = portable_checkpoint_provenance(model_dir) if model_dir else ex_data.get("checkpoint_provenance")
     recorded_ckpt = ex_data.get("checkpoint_provenance")
@@ -484,10 +494,13 @@ def bind_cat_cache(
     }
     if ex_data.get("preference_reference_context") == "clean":
         provenance["preference_reference_context"] = "clean"
-    cache = BoundaryCache(cache_dir)
-    manifest = cache.index_catbin_dir(
+    harvester = TensorFoldHarvester()
+    cache = harvester.index_dump(
+        cache_dir,
+        model_dir=eff_model_dir,
         cut_layer=int(cut_layer),
-        model_name=model_name or Path(str(model_dir or ex_data.get("model_dir", "deepseek-v41"))).name,
+        model_name=model_name or Path(str(eff_model_dir)).name,
+        kv_format=kv_format,
         provenance=provenance,
         run_fingerprint=run_fp,
         expected_sequences=seq_hashes,
@@ -495,9 +508,11 @@ def bind_cat_cache(
         expected_checkpoint_provenance=ckpt_prov,
         expected_overlay_provenance=ov_prov,
     )
+    manifest = cache.read_manifest()
     return {
         "cache_dir": str(Path(cache_dir).resolve()),
         "cut_layer": int(cut_layer),
+        "spec_sha256": manifest.get("spec_sha256"),
         "run_fingerprint": run_fp,
         "binding_mode": manifest.get("binding_mode"),
         "producer_verified": bool(manifest.get("producer_verified")),
@@ -507,7 +522,7 @@ def bind_cat_cache(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped CATBIN01/CATBIN02/CATBIN03 cache"
+        description="Prepare DeepSeek-V4.1 CAT dump manifest from harvested rollouts, or bind a dumped .safetensors cache"
     )
     ap.add_argument("--rollouts", default=None, help="Harvested rollouts JSONL (prepare mode)")
     ap.add_argument("--model-dir", default=None, help="Local model/tokenizer checkpoint directory")
@@ -531,10 +546,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--bind-cache",
         default=None,
-        help="Bind & verify an existing dumped CATBIN01/CATBIN02/CATBIN03 cache directory against --examples-manifest",
+        help="Bind & verify an existing dumped .safetensors boundary cache directory against --examples-manifest",
     )
     ap.add_argument("--examples-manifest", default=None, help="examples_manifest.json path for --bind-cache")
     ap.add_argument("--cut-layer", type=int, default=None, help="CAT cut layer for --bind-cache")
+    ap.add_argument(
+        "--kv-format",
+        choices=("fp8_bf16", "fp4"),
+        default="fp8_bf16",
+        help="BoundarySpec KV quantization format for --bind-cache (default: fp8_bf16)",
+    )
     ap.add_argument(
         "--allow-unverified-producer",
         action="store_true",
@@ -561,6 +582,7 @@ def main(argv: list[str] | None = None) -> None:
             cut_layer=args.cut_layer,
             model_dir=args.model_dir,
             overlay_file=args.overlay_file,
+            kv_format=args.kv_format,
             allow_unverified_producer=args.allow_unverified_producer,
         )
         print(json.dumps(summary, indent=2))

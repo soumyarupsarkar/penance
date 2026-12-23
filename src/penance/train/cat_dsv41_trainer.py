@@ -33,14 +33,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from safetensors.torch import load as load_safetensors_bytes
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
 from catpt.adapter import _is_recognized_peft_dir, inspect_peft_adapter
-from catpt.cache import BoundaryCache, CATBIN02_MAGIC, CATBIN03_MAGIC
-from catpt.models.dsv41_tail import DeepSeekV41Tail, SUPPORTED_SERVING_PROJECTIONS, fp4_unpack
+from catpt.cache import BoundaryCache, LOGITS_SUFFIX, _validate_rel_path
+from catpt.models.dsv41_tail import (
+    DeepSeekV41Config,
+    DeepSeekV41Tail,
+    SUPPORTED_SERVING_PROJECTIONS,
+    decode_dsv41_sample,
+)
 from catpt.parity import verify_adapter_delta_parity, verify_logit_parity
+from catpt.spec import BoundarySpec
 from penance.config import PenanceRecipeConfig
 from penance.train.prepare_dsv41_cat import (
     VALID_PREFERENCE_REFERENCE_CONTEXTS,
@@ -138,9 +145,10 @@ def validate_cat_run_binding(
                 "explicitly pass --allow-unbound-cache for legacy compatibility"
             )
         if cache.exists():
-            cache.validate_manifest(
+            cache.verify_manifest(
                 expected_cut_layer=cut_layer,
                 expected_sequences=seq_hashes or None,
+                require_producer_verified=False,
             )
         return None, seq_hashes
 
@@ -152,9 +160,10 @@ def validate_cat_run_binding(
     )
     if allow_unbound_cache:
         if cache.exists():
-            cache.validate_manifest(
+            cache.verify_manifest(
                 expected_cut_layer=cut_layer,
                 expected_sequences=seq_hashes or None,
+                require_producer_verified=False,
             )
         return None, seq_hashes
 
@@ -168,7 +177,7 @@ def validate_cat_run_binding(
         expected_prov["preference_reference_context"] = "clean"
     if live_ckpt is not None:
         expected_prov["checkpoint_provenance"] = live_ckpt
-    cache.validate_manifest(
+    cache.verify_manifest(
         expected_cut_layer=cut_layer,
         expected_run_fingerprint=expected_cache_fp,
         expected_provenance=expected_prov,
@@ -178,30 +187,23 @@ def validate_cat_run_binding(
     return expected_cache_fp, seq_hashes
 
 
-def _extract_boundary_tensors(
-    raw: dict[str, torch.Tensor], device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-    """Extract (h, pre, comp_kv, idx_k, cidx_init) from a loaded CATBIN01/02/03 sample dict."""
-    h = raw["h"].to(device=device, dtype=torch.bfloat16)
-    pre = raw["pre"].to(device=device, dtype=torch.float32)
-    if "comp_kv_prev" in raw:
-        comp_kv = raw["comp_kv_prev"].to(device=device, dtype=torch.bfloat16)
-        idx_k: torch.Tensor | None = None
-        cidx_init: torch.Tensor | None = raw["cidx_prev"].to(device=device, dtype=torch.long)
-        return h, pre, comp_kv, idx_k, cidx_init
-    if "comp_kv_20" in raw:
-        comp_kv = raw["comp_kv_20"].to(device=device, dtype=torch.bfloat16)
-    else:
-        comp_kv = fp4_unpack(
-            raw["comp_codes_20"].to(device), raw["comp_scales_20"].to(device), block=16, e4m3_scale=True
+def _resolve_tail_boundary_spec(cache: BoundaryCache, tail: DeepSeekV41Tail) -> BoundarySpec:
+    """Resolve and validate the cache's canonical DeepSeek-V4.1 BoundarySpec against ``tail``."""
+    cache_spec = cache.read_spec()
+    if cache_spec is None:
+        raise ValueError(
+            "BoundaryCache manifest is missing required 'boundary_spec'; "
+            "re-bind the cache with catpt >= 0.3.0"
         )
-    if "idx_k_20" in raw:
-        idx_k = raw["idx_k_20"].to(device=device, dtype=torch.bfloat16)
-    else:
-        idx_k = fp4_unpack(
-            raw["idx_codes_20"].to(device), raw["idx_scales_20"].to(device), block=32, e4m3_scale=False
-        )
-    return h, pre, comp_kv, idx_k, None
+    got_sha = cache_spec.spec_sha256()
+    if got_sha == tail.spec.spec_sha256():
+        return tail.spec
+    if got_sha == tail._decoded_spec.spec_sha256():
+        return tail._decoded_spec
+    raise ValueError(
+        f"BoundaryCache BoundarySpec mismatch for cut_layer={tail.cut_layer}, kv_format={tail.kv_format!r}: "
+        f"got schema={cache_spec.schema_id!r}, profile={cache_spec.numerical_profile!r}"
+    )
 
 
 def load_boundary_tensors(
@@ -209,20 +211,26 @@ def load_boundary_tensors(
     sample_id: str,
     device: torch.device,
     *,
+    cfg: DeepSeekV41Config,
+    expected_spec: BoundarySpec | None = None,
     expected_cut_layer: int | None = None,
     expected_run_fingerprint: str | None = None,
     expected_ids_sha256: str | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
-    """Load (h, pre, comp_kv, idx_k, cidx_init, input_ids) onto ``device``."""
-    t = cache.load_sample(
+    """Load and decode ``(h, pre, comp_kv, idx_k, cidx_init, input_ids)`` onto ``device`` without fetching logits."""
+    sample = cache.load_sample(
         sample_id,
+        include_reference=False,
+        expected_spec=expected_spec,
         expected_cut_layer=expected_cut_layer,
         expected_run_fingerprint=expected_run_fingerprint,
         expected_ids_sha256=expected_ids_sha256,
         device=device,
     )
-    h, pre, comp_kv, idx_k, cidx_init = _extract_boundary_tensors(t, device)
-    ids = t["input_ids"].to(device=device, dtype=torch.long)
+    h, pre, comp_kv, idx_k, cidx_init = decode_dsv41_sample(
+        sample, cfg, expected_spec=expected_spec, device=device
+    )
+    ids = sample.input_ids.to(device=device, dtype=torch.long)
     return h, pre, comp_kv, idx_k, cidx_init, ids
 
 
@@ -254,35 +262,32 @@ def _forward_kl(ref_logits: torch.Tensor, student_logits: torch.Tensor) -> torch
 
 
 def _resolve_kv_format(cache: BoundaryCache, kv_format: str) -> str:
-    if kv_format in ("fp4", "fp8_bf16"):
-        return kv_format
-    if kv_format != "auto":
+    """Resolve KV quantization format strictly from the cache's BoundarySpec (never silently defaulting to fp4)."""
+    if kv_format not in ("auto", "fp4", "fp8_bf16"):
         raise ValueError(f"Unsupported kv_format={kv_format!r}; expected 'auto', 'fp4', or 'fp8_bf16'")
-    if cache.exists():
-        fmts = {s.get("format") for s in cache.read_manifest().get("samples", []) if s.get("format")}
-        catbin_fmts = fmts & {"catbin01", "catbin02", "catbin03"}
-        if len(catbin_fmts) > 1:
-            raise ValueError(
-                f"Mixed CATBIN formats {sorted(catbin_fmts)} in BoundaryCache manifest; "
-                "all samples in a cache must share one format"
-            )
-        if "catbin02" in catbin_fmts or "catbin03" in catbin_fmts:
-            return "fp8_bf16"
-        return "fp4"
-    # Fallback for unindexed local caches (--allow-unbound-cache): sniff CATBIN magic bytes.
-    if cache._base_url is None and cache.root.is_dir():
-        found_magics: set[bytes] = set()
-        for search_dir in (cache.root, cache.root / "samples"):
-            if not search_dir.is_dir():
-                continue
-            for p in sorted(search_dir.glob("*.catbin"))[:8]:
-                with p.open("rb") as fh:
-                    found_magics.add(fh.read(8))
-        if len(found_magics) > 1:
-            raise ValueError(f"Mixed CATBIN magic headers {sorted(found_magics)!r} in unindexed cache {cache.root}")
-        if CATBIN02_MAGIC in found_magics or CATBIN03_MAGIC in found_magics:
-            return "fp8_bf16"
-    return "fp4"
+    if not cache.exists():
+        raise FileNotFoundError(
+            f"BoundaryCache at {cache.root} is missing manifest.json; index/bind the .safetensors cache first"
+        )
+    spec = cache.read_spec()
+    if spec is None:
+        raise ValueError(
+            f"BoundaryCache manifest at {cache.root} is missing 'boundary_spec'; "
+            "re-bind the cache with catpt >= 0.3.0"
+        )
+    spec_kv = spec.numerical_profile.get("kv_format")
+    if spec_kv not in ("fp4", "fp8_bf16"):
+        raise ValueError(
+            f"BoundaryCache BoundarySpec at {cache.root} has invalid numerical_profile.kv_format={spec_kv!r}; "
+            "expected 'fp8_bf16' or 'fp4'"
+        )
+    if kv_format == "auto":
+        return str(spec_kv)
+    if kv_format != str(spec_kv):
+        raise ValueError(
+            f"Explicit --kv-format={kv_format!r} disagrees with BoundaryCache spec kv_format={spec_kv!r}"
+        )
+    return kv_format
 
 
 def _validate_tail_inputs(
@@ -313,7 +318,7 @@ def _validate_tail_inputs(
                 f"Unexpected comp_kv_prev shape {tuple(comp_kv.shape)}; expected {(n_comp, c.head_dim)}"
             )
         if idx_k is not None:
-            raise ValueError(f"cut_layer={tail.cut_layer} (CATBIN03) does not accept precomputed idx_k")
+            raise ValueError(f"cut_layer={tail.cut_layer} (ratio-2 reuse) does not accept precomputed idx_k")
         if cidx_init is None or cidx_init.ndim != 2 or cidx_init.shape[0] != t or cidx_init.shape[1] > c.index_topk:
             raise ValueError(
                 f"Unexpected cidx_prev shape {None if cidx_init is None else tuple(cidx_init.shape)}; "
@@ -484,9 +489,11 @@ def run_parity_gate(
         return {"passed": True, "ep_participate_only": True}
 
     ref_logits_prod: dict[str, Any] | None = None
+    eff_spec: BoundarySpec | None = None
     try:
+        eff_spec = _resolve_tail_boundary_spec(cache, tail)
         if ref_logits_dir is not None:
-            # Validates JSON object + exact catpt-dump-producer-v1 format (rejects null / malformed JSON).
+            # Validates JSON object + exact catpt-dump-producer-v2 format (rejects null / malformed JSON).
             ref_logits_prod = BoundaryCache(ref_logits_dir).read_producer_metadata()
             if ref_logits_prod is None and require_ref_producer:
                 raise FileNotFoundError(
@@ -553,8 +560,11 @@ def run_parity_gate(
         for sid in sample_ids:
             try:
                 want_hash = expected_sequence_hashes.get(sid) if expected_sequence_hashes else None
-                raw = cache.load_sample(
+                sample = cache.load_sample(
                     sid,
+                    include_reference=True,
+                    require_reference=(ref_logits_dir is None),
+                    expected_spec=eff_spec,
                     expected_cut_layer=tail.cut_layer,
                     expected_run_fingerprint=expected_run_fingerprint,
                     expected_ids_sha256=want_hash,
@@ -564,13 +574,9 @@ def run_parity_gate(
                 if ref_logits_dir is not None:
                     # Always read and verify against the adapted ref_logits_dir producer (never skip
                     # adapted digest verification even if ref_logits_dir coincides with cache.root).
-                    lpath = Path(ref_logits_dir) / f"{sid}.logits.f32"
-                    raw_lbytes = lpath.read_bytes()
-                    want_lbytes = tail.cfg.vocab * 4
-                    if len(raw_lbytes) != want_lbytes:
-                        raise ValueError(
-                            f"Unexpected logits file size for {lpath}: got {len(raw_lbytes)}, expected {want_lbytes}"
-                        )
+                    ref_root = Path(ref_logits_dir)
+                    lpath: Path | None = None
+                    lrec: dict[str, Any] | None = None
                     if ref_logits_prod is not None:
                         lfiles = ref_logits_prod.get("logits_files")
                         if not isinstance(lfiles, dict) or sid not in lfiles or not isinstance(lfiles[sid], dict):
@@ -579,27 +585,56 @@ def run_parity_gate(
                                     f"Ref logits producer.json in {ref_logits_dir} is missing logits_files[{sid!r}]"
                                 )
                         else:
-                            want_lsha = lfiles[sid].get("sha256")
-                            if not isinstance(want_lsha, str) or not want_lsha:
-                                raise ValueError(
-                                    f"Ref logits producer.json in {ref_logits_dir} has empty sha256 for {sid!r}"
-                                )
-                            got_lsha = hashlib.sha256(raw_lbytes).hexdigest()
-                            if got_lsha != want_lsha:
-                                raise ValueError(
-                                    f"Ref logits SHA-256 mismatch for {sid!r} in {ref_logits_dir}: "
-                                    f"got {got_lsha[:12]}, expected {want_lsha[:12]}"
-                                )
-                    ref_t = torch.from_numpy(np.frombuffer(raw_lbytes, dtype=np.float32).copy()).to(device)
-                    if "ref_logits" in raw:
-                        base_ref_t = raw["ref_logits"]
+                            lrec = lfiles[sid]
+                            rel_l = lrec.get("file")
+                            if isinstance(rel_l, str) and rel_l:
+                                lpath = ref_root / _validate_rel_path(rel_l)
+                    if lpath is None:
+                        cand_root = ref_root / f"{sid}{LOGITS_SUFFIX}"
+                        cand_sub = ref_root / "samples" / f"{sid}{LOGITS_SUFFIX}"
+                        lpath = cand_root if cand_root.is_file() else cand_sub
+                    raw_lbytes = lpath.read_bytes()
+                    if lrec is not None:
+                        want_lsize = lrec.get("size")
+                        if want_lsize is not None and len(raw_lbytes) != int(want_lsize):
+                            raise ValueError(
+                                f"Ref logits size mismatch for {sid!r} in {ref_logits_dir}: "
+                                f"got {len(raw_lbytes)}, expected {int(want_lsize)}"
+                            )
+                        want_lsha = lrec.get("sha256")
+                        if not isinstance(want_lsha, str) or not want_lsha:
+                            raise ValueError(
+                                f"Ref logits producer.json in {ref_logits_dir} has empty sha256 for {sid!r}"
+                            )
+                        got_lsha = hashlib.sha256(raw_lbytes).hexdigest()
+                        if got_lsha != want_lsha:
+                            raise ValueError(
+                                f"Ref logits SHA-256 mismatch for {sid!r} in {ref_logits_dir}: "
+                                f"got {got_lsha[:12]}, expected {want_lsha[:12]}"
+                            )
+                    ltensors = load_safetensors_bytes(raw_lbytes)
+                    if "logits" not in ltensors:
+                        raise ValueError(f"Ref logits safetensors {lpath} missing required 'logits' tensor")
+                    ref_t = ltensors["logits"]
+                    if ref_t.dtype != torch.float32:
+                        raise ValueError(f"Ref logits in {lpath} must be float32, got {ref_t.dtype}")
+                    if ref_t.numel() != tail.cfg.vocab:
+                        raise ValueError(
+                            f"Unexpected ref logits element count in {lpath}: "
+                            f"got {ref_t.numel()}, expected vocab={tail.cfg.vocab}"
+                        )
+                    ref_t = ref_t.to(device)
+                    if sample.reference_logits is not None:
+                        base_ref_t = sample.reference_logits
                     else:
                         can_compute_delta = False
                 else:
-                    if "ref_logits" not in raw:
-                        raise ValueError(f"Parity sample {sid!r} missing 'ref_logits'")
-                    ref_t = raw["ref_logits"]
-                h, pre, comp_kv, idx_k, cidx_init = _extract_boundary_tensors(raw, device)
+                    if sample.reference_logits is None:
+                        raise ValueError(f"Parity sample {sid!r} missing reference logits")
+                    ref_t = sample.reference_logits
+                h, pre, comp_kv, idx_k, cidx_init = decode_dsv41_sample(
+                    sample, tail.cfg, expected_spec=eff_spec, device=device
+                )
                 _validate_tail_inputs(tail, h, pre, comp_kv, idx_k, cidx_init=cidx_init)
             except Exception:
                 if use_ep:
@@ -1509,6 +1544,8 @@ def train_cat_penance(
             cursor += 1
             return item
 
+        eff_spec = _resolve_tail_boundary_spec(cache, tail)
+
         def _load(
             sid: str,
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor]:
@@ -1516,6 +1553,8 @@ def train_cat_penance(
                 cache,
                 sid,
                 device,
+                cfg=tail.cfg,
+                expected_spec=eff_spec,
                 expected_cut_layer=cut_layer,
                 expected_run_fingerprint=run_fp_for_load,
                 expected_ids_sha256=seq_hashes.get(sid),
@@ -2072,7 +2111,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--kv-format",
         choices=("auto", "fp4", "fp8_bf16"),
         default="auto",
-        help="Tail KV/indexer quantization mode ('auto' picks fp8_bf16 for CATBIN02/CATBIN03 caches, fp4 otherwise)",
+        help="Tail KV/indexer quantization mode ('auto' reads numerical_profile.kv_format strictly from BoundarySpec)",
     )
     ap.add_argument("--parity-max-rel-l2", type=float, default=0.12)
     ap.add_argument("--skip-parity-gate", action="store_true")
@@ -2083,7 +2122,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Allow post-hoc bound caches lacking dump-time producer.json (while still enforcing run_fingerprint and sequence hashes)",
     )
     ap.add_argument("--eval-lora-parity", default=None, help="Load PEFT LoRA adapter directory and run parity check only")
-    ap.add_argument("--ref-logits-dir", default=None, help="Required dir with adapted {id}.logits.f32 for --eval-lora-parity")
+    ap.add_argument("--ref-logits-dir", default=None, help="Required dir with adapted {id}.logits.safetensors for --eval-lora-parity")
     ap.add_argument("--parity-manifest", default=None, help="Optional parity_sequences.jsonl path to bind manifest_sha256 in --eval-lora-parity")
     ap.add_argument(
         "--no-require-delta-parity",
