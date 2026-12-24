@@ -8,8 +8,6 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 ![Penance: Prompt-Injection Hardening Across Three MoE Architectures](assets/penance_hero_social.png)
 
-*Initial `v0.1–v0.3` cross-architecture overview (`Qwen4-35B`, `Inkling-2-Mini v0.3`, `DeepSeek-1017`); see updated `v0.4` scorecards for `Inkling-2-Mini` and `DeepSeek-V4.1-Flash-1214` below.*
-
 *Standard LoRAs train locally in ~2h on 1–2× NVIDIA DGX Spark with no external teacher model. Built on vanilla PyTorch, so it should work across NVIDIA CUDA, AMD ROCm, Intel, and Apple Silicon devices.*
 
 *For larger models that don't fit end-to-end in training memory, Penance uses **CAT-LoRA** ([`catpt`](https://github.com/soumyarupsarkar/catpt)) to cache frozen trunk activations once and fine-tune only the tail. Distributed training on clusters (DDP/FSDP2) is also supported.*
