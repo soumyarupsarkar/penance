@@ -63,9 +63,9 @@ cd DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks
 git checkout v1.5.0
 
 # 3. Drop the catpt PEFT serving patch into zig/patches-upstream/ and apply the LORA_OVERLAY hook to start.sh
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/9000-dsv41-lora-serving.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.3.0/patches/mia-1214/9000-dsv41-lora-serving.patch \
   -o zig/patches-upstream/9000-dsv41-lora-serving.patch
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/start-sh-lora-overlay.patch | git apply
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.3.0/patches/mia-1214/start-sh-lora-overlay.patch | git apply
 
 # 4. Serve Blackfrost 1214 + Penance LoRA (first run rebuilds & syncs the patched image to both Sparks)
 DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
@@ -91,9 +91,9 @@ hf download Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark --local-di
 git clone https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark.git
 cd DeepSeek-V4.1-Flash-1214-One-DGX-Spark
 git checkout b08c3201e943558f85cfce5b90d933b53051b542
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214-one-spark/9000-dsv41-lora-serving.patch \
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.3.0/patches/mia-1214-one-spark/9000-dsv41-lora-serving.patch \
   -o zig/patches-upstream/9000-dsv41-lora-serving.patch
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214-one-spark/start-sh-lora-overlay.patch | git apply
+curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.3.0/patches/mia-1214-one-spark/start-sh-lora-overlay.patch | git apply
 
 # 3. Serve Blackfrost 1214 (1.55 bpw) + Penance LoRA on one Spark
 DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart
