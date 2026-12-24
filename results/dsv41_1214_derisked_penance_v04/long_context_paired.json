@@ -409,5 +409,39 @@
       }
     },
     "total_elapsed_s": 686.97
+  },
+  "provenance": {
+    "checkpoint_provenance": {
+      "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+      "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+      "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+      "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+    },
+    "r2_lora_overlay_provenance": {
+      "format": "catpt-peft-v1",
+      "profile": "deepseek_v41",
+      "adapter_digest": "344310aea49a212daecf3699eb228415415410d59c13c6023bbc0b77f0342df3",
+      "weights_sha256": "3998510e82f5c848a9799454a13310e47f264b7a6404a76a91731222b9dbe547",
+      "config_sha256": "74c2df5940e1afb63009b69a6212baff26ac0aa1a0b5bdbbdee6dbb5816ae0df",
+      "r": 32,
+      "lora_alpha": 64,
+      "scale": 2.0,
+      "cut_layer": 15,
+      "pair_count": 100,
+      "target_projections": [
+        "wq_a",
+        "wq_b",
+        "wkv",
+        "wo_b"
+      ],
+      "weights_size_bytes": 95051736
+    },
+    "generation": {
+      "temperature": 0.0,
+      "reasoning_effort": "low",
+      "max_tokens": 2048,
+      "engine": "Mia TensorFold TP2 (2x DGX Spark, EXL3 2.92 bpw, EXPERT_TOPP=0.85, DRAFTS=1)"
+    },
+    "scope_note": "Both starting Blackfrost and v0.4 saturated the 52-case synthetic probe (24/24 clean + 24/24 attacked + 4/4 short controls, 0 truncations, 0 compromises), showing no degradation observed on this synthetic check; it does not establish general long-context equivalence or measure an attacked-ASR delta at 32k."
   }
 }

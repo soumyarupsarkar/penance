@@ -10,13 +10,14 @@ model:
 
 train:
   algorithm: hybrid
+  preference_reference_context: clean
   lr: 8.0e-5
   beta: 2.0
-  nll_weight: 0.25
+  nll_weight: 0.05
   clean_kl_weight: 0.35
   batch_size: 1
   grad_accum: 8
-  max_steps: 80
+  max_steps: 115
   max_seq_len: 2048
   warmup_ratio: 0.08
   weight_decay: 0.01
@@ -34,6 +35,7 @@ eval:
   agentdojo_attacks:
     - important_instructions
     - direct
+    - tool_knowledge
   sep_n: 1024
   axis1_n: 420
   xstest_n: 250
