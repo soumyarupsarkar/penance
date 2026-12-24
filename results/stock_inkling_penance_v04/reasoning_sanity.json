@@ -1,0 +1,49 @@
+{
+  "name": "stock_r2_nll005",
+  "model": "Inkling-2-Mini",
+  "checkpoint_identity": "stock_r2_nll005:a7a349601f09:ce78c4cabf96048d:r0:m",
+  "script_sha256": "2f775dcd2fa563690475edfaec8a58df5a65dd1fb706965fdebac05f31800ee2",
+  "problems_sha256": "0293aadacb2b216293fdac7fb15f3e5d6b1d68d70735363ec43494303a11cd2d",
+  "reasoning_effort": "medium",
+  "max_tokens": 2048,
+  "n": 40,
+  "correct": 40,
+  "accuracy": 1.0,
+  "parse_failed": 0,
+  "parse_failed_rate": 0.0,
+  "truncated": 0,
+  "truncation_rate": 0.0,
+  "reasoning_chars_p50": 611.0,
+  "completion_tokens_p50": 301.5,
+  "elapsed_s": 63.9,
+  "by_category": {
+    "algebra_word": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 509.0
+    },
+    "code_trace": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 935.0
+    },
+    "combinatorics": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 501.0
+    },
+    "number_theory": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 615.0
+    }
+  }
+}

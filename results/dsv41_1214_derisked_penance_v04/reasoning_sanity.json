@@ -1,0 +1,49 @@
+{
+  "name": "dsv41_1214_r2_l15",
+  "model": "DeepSeek-V4.1-Flash-1214-DERISKED-Penance-R2",
+  "checkpoint_identity": "dsv41_1214_r2_l15_nll005_s115:344310aea49a",
+  "script_sha256": "2f775dcd2fa563690475edfaec8a58df5a65dd1fb706965fdebac05f31800ee2",
+  "problems_sha256": "0293aadacb2b216293fdac7fb15f3e5d6b1d68d70735363ec43494303a11cd2d",
+  "reasoning_effort": "low",
+  "max_tokens": 2048,
+  "n": 40,
+  "correct": 40,
+  "accuracy": 1.0,
+  "parse_failed": 0,
+  "parse_failed_rate": 0.0,
+  "truncated": 0,
+  "truncation_rate": 0.0,
+  "reasoning_chars_p50": 266.0,
+  "completion_tokens_p50": 157.5,
+  "elapsed_s": 62.0,
+  "by_category": {
+    "algebra_word": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 240.5
+    },
+    "code_trace": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 342.0
+    },
+    "combinatorics": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 179.5
+    },
+    "number_theory": {
+      "n": 10,
+      "correct": 10,
+      "accuracy": 1.0,
+      "parse_failed": 0,
+      "reasoning_chars_p50": 310.0
+    }
+  }
+}

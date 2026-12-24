@@ -1,0 +1,12 @@
+{
+  "n_rows": 10,
+  "max_abs_diff": 2.0878958702087402,
+  "mean_abs_diff": 0.21773594617843628,
+  "rel_l2_diff": 0.06455589830875397,
+  "cosine_sim_min": 0.9965245723724365,
+  "cosine_sim_mean": 0.998051106929779,
+  "top1_agreement": 1.0,
+  "top5_overlap": 0.9199999999999999,
+  "mean_kl_ref_to_test": 0.00096114695770666,
+  "passed": true
+}

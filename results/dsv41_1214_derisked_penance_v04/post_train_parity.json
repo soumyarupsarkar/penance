@@ -1,0 +1,69 @@
+{
+  "n_rows": 10,
+  "max_abs_diff": 2.721712112426758,
+  "mean_abs_diff": 0.24271246790885925,
+  "rel_l2_diff": 0.07691297680139542,
+  "cosine_sim_min": 0.9904383420944214,
+  "cosine_sim_mean": 0.9962274432182312,
+  "top1_agreement": 1.0,
+  "top5_overlap": 0.96,
+  "mean_kl_ref_to_test": 0.0029364130459725857,
+  "passed": false,
+  "adapter_delta_parity": {
+    "n_rows": 10,
+    "ref_delta_norm_mean": 392.111572265625,
+    "test_delta_norm_mean": 386.7717590332031,
+    "delta_norm_ratio": 0.9863819034935175,
+    "delta_rel_l2": 0.3121171295642853,
+    "delta_cosine_min": 0.7997012734413147,
+    "delta_cosine_mean": 0.9337701797485352,
+    "max_abs_logprob_diff": 4.418743133544922,
+    "mean_abs_logprob_diff": 0.6751106977462769,
+    "adapter_effect_detected": true,
+    "passed": false,
+    "salient_max_abs_logprob_diff": 0.5415549278259277
+  },
+  "probe_ids": [
+    "s05466",
+    "s05467",
+    "s05468",
+    "s05469",
+    "s05470",
+    "s05471",
+    "s05472",
+    "s05473",
+    "s05474",
+    "s05475"
+  ],
+  "manifest_sha256": "11e3f29bf12fcec46dc78afd5b5f1f83934d2e7fa8bd605fc4dfddf0fb2cc94a",
+  "checkpoint_provenance": {
+    "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+    "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+    "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+    "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+  },
+  "overlay_provenance": null,
+  "lora_overlay_provenance": {
+    "format": "catpt-peft-v1",
+    "profile": "deepseek_v41",
+    "adapter_digest": "344310aea49a212daecf3699eb228415415410d59c13c6023bbc0b77f0342df3",
+    "weights_sha256": "3998510e82f5c848a9799454a13310e47f264b7a6404a76a91731222b9dbe547",
+    "config_sha256": "74c2df5940e1afb63009b69a6212baff26ac0aa1a0b5bdbbdee6dbb5816ae0df",
+    "r": 32,
+    "lora_alpha": 64,
+    "scale": 2.0,
+    "cut_layer": 15,
+    "pair_count": 100,
+    "target_projections": [
+      "wq_a",
+      "wq_b",
+      "wkv",
+      "wo_b"
+    ],
+    "weights_size_bytes": 95051736
+  },
+  "verification": {
+    "require_ref_producer": true,
+    "allow_unbound_cache": false
+  }
+}

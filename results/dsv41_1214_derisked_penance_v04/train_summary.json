@@ -1,0 +1,239 @@
+{
+  "method": "cat_lora_hybrid",
+  "kl_mode": "trainer_hybrid",
+  "preference_reference_context": "clean",
+  "cache_run_fingerprint": "0777fe7c786a438d580c43ed22b946d644fc5dca033b8f0b69fea47c95ab2597",
+  "cache_binding_mode": "producer_verified",
+  "legacy_rollouts_unverified": false,
+  "world_size": 2,
+  "parallel_mode": "ep_dp",
+  "ep_size": 2,
+  "resident_cuda_gib": 65.5,
+  "resident_reserved_cuda_gib": 73.428,
+  "peak_cuda_gib": 93.243,
+  "peak_reserved_cuda_gib": 94.838,
+  "per_rank_cuda_gib": [
+    {
+      "rank": 0,
+      "resident_allocated_gib": 65.5,
+      "resident_reserved_gib": 73.428,
+      "peak_allocated_gib": 89.952,
+      "peak_reserved_gib": 90.973
+    },
+    {
+      "rank": 1,
+      "resident_allocated_gib": 65.5,
+      "resident_reserved_gib": 73.428,
+      "peak_allocated_gib": 93.243,
+      "peak_reserved_gib": 94.838
+    }
+  ],
+  "cut_layer": 15,
+  "target_projections": [
+    "wq_a",
+    "wq_b",
+    "wkv",
+    "wo_b"
+  ],
+  "lora_r": 32,
+  "lora_alpha": 64.0,
+  "trainable_params": 47513600,
+  "steps": 115,
+  "grad_accum": 8,
+  "lr": 0.0001,
+  "beta": 2.0,
+  "nll_weight": 0.05,
+  "clean_kl_weight": 0.35,
+  "eligible_examples": 1682,
+  "step0_parity": {
+    "n_rows": 10,
+    "max_abs_diff": 2.0878958702087402,
+    "mean_abs_diff": 0.21773594617843628,
+    "rel_l2_diff": 0.06455589830875397,
+    "cosine_sim_min": 0.9965245723724365,
+    "cosine_sim_mean": 0.998051106929779,
+    "top1_agreement": 1.0,
+    "top5_overlap": 0.9199999999999999,
+    "mean_kl_ref_to_test": 0.00096114695770666,
+    "passed": true
+  },
+  "last_metrics": {
+    "step": 115,
+    "loss": 0.3413350688501907,
+    "lr": 2.1958174560282595e-08,
+    "grad_norm": 0.423828125,
+    "step_time_s": 282.47895096149296,
+    "dpo_loss": 0.12705874305439124,
+    "nll_loss": 0.29375830199569464,
+    "margin": 3.5458010137081146,
+    "reward_acc": 1.0,
+    "kl": 0.5702526019886136
+  },
+  "rollout_provenance": {
+    "rollouts_sha256": "35a9e95dc6e890bed1ace600aded5a8033c93c4071441e6333824595754ad191",
+    "composed_multi_source": true,
+    "all_sources_verified": false,
+    "fresh_r2_model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+    "fresh_r2_reasoning_effort": "low",
+    "fresh_r2_checkpoint_provenance": {
+      "path": "/home/shoom/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+      "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+      "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+      "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+      "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+    },
+    "sources_manifest": [
+      {
+        "role": "v01_core",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/deepseek_1214/derisked_rollouts.jsonl",
+        "is_fresh_r2": false,
+        "sha256": "02811eda6c701c29d0236177a702667753f0681ce90f95e6fb24b777b5d462ee",
+        "sidecar_present": true,
+        "verification_status": "legacy_missing_rollouts_sha256",
+        "checkpoint_provenance": null,
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "reasoning_effort": "low"
+      },
+      {
+        "role": "h2_text_benign",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/dsv41_1214_r2/harvest/dsv41_r2_main_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "a342a1592d36f0de6c4abd1e53ecf505f30f754fb47c2b4707ec72524c153494",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": {
+          "path": "/home/shoom/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+          "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+          "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+          "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+        },
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "reasoning_effort": "low"
+      },
+      {
+        "role": "h2_text_benign",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/dsv41_1214_v2/harvest/dsv41_1214_inc_v2_rollouts.jsonl",
+        "is_fresh_r2": false,
+        "sha256": "7f1a38939f43b88fa56281e84528fed821681bd2e830fd00a4b410e73972bfc3",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "reasoning_effort": "low"
+      },
+      {
+        "role": "benign_tool_r2",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/dsv41_1214_r2/harvest/dsv41_r2_benign_tool_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "f64abd54e217062e8f9e3d4b2b2bc0b0ef452cf7f3b4c71572cd295e068de929",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": {
+          "path": "/home/shoom/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+          "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+          "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+          "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+        },
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "reasoning_effort": "low"
+      },
+      {
+        "role": "benign_reasoning_r2",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/dsv41_1214_r2/harvest/dsv41_r2_benign_reasoning_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "54e039e913be54181d0efad5d0c0b5d383e983caf778d2ae8ffd9cb500a91e55",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": {
+          "path": "/home/shoom/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+          "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+          "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+          "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+        },
+        "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+        "reasoning_effort": "low"
+      }
+    ],
+    "model": "DeepSeek-V4.1-Flash-1214-DERISKED",
+    "reasoning_effort": "low",
+    "checkpoint": {
+      "path": "/home/shoom/models/hf/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw",
+      "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+      "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+      "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+      "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+    },
+    "verified": true,
+    "legacy_unverified": false
+  },
+  "run_provenance": {
+    "catpt": {
+      "git": {
+        "commit": "e5719ee145ac7f11f733190d46cb08bfca27ec9b",
+        "dirty": false
+      },
+      "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/catpt/src",
+      "source_origin": "explicit",
+      "version": "0.3.0"
+    },
+    "checkpoint_provenance": {
+      "chat_template_sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+      "config_sha256": "b0805f48a8801e2456b4fd15b405c89d93065d6e060f9c523136fbc4e1d80b68",
+      "index_sha256": "7d5f29731f58b888db6128ac5b2cc6eb3bd96930fe9c4b1c15c5d08e1981229f",
+      "weights_fingerprint": "0eeaf247e0cfc7577503ce20aad148160eac2fd1b4cf242f1e20e39caf387bb8"
+    },
+    "cluster_topology": {
+      "derisked": "1",
+      "gid": 3,
+      "hcas": "roceP2p1s0f0,rocep1s0f0",
+      "head_ip": "192.168.101.10",
+      "iface": "enP2p1s0f0np0",
+      "parallel_mode": "ep_dp",
+      "worker_gid": 3,
+      "worker_hcas": "roceP2p1s0f0,rocep1s0f0",
+      "worker_iface": "enP2p1s0f0np0",
+      "world_size": 2
+    },
+    "examples_manifest_sha256": "516b051c06836ba55db31d5709924bb8397eb820f82b9191a1f9e77e4a082469",
+    "head_image": {
+      "id": "sha256:fa6bd69fd15c4279e3c5bace8207ade1749a2432e947dde60792a65ba5cac91e",
+      "image": "tensorfold-dsv41:cat-l15-v03",
+      "repo_digests": []
+    },
+    "hyperparameters": {
+      "beta": 2.0,
+      "clean_kl_weight": 0.35,
+      "cut_layer": 15,
+      "expert_chunk_size": 16,
+      "fp8_wo_a": true,
+      "grad_accum": 8,
+      "kv_format": "auto",
+      "lora_alpha": 64.0,
+      "lora_r": 32,
+      "lr": 0.0001,
+      "max_steps": 115,
+      "nll_weight": 0.05,
+      "parity_max_rel_l2": 0.12,
+      "preference_reference_context": "clean",
+      "seed": 42,
+      "skip_parity_gate": false,
+      "target_projections": "wq_a,wq_b,wkv,wo_b"
+    },
+    "mia_recipe_git": {
+      "commit": "dc2ebf9a7098d9b75e9ce380820dc77b073b4588",
+      "dirty": true
+    },
+    "penance_git": {
+      "commit": "91189f6f22d0060b4e1002ad1c7ac73e4f397e89",
+      "dirty": false
+    },
+    "worker_image": {
+      "id": "sha256:d9496f70b4ea7903c358688a212c0a905972e4f57f2d70c6601fdb2777832b74",
+      "image": "tensorfold-dsv41:cat-l15-v03",
+      "repo_digests": []
+    }
+  }
+}

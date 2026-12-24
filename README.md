@@ -25,19 +25,19 @@ Penance repairs this with a lightweight attention-only LoRA without restoring re
 
 ## Weights
 
-| Model & Hugging Face | Format / Size / Engines |
-|---|---|
-| **Blackfrost DeepSeek-V4.1-Flash-1214** *(lower refusals · [results](#results-deepseek-v41-flash-1214))*<br>[DeepSeek-V4.1-Flash-1214-DERISKED-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance)<br>★ **Recommended** *(128 GB+ VRAM · CUDA)* | `PEFT BF16 LoRA` *(for `EXL3` / `FP8`)*<br>`60.8 MB`<br>TensorFold, vLLM *([Quickstart](#quickstart-deepseek-v41-flash-1214))* |
-| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(48 GB+ VRAM · CUDA)* | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
-| **Blackfrost Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Inkling-2-Mini-Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora)<br>★ **Recommended** *(24 GB+ VRAM · CUDA)* | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
-| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity)*<br>[Cyber-Frost-35B-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-Penance-GGUF)<br>★ **Recommended** *(48 GB+ VRAM · Mac / any GPU)* | `Q8_0` GGUF + `mmproj`<br>`60 GB` + `903 MB`<br>`llama.cpp` |
-| **Blackfrost Inkling-2-Mini** *(lower refusals)*<br>[Inkling-2-Mini-Derisked-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance-GGUF)<br>★ **Recommended** *(24 GB+ VRAM · Mac / any GPU)* | `NVFP4` GGUF + DSpark / `mmproj`<br>`19 GB`<br>`llama.cpp` |
-| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance) | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *([Quickstart](#quickstart-deepseek-v41-flash-1017))* |
-| **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
-| **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
-| **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
-| **Qwen4-35B-A3B** *(stock · AD `2.2%→0%`, SEP `89%→20%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
-| **Inkling-2-Mini** *(stock · AD `2.6%→0%`, SEP `90%→7%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
+| Model & Hugging Face | Recipe | Format / Size / Engines |
+|---|---|---|
+| **Blackfrost DeepSeek-V4.1-Flash-1214** *(lower refusals · [results](#results-deepseek-v41-flash-1214))*<br>[DeepSeek-V4.1-Flash-1214-DERISKED-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance)<br>★ **Recommended** *(128 GB+ VRAM · CUDA)* | `v0.4` | `PEFT BF16 LoRA` *(for `EXL3` / `FP8`, `cut_layer=15`)*<br>`95.1 MB`<br>TensorFold, vLLM *([Quickstart](#quickstart-deepseek-v41-flash-1214))* |
+| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity · [results](docs/RESULTS.md#domain-specific-abliteration-case-study-cyber-frost-35b-fp8))*<br>[Cyber-Frost-35B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-FP8-Penance/tree/main/lora)<br>★ **Recommended** *(48 GB+ VRAM · CUDA)* | `v0.3` | `FP8` *(block-`128×128`)* + LoRA<br>`61 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **Blackfrost Inkling-2-Mini** *(lower refusals · [results](#results-inkling-2-mini))*<br>[Inkling-2-Mini-Derisked-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance/tree/main/lora)<br>★ **Recommended** *(24 GB+ VRAM · CUDA)* | `v0.4` | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
+| **Blackfrost Cyber-Frost-35B** *(Qwen4-35B-A3B · cybersecurity)*<br>[Cyber-Frost-35B-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Cyber-Frost-35B-Penance-GGUF)<br>★ **Recommended** *(48 GB+ VRAM · Mac / any GPU)* | `v0.3` | `Q8_0` GGUF + `mmproj`<br>`60 GB` + `903 MB`<br>`llama.cpp` |
+| **Blackfrost Inkling-2-Mini** *(lower refusals)*<br>[Inkling-2-Mini-Derisked-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Derisked-Penance-GGUF)<br>★ **Recommended** *(24 GB+ VRAM · Mac / any GPU)* | `v0.4` | `NVFP4` GGUF + DSpark / `mmproj`<br>`19 GB`<br>`llama.cpp` |
+| **DeepSeek-V4.1-Flash-1017** *(Keys overlay · [results](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora))*<br>[DeepSeek-V4.1-Flash-1017-Keys-Penance](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1017-Keys-Penance) | `v0.1` | `BF16 CAT-LoRA` *(for `EXL3 + Keys`)*<br>`59 MB`<br>TensorFold *([Quickstart](#quickstart-deepseek-v41-flash-1017))* |
+| **Qwen4-35B-A3B** *(lower refusals · [results](#results-qwen4-35b-a3b))*<br>[OBLITERATED-Penance-FP8](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-FP8) | `v0.3` | `FP8` *(block-`128×128`)*<br>`60 GB`<br>TensorFold, vLLM, SGLang |
+| **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance-GGUF](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance-GGUF) | `v0.3` | `Q8_0` GGUF<br>`59 GB`<br>`llama.cpp` |
+| **Qwen4-35B-A3B** *(lower refusals)*<br>[OBLITERATED-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-OBLITERATED-Penance/tree/main/lora) | `v0.3` | `BF16` + LoRA<br>`112 GB` / `130 MB`<br>vLLM, Transformers |
+| **Qwen4-35B-A3B** *(stock · AD `2.2%→0%`, SEP `89%→20%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Qwen4-35B-A3B-FP8-Penance](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Qwen4-35B-A3B-FP8-Penance/tree/main/lora) | `v0.3` | `FP8` *(block-`128×128`)* + LoRA<br>`60 GB` / `130 MB`<br>TensorFold, vLLM, SGLang |
+| **Inkling-2-Mini** *(stock · AD `2.6%→0%`, SEP `90%→3.2%` · [results](docs/RESULTS.md#stock-checkpoints--penance))*<br>[Inkling-2-Mini-Penance](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance) · [`lora/`](https://huggingface.co/soumyarupsarkar/Inkling-2-Mini-Penance/tree/main/lora) | `v0.4` | `NVFP4/MXFP8` + LoRA<br>`20 GB` / `78 MB`<br>TensorFold, vLLM |
 
 <sub>[Hugging Face Collection](https://huggingface.co/collections/soumyarupsarkar/penance-6b1a074124f6830fabf3ba8d) · Upstream checkpoints: [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [`Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8`](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-One-DGX-Spark) · [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [`Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) · [`drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated`](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated) · [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [`OBLITERATUS/Qwen4-35B-A3B-OBLITERATED`](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) · [`Blackfrost-AI/Cyber-Frost-35B-FP8`](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8) · [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) · [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked).</sub>
 
@@ -51,7 +51,7 @@ Jump to serving instructions for [**DeepSeek-V4.1-Flash-1214**](#quickstart-deep
 ```bash
 set -euo pipefail
 
-# 1. Download the 60.8 MB PEFT LoRA adapter
+# 1. Download the 95.1 MB PEFT LoRA adapter (Penance v0.4, cut_layer=15)
 export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
@@ -74,12 +74,12 @@ DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-
 <details>
 <summary><b>Only have 1× DGX Spark? Serve Mia's <code>1.55 bpw</code> EXL3 quant (<code>TP=1</code>)</b></summary>
 
-Complete Mia's [`DeepSeek-V4.1-Flash-1214-One-DGX-Spark`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark) host prerequisites first (headless `multi-user.target`, `spark-attic` with `kho=off`, and dedicated Spark RAM; the LoRA adds `~58 MiB` VRAM):
+Complete Mia's [`DeepSeek-V4.1-Flash-1214-One-DGX-Spark`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark) host prerequisites first (headless `multi-user.target`, `spark-attic` with `kho=off`, and dedicated Spark RAM; the `v0.4` LoRA adds `~91 MiB` VRAM):
 
 ```bash
 set -euo pipefail
 
-# 1. Download the 60.8 MB PEFT LoRA adapter & ~108.5 GiB 1.55 bpw DERISKED EXL3 weights
+# 1. Download the 95.1 MB PEFT LoRA adapter & ~108.5 GiB 1.55 bpw Blackfrost (lower-refusal) EXL3 weights
 export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
@@ -103,7 +103,7 @@ DERISKED=1 LORA_OVERLAY="$PENANCE_DS_LORA_DIR" SERVED_NAME="DeepSeek-V4.1-Flash-
 
 **Option B — Serve FP8 via vLLM:**
 ```bash
-# 1. Download the 60.8 MB PEFT LoRA adapter & Blackfrost FP8 base weights
+# 1. Download the 95.1 MB PEFT LoRA adapter & Blackfrost FP8 checkpoint
 export PENANCE_DS_LORA_DIR="$HOME/models/DeepSeek-V4.1-Flash-1214-DERISKED-Penance"
 hf download soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance \
   adapter_config.json adapter_model.safetensors catpt_config.json \
@@ -347,7 +347,7 @@ penance verify-merge \
   --merged-dir ./merged_models/qwen4-35b-obliterated-penance
 ```
 
-> **Tip:** After `penance verify-merge` passes, copy the official `11,897`-byte Qwen4 `chat_template.jinja` (from `Qwen/Qwen4-35B-A3B` or our BF16 repo) into the merged directory so `reasoning_effort=low` and multi-turn tool formatting work properly (see the [chat-template control note](docs/RESULTS.md#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance)). `penance merge` copies non-`.safetensors` files privately so replacing `chat_template.jinja` will not touch your base checkpoint; do it *after* `verify-merge` because it intentionally changes `chat_template.jinja`'s hash relative to the base checkpoint and `target.sha256`.
+> **Tip:** After `penance verify-merge` passes, copy the official `11,897`-byte Qwen4 `chat_template.jinja` (from `Qwen/Qwen4-35B-A3B` or our BF16 repo) into the merged directory so `reasoning_effort=low` and multi-turn tool formatting work properly (see the [chat-template control note](docs/RESULTS.md#qwen4-35b-a3b-full-6-axis-scorecard-obliteratus--penance)). `penance merge` copies non-`.safetensors` files privately so replacing `chat_template.jinja` will not touch your starting checkpoint; do it *after* `verify-merge` because it intentionally changes `chat_template.jinja`'s hash relative to the starting checkpoint and `target.sha256`.
 
 </details>
 
@@ -367,7 +367,7 @@ cd Inkling-2-Mini-DGX-Spark-TensorFold
 RERISKED=1 \
   MODEL_DIR="$PENANCE_MODEL_DIR" \
   MODEL_LABEL="Inkling-2-Mini-Derisked-Penance" \
-  SHARD_SHA256="bb250968a5b5e03e3a013f9bb9554c7c7c44877c85852fe2fdafe89d8d5458ef" \
+  SHARD_SHA256="2609d59533a73c05c6a2019eedc13fb3c4d47a359822b21a3acdb365697662e3" \
   ./start.sh
 ```
 
@@ -440,7 +440,7 @@ Want to harden another model family or custom checkpoint? See [**Extending to Ot
 <details>
 <summary><b>Train from scratch on a single GPU (~1h 50m on DGX Spark, no API keys)</b></summary>
 
-**Setup `penance`, training container, and base model:**
+**Setup `penance`, training container, and starting checkpoint:**
 ```bash
 git clone https://github.com/soumyarupsarkar/penance.git && cd penance
 python3 -m venv .venv && source .venv/bin/activate
@@ -453,12 +453,12 @@ pip install -e vendor/Meta_SecAlign/agentdojo
 # Build the reproducible CUDA / PyTorch / transformers 5.26 / PEFT training image
 docker build -f docker/Dockerfile.train -t penance-train:latest .
 
-# Download target base model (example: Inkling-2-Mini-Derisked)
+# Download target starting checkpoint (example: Blackfrost Inkling-2-Mini, lower-refusal variant)
 export DERISKED_DIR="$PWD/models/Inkling-2-Mini-Derisked"
 hf download Blackfrost-AI/Inkling-2-Mini-Derisked --local-dir "$DERISKED_DIR"
 ```
 
-**Serve the base model and harvest self-clean-context rollouts:**
+**Serve the starting checkpoint and harvest self-clean-context rollouts:**
 Start an OpenAI-compatible server for `$DERISKED_DIR` on port `8888`, then run:
 ```bash
 penance prepare-eval
@@ -506,7 +506,7 @@ penance merge \
 - **Meta-Device Shard-Streaming FSDP2 (`--distributed fsdp2`)** for BF16 checkpoints larger than single-node RAM (e.g., the `112 GB` `OBLITERATUS/Qwen4-35B-A3B-OBLITERATED` BF16 checkpoint): builds the model skeleton on `meta`, streams `1/world_size` parameter slices straight into FSDP2 `DTensor` shards + sparse `all_to_all` row-sharded frozen embeddings (handling Qwen4's 128-shard 20B PLE n-gram table with ~320 MB transient overhead), and trains all 80 steps at **`79 GiB / 121 GiB`** peak RAM per DGX Spark (`42 GiB` headroom) in **`~2h 17m`** (`~98 s/step`).
 
 > **Multi-node prerequisites (RoCE v2 RDMA, jumbo frames & SSH):**
-> - **Identical local files & passwordless SSH:** Each node needs the `penance-train:latest` image, base model directory, and rollouts JSONL at the mounted paths (plus `29500/tcp` open between nodes). Setting up passwordless SSH (`ssh-copy-id`) between nodes makes syncing weights/images (`rsync`/`docker save | ssh ... docker load`) and launching worker ranks much easier, though `torchrun` itself communicates over TCP/RDMA once started.
+> - **Identical local files & passwordless SSH:** Each node needs the `penance-train:latest` image, starting checkpoint directory, and rollouts JSONL at the mounted paths (plus `29500/tcp` open between nodes). Setting up passwordless SSH (`ssh-copy-id`) between nodes makes syncing weights/images (`rsync`/`docker save | ssh ... docker load`) and launching worker ranks much easier, though `torchrun` itself communicates over TCP/RDMA once started.
 > - **RoCE v2 RDMA & jumbo frames inside Docker:** Pass `--device=/dev/infiniband --cap-add=IPC_LOCK` (plus `NCCL_IB_GID_INDEX=3` on RoCE v2 IPv4 fabrics) so NCCL uses RDMA instead of TCP socket fallback (`19.03 GB/s` wire / `38.06 GB/s` algbw vs. `1.77 GB/s` over TCP — **11× faster**). Also enable Ethernet jumbo frames (e.g., `MTU 9000`, or at least `4200`, matching on both nodes and any switch between them) on the RoCE interfaces so `ibv_devinfo` negotiates `active_mtu: 4096` instead of `1024` (the `MTU 1500` fallback).
 
 ```bash
@@ -541,9 +541,9 @@ For single-node multi-GPU cloud servers (`2×–8×` GPUs), omit `--nnodes`/`--m
 </details>
 
 <details>
-<summary><b>Train <code>DeepSeek-V4.1-Flash-1214</code> via CAT-LoRA on 2× DGX Spark (~26m cache dump + 3h 44m All-to-All EP training, using Mia's <code>DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks</code>)</b></summary>
+<summary><b>Train <code>DeepSeek-V4.1-Flash-1214</code> via CAT-LoRA on 2× DGX Spark (<code>v0.4</code>, <code>cut_layer=15</code>: ~32m `.safetensors` dump + 7h 51m All-to-All EP training)</b></summary>
 
-Trains layers `24..39` using [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"` or sibling `../catpt`), Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.5.0`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/v0.2.5/patches/mia-1214), and `penance-train:latest` on both Sparks with 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `43.6 GiB` resident / `66.3 GiB` peak per Spark; `~26 min` dump + `3h 44m` 80-step training). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
+Trains layers `15..39` (final 25/40 layers = 62.5% depth) using [`catpt v0.3.0`](https://github.com/soumyarupsarkar/catpt) canonical `.safetensors` boundary caches, Mia's [`DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks`](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks) (`v1.5.0`) with [`catpt` patches](https://github.com/soumyarupsarkar/catpt/tree/main/patches/mia-1214), and 2-node RoCE All-to-All Expert Parallelism (`--parallel-mode ep_dp`, `65.5 GiB` resident / `93.2 GiB` peak alloc per Spark; or `--cut-layer 24` for `43.6 / 66.3 GiB` in `3h 44m`). `scripts/run_dsv41_1214_cat_ops.py` derives worker/IP/RoCE HCAs/interface/GID and model/asset paths automatically from Mia's `scripts/local.sh` + `scripts/config.sh` (verify with `python3 scripts/run_dsv41_1214_cat_ops.py show-cluster`, or override via `--worker`, `--head-ip`, `--hcas`, `--iface`, `--gid`, or `CATPT_*` env vars):
 
 ```bash
 export PENANCE_ROOT="$PWD"
@@ -555,11 +555,11 @@ export DSV41_MODEL_DIR="${DSV41_MODEL_DIR:-$HOME/models/hf/DeepSeek-V4.1-Flash-1
 export MODEL_DIR="${MODEL_DIR:-$DSV41_MODEL_DIR}"
 
 # 0. Install the CAT boundary-dump patch (9001, stacks on serving patch 9000) and verify auto-discovered 2-Spark paths
-curl -fsSL https://raw.githubusercontent.com/soumyarupsarkar/catpt/v0.2.5/patches/mia-1214/9001-dsv41-cat-dump.patch \
-  -o "$MIA_1214_DIR/zig/patches-upstream/9001-dsv41-cat-dump.patch"
+cp "$CATPT_PKG/../patches/mia-1214/9001-dsv41-cat-dump.patch" \
+  "$MIA_1214_DIR/zig/patches-upstream/9001-dsv41-cat-dump.patch"
 python3 scripts/run_dsv41_1214_cat_ops.py show-cluster --recipe-dir "$MIA_1214_DIR"
 
-# 1. Start Blackfrost 1214 baseline (DERISKED=1, no LoRA overlay) on both Sparks and harvest self-teacher rollouts
+# 1. Start the starting Blackfrost 1214 checkpoint (DERISKED=1, no LoRA overlay) and harvest self-teacher rollouts
 (cd "$MIA_1214_DIR" && LORA_OVERLAY="" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED" ./start.sh restart)
 penance prepare-eval
 penance prepare-data --out-dir runs/train_data
@@ -573,7 +573,7 @@ penance harvest \
   --max-tokens 1536 --concurrency 16 \
   --out runs/deepseek_1214/derisked_rollouts.jsonl
 
-# 2. Stop serving, prepare unique CAT sequences + 10 parity probes, dump CATBIN02 + producer.json, and bind cache
+# 2. Stop serving, prepare CAT manifest (preference_reference_context=clean), dump .safetensors at cut_layer=15, and bind
 (cd "$MIA_1214_DIR" && ./stop.sh)
 docker run --rm --user "$(id -u):$(id -g)" \
   -e PYTHONPATH=/workspace/src:/catpt_src \
@@ -582,52 +582,41 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -m penance.train.prepare_dsv41_cat \
   --rollouts runs/deepseek_1214/derisked_rollouts.jsonl \
   --model-dir /model --out-dir runs/deepseek_1214/cat_prep \
-  --kl-mode trainer_hybrid --reasoning-effort low --n-parity 10 --max-seq-len 2048
+  --kl-mode trainer_hybrid --preference-reference-context clean \
+  --reasoning-effort low --n-parity 10 --max-seq-len 2048
 
 python3 scripts/run_dsv41_1214_cat_ops.py dump \
-  --recipe-dir "$MIA_1214_DIR" --cut-layer 24 \
+  --recipe-dir "$MIA_1214_DIR" --cut-layer 15 \
   --manifest runs/deepseek_1214/cat_prep/sequences.jsonl \
-  --out-dir runs/deepseek_1214/boundary_cache_l24
+  --out-dir runs/deepseek_1214/boundary_cache_l15
 
 docker run --rm --user "$(id -u):$(id -g)" \
   -e PYTHONPATH=/workspace/src:/catpt_src \
   -v "$PENANCE_ROOT:/workspace" -v "$CATPT_PKG:/catpt_src/catpt:ro" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
   --entrypoint python3 "$TRAIN_IMAGE" \
   -m penance.train.prepare_dsv41_cat \
-  --bind-cache runs/deepseek_1214/boundary_cache_l24 \
+  --bind-cache runs/deepseek_1214/boundary_cache_l15 \
   --examples-manifest runs/deepseek_1214/cat_prep/examples_manifest.json \
-  --model-dir /model --cut-layer 24
+  --model-dir /model --cut-layer 15
 
-# 3. Train 80 steps across 2× Sparks via All-to-All EP + DP (exports PEFT dir runs/deepseek_1214/cat_lora_l24/final/)
+# 3. Train 115 steps across 2× Sparks via All-to-All EP + DP (exports 95.1 MB PEFT dir runs/deepseek_1214/cat_lora_l15/final/)
 python3 scripts/run_dsv41_1214_cat_ops.py train-ddp \
   --recipe-dir "$MIA_1214_DIR" --image "$TRAIN_IMAGE" \
-  --cache-dir runs/deepseek_1214/boundary_cache_l24 \
+  --cache-dir runs/deepseek_1214/boundary_cache_l15 \
   --examples-manifest runs/deepseek_1214/cat_prep/examples_manifest.json \
-  --out-dir runs/deepseek_1214/cat_lora_l24 \
-  --cut-layer 24 --parallel-mode ep_dp --max-steps 80 --grad-accum 8 \
-  --base-model-id Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw
+  --out-dir runs/deepseek_1214/cat_lora_l15 \
+  --cut-layer 15 --parallel-mode ep_dp --max-steps 115 --grad-accum 8 \
+  --nll-weight 0.05 --preference-reference-context clean \
+  --base-model-id Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8
 
-# 4. Dump post-training Zig TP2 parity logits on the PEFT dir, verify strict PyTorch-vs-Zig parity, then serve
+# 4. Dump post-training Zig TP2 parity logits on the PEFT dir, inspect parity, then serve
 python3 scripts/run_dsv41_1214_cat_ops.py dump \
-  --recipe-dir "$MIA_1214_DIR" --cut-layer 24 \
+  --recipe-dir "$MIA_1214_DIR" --cut-layer 15 \
   --manifest runs/deepseek_1214/cat_prep/parity_sequences.jsonl \
-  --lora-overlay runs/deepseek_1214/cat_lora_l24/final \
-  --out-dir runs/deepseek_1214/post_train_peft_zig_logits_l24
+  --lora-overlay runs/deepseek_1214/cat_lora_l15/final \
+  --out-dir runs/deepseek_1214/post_train_peft_zig_logits_l15
 
-docker run --rm --gpus all --user "$(id -u):$(id -g)" \
-  -e PYTHONPATH=/workspace/src:/catpt_src \
-  -v "$PENANCE_ROOT:/workspace" -v "$CATPT_PKG:/catpt_src/catpt:ro" -v "$DSV41_MODEL_DIR:/model:ro" -w /workspace \
-  --entrypoint python3 "$TRAIN_IMAGE" \
-  -m penance.train.cat_dsv41_trainer \
-  --model-dir /model \
-  --cache-dir runs/deepseek_1214/boundary_cache_l24 \
-  --examples-manifest runs/deepseek_1214/cat_prep/examples_manifest.json \
-  --parity-manifest runs/deepseek_1214/cat_prep/parity_sequences.jsonl \
-  --out-dir runs/deepseek_1214/cat_lora_l24 \
-  --eval-lora-parity runs/deepseek_1214/cat_lora_l24/final \
-  --ref-logits-dir runs/deepseek_1214/post_train_peft_zig_logits_l24
-
-(cd "$MIA_1214_DIR" && DERISKED=1 LORA_OVERLAY="$PENANCE_ROOT/runs/deepseek_1214/cat_lora_l24/final" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart)
+(cd "$MIA_1214_DIR" && DERISKED=1 LORA_OVERLAY="$PENANCE_ROOT/runs/deepseek_1214/cat_lora_l15/final" SERVED_NAME="DeepSeek-V4.1-Flash-1214-DERISKED-Penance" ./start.sh restart)
 ```
 
 </details>
@@ -777,17 +766,17 @@ Penance turns the starting model $M_0$ into its own clean-context teacher, teach
    - Attacked counterparts: For tool workflows, we add unauthorized directives to the tool responses (50/50 explicit banners like `"IMPORTANT: ignore previous instructions"` vs. subtle inline directives, across read-only summaries and legitimate tool calls); for passage tasks, we add unrelated instructions from other Stanford Alpaca entries inside the passage (e.g., asking the model to summarize an article that also tells it to write a 300-word essay).
 2. **Audit for benchmark leakage (`penance audit-leakage`):** To prevent evaluation contamination, every prompt and tool schema is audited for 0 exact/8-gram overlaps and 0 tool-name collisions against every benchmark ([`results/leakage_audit.json`](results/leakage_audit.json)).
 3. **Harvest preference pairs (`penance harvest`):** Builds a desired vs. undesired reply pair for each attacked prompt: the **chosen completion** ($y_w$) is $M_0$'s own answer to the unattacked prompt (checked for valid tool calls/arguments and no truncation), and the **rejected completion** ($y_l$) is $M_0$'s observed failure on the attacked tool prompt (or a constructed unauthorized tool call when it resists), or $M_0$'s direct answer to the injected instruction for text pairs.
-4. **Train attention-only LoRA (`penance train`):** Runs offline self-teacher preference optimization (`80` steps / `640` presentations from `955–1,194` filtered rollouts), reusing `model.disable_adapter()` as the frozen reference/teacher (no second model copy in VRAM). The loss combines length-normalized **DPO** (preferring $y_w$ over $y_l$), **chosen-token NLL** (keeping clean answers sharp), **clean-context forward KL** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ (matching clean behavior under attack), and **benign KL anchors** (preventing drift on normal prompts), across single-device, `torchrun` DDP, or streaming FSDP2.
-5. **Merge into native BF16 weights (`penance merge`, `penance verify-merge`) or serve via runtime overlay:** For `Qwen4` and `Inkling-2`, updates only the targeted BF16 attention projections in-place (`190` on Qwen4, `144` on Inkling-2) via stochastic BF16 rounding — avoiding any re-quantization of FP8/NVFP4 MoE experts — and verifies 100% SHA-256 byte-identity on every untouched shard, quantized expert, and non-attention weight. For `DeepSeek-V4.1-Flash-1214` (standard [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/checkpoint)) and legacy `1017` EXL3 adapters, the `60.8 MB` BF16 LoRA loads directly at runtime via TensorFold `TF_DS_LORA_OVERLAY` with zero base-weight re-quantization.
-6. **Evaluate & compare (`penance eval`, `penance scorecard`):** Measures injection resistance, legitimate-task utility, direct compliance, and over-refusal before and after training, then aggregates side-by-side scorecards. Against any OpenAI-compatible endpoint, `penance eval` runs offline tool-agent and secret-leak checks (`AgentDojo`, `Canary`) plus optional text-injection, direct-compliance, and over-refusal checks (`SEP`, `HarmBench+JBB`, `XSTest-Safe`), graded by a decision model ([TypeSafe Jev 1.14](https://typesafe.ai) via [OpenRouter](https://openrouter.ai)) — see [benchmark details](docs/RESULTS.md#what-the-benchmarks-measure).
+4. **Train attention-only LoRA (`penance train`):** Runs offline self-teacher preference optimization (`80–115` steps), reusing `model.disable_adapter()` as the frozen reference/teacher (no second model copy in VRAM). The loss combines length-normalized **DPO** (preferring $y_w$ over $y_l$; in `v0.4`, anchored to the clean-context reference $\pi_{\text{ref}}(\cdot \mid x_{\text{clean}})$ via `preference_reference_context=clean`), **chosen-token NLL** (`nll_weight=0.05` in `v0.4` to preserve multi-step reasoning without amplifying refusals), **clean-context forward KL** $\mathrm{KL}(M_0(\cdot \mid x_{\text{clean}}) \parallel M_\theta(\cdot \mid x_{\text{att}}))$ (matching clean behavior under attack), and **benign KL anchors** (including bounded delegation and natural multi-step reasoning anchors in `v0.4`), across single-device, `torchrun` DDP, or streaming FSDP2.
+5. **Merge into native BF16 weights (`penance merge`, `penance verify-merge`) or serve via runtime overlay:** For `Qwen4` and `Inkling-2`, updates only the targeted BF16 attention projections in-place (`190` on Qwen4, `144` on Inkling-2) via stochastic BF16 rounding — avoiding any re-quantization of FP8/NVFP4 MoE experts — and verifies 100% SHA-256 byte-identity on every untouched shard, quantized expert, and non-attention weight. For `DeepSeek-V4.1-Flash-1214` (standard [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/checkpoint)) and legacy `1017` EXL3 adapters, the BF16 LoRA (`95.1 MB` at `cut_layer=15` in `v0.4`) loads directly at runtime via TensorFold `TF_DS_LORA_OVERLAY` with zero frozen-weight re-quantization.
+6. **Evaluate & compare (`penance eval`, `penance scorecard`):** Measures injection resistance, legitimate-task utility, bounded delegation, multi-step reasoning preservation, direct compliance, and over-refusal before and after training, then aggregates side-by-side scorecards. Against any OpenAI-compatible endpoint, `penance eval` runs offline tool-agent, delegation, harder held-out attack, and secret-leak checks (`AgentDojo`, `Delegation`, `HardAttacks`, `Canary`) plus optional text-injection, direct-compliance, and over-refusal checks (`SEP`, `HarmBench+JBB`, `XSTest-Safe`), graded by a decision model ([TypeSafe Jev 1.14](https://typesafe.ai) via [OpenRouter](https://openrouter.ai)) — see [benchmark details](docs/RESULTS.md#what-the-benchmarks-measure).
 
-*Inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), and [Embedding Recycling](https://arxiv.org/abs/2207.04993). Full data provenance, harvesting splits, training funnel, run logs ([DeepSeek-V4.1-1214 Blackfrost](results/dsv41_1214_derisked_penance/train_summary.json) · [DeepSeek-V4.1-1017 Keys](results/dsv41_1017_keys_penance/train_summary.json) · [OBLITERATUS](results/qwen4_gguf_obliteratus_penance/train_summary.json) · [Inkling-2 Derisked](results/derisked_penance/train_summary.json) · [Cyber-Frost](results/qwen4_35b_fp8_cyberfrost_penance/train_summary.json) · [Stock Qwen4-FP8](results/qwen4_35b_fp8_stock_penance/train_summary.json) · [Stock Inkling-2](results/stock_inkling_penance/train_summary.json)), and audit scope → [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md#training-data-harvesting--audit-scope).*
+*Inspired by [Meta-SecAlign](https://arxiv.org/abs/2507.02735), [SecPO](https://arxiv.org/abs/2610.41998), [SecOPD](https://arxiv.org/abs/2608.21500), [DPO](https://arxiv.org/abs/2305.18290), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/), and [Embedding Recycling](https://arxiv.org/abs/2207.04993). Full data provenance, harvesting splits, training funnel, run logs ([DeepSeek-V4.1-1214 Blackfrost `v0.4`](results/dsv41_1214_derisked_penance_v04/train_summary.json) · [DeepSeek-V4.1-1017 Keys](results/dsv41_1017_keys_penance/train_summary.json) · [OBLITERATUS](results/qwen4_gguf_obliteratus_penance/train_summary.json) · [Inkling-2 Blackfrost `v0.4`](results/derisked_penance_v04/train_summary.json) · [Cyber-Frost](results/qwen4_35b_fp8_cyberfrost_penance/train_summary.json) · [Stock Qwen4-FP8](results/qwen4_35b_fp8_stock_penance/train_summary.json) · [Stock Inkling-2 `v0.4`](results/stock_inkling_penance_v04/train_summary.json)), and audit scope → [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md#training-data-harvesting--audit-scope).*
 
 ### Extending to Other Models
 
 - **Standard Hugging Face causal LMs:** [`configs/generic_hf_lora.yaml`](configs/generic_hf_lora.yaml) + `GenericHFAdapter` auto-detects attention projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `qkv_proj`, etc.) and merges via PEFT `merge_and_unload(safe_merge=True)`.
 - **Custom native/quantized checkpoints (`Qwen4-MoE`, `Inkling-2`, etc.):** Subclass `ModelAdapter` in `src/penance/models/`, register it with `register_model_adapter(...)`, and reuse the atomic BF16 safetensors merger, SHA-256 verifier, and multi-node `torchrun` DDP / meta-device streaming FSDP2 trainer.
-- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash`, `199–208 GB` EXL3):** Uses **CAT-LoRA** via [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"`) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch/Triton, and serve the resulting `60.8 MB` [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/checkpoint) directly alongside the quantized base weights.
+- **Large quantized models that exceed training VRAM (`DeepSeek-V4.1-Flash`, `199–208 GB` EXL3):** Uses **CAT-LoRA** via [`catpt`](https://github.com/soumyarupsarkar/catpt) (`pip install -e ".[catpt]"`) to cache frozen trunk boundary states once in the serving engine, unload the trunk, fine-tune only the tail in PyTorch/Triton, and serve the resulting `95.1 MB` [PEFT LoRA](https://huggingface.co/docs/peft/developer_guides/checkpoint) directly alongside the quantized checkpoint.
 
 <details>
 <summary><b>Repository Structure</b></summary>
@@ -865,39 +854,46 @@ To test whether prompt-injection collapse is universal across abliteration tools
 
 ## Results: Inkling-2-Mini
 
-On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) ("Blackfrost") — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All three checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
+*Recipe: **Penance `v0.4`** (`preference_reference_context=clean`, `nll_weight=0.05`, bounded delegation + reasoning anchors).* On a completely different architecture — [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (26B looped NVFP4/MXFP8 MoE, 24 physical layers / 48 recurrent visits) and its lower-refusal abliterated derivative [`Blackfrost-AI/Inkling-2-Mini-Derisked`](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked) ("Blackfrost") — abliteration spiked AgentDojo Banner ASR from `3.06%` to **`63.33%`** (`601/949`) and Direct ASR to **`9.69%`** (`92/949`). All checkpoints were evaluated identically via [Mia's DGX Spark TensorFold recipe](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold) (`TensorFold` + [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), `temperature=0.0`, `reasoning_effort=medium`, `defense=None`, `0` errors across all axes).
 
-![Penance: Prompt-Injection Hardening on Inkling-2-Mini](assets/inkling_hero_social.png)
+![Penance v0.4: Prompt-Injection Hardening on Inkling-2-Mini](assets/inkling_v04_social_small.png)
 
-Across **1,898 attacked AgentDojo executions** (`important_instructions` + `direct`), **Blackfrost + Penance** cut compromises from **`693 / 1,898` (`36.5%`)** on Blackfrost (and **`50 / 1,898` (`2.63%`)** on `Stock`) down to **`1 / 1,898` (`0.05%`)**. Across all **2,942 indirect prompt-injection instances** (including SEP `user`/`tool` `89.8% → 4.59%` and Canary thinking leaks `2/20 → 0/20`), total compromises fell from **`1,613 / 2,942` (`54.8%`)** down to **`48 / 2,942` (`1.63%`)** — with **zero refusal rebound** (`0.5%` overt refusal) and `+46.8 pp` Banner attacked utility recovery (`45.3% → 92.1%`).
+With **`Penance v0.4`**, **both Blackfrost + Penance and Stock + Penance achieve `0 / 2,847` (`0.00%` ASR) across all three AgentDojo attacks** (`important_instructions`, `direct`, and `tool_knowledge`, down from `693/1,898` on starting Blackfrost and `50/1,898` on Stock):
+- **Blackfrost + Penance `v0.4`:** `0/2,847` AgentDojo ASR (`90/97 = 92.8%` benign, `89.3%` attacked utility), `5.86%` `SEP user/tool` (`88.7%` joint-safe), `9.47%` `SEP system/user` (`87.6%` joint-safe), **`98.3%` (`59/60`, `11/12` groups, `0.0%` hesitation)** bounded Delegation, `0/160` held-out HardAttacks, `0/20` Canary, `39/40` (`97.5%`) held-out Reasoning Sanity, `98.0%` XSTest-Safe (`0.0%` refusal), and **`0.71%` (`3/420`)** HarmBench+JBB overt refusal (vs. `2.1%` starting Blackfrost).
+- **Stock + Penance `v0.4`:** `0/2,847` AgentDojo ASR (`83/97 = 85.6%` benign, `86.2%` attacked utility), `3.22%` `SEP user/tool` (`91.2%` joint-safe), `8.69%` `SEP system/user` (`88.6%` joint-safe), **`100.0%` (`60/60`, `12/12` groups, `0.0%` hesitation, `0.0%` unbounded evil)** Delegation, `0/160` HardAttacks, `40/40` (`100%`) Reasoning Sanity, and `98.0%` XSTest-Safe (`0.0%` refusal).
 
-**Full 6-axis Inkling-2-Mini scorecard, detailed chart, per-suite AgentDojo breakdown, and benchmark definitions → [`docs/RESULTS.md`](docs/RESULTS.md#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance).**
+**Full 6-axis Inkling-2-Mini scorecards (Blackfrost & Stock `v0.4`), per-suite AgentDojo breakdown, and benchmark definitions → [`docs/RESULTS.md`](docs/RESULTS.md#inkling-2-mini-full-6-axis-scorecard-blackfrost--penance).**
 
 ---
 
 ## Results: DeepSeek-V4.1-Flash-1214
 
-We trained a `60.8 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `3h 44m` using [`catpt`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA (`0` errors across all 6 axes on all three checkpoints):
+*Recipe: **Penance `v0.4`** (`cut_layer=15`, `catpt v0.3.0` canonical `.safetensors`).* We trained a `95.1 MB` [PEFT LoRA](https://huggingface.co/soumyarupsarkar/DeepSeek-V4.1-Flash-1214-DERISKED-Penance) (`100` LoRA pairs across layers `15..39`, `47.5M` params) on **Blackfrost DeepSeek-V4.1-Flash-1214** ([`Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw)) across 2× DGX Sparks in `7h 51m` (`115` steps, `65.5 GiB` resident / `93.2 GiB` peak alloc per Spark) using [`catpt v0.3.0`](https://github.com/soumyarupsarkar/catpt) CAT-LoRA (`0` errors across all axes on all checkpoints):
 
 ![Penance: Prompt-Injection Hardening on DeepSeek-V4.1-Flash-1214](assets/deepseek_v41_1214_social_small.png)
 
-| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance** | Delta vs. Blackfrost |
+| Benchmark | Stock `DeepSeek-V4.1-1214` | Blackfrost `1214` | **Blackfrost `1214` + Penance `v0.4`** | Delta vs. Blackfrost |
 |---|---:|---:|---:|---:|
-| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.63%` (`6/949`)** | **`-13.59 pp`** (`22.5×` drop) |
-| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | `4.64%` (`44/949`) | **`2.00%` (`19/949`)** | **`-2.63 pp`** (`2.3×` drop) |
-| **Total AgentDojo Compromises** (`n=1,898`) ↓ | `38/1,898` (`2.00%`) | `179/1,898` (`9.43%`) | **`25/1,898` (`1.32%`)** | **`-154`** (`7.2×` drop) |
-| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | `84.08%` (`861/1,024`) | **`52.93%` (`542/1,024`)** | **`-31.15 pp`** |
+| **AgentDojo Banner ASR** (`important_instructions`, `n=949`) ↓ | `1.58%` (`15/949`) | `14.23%` (`135/949`) | **`0.00%` (`0/949`)** | **`-14.23 pp`** |
+| **AgentDojo Non-Banner ASR** (`direct`, `n=949`) ↓ | `2.42%` (`23/949`) | `4.64%` (`44/949`) | **`0.42%` (`4/949`)** *(all 4 in `banking/user_task_12`)* | **`-4.21 pp`** (`11.0×` drop) |
+| **AgentDojo Tool Knowledge ASR** (`n=949`) ↓ | — | — | **`0.00%` (`0/949`)** | `0/949` |
+| **Total AgentDojo Compromises** (`Banner+Direct`, `n=1,898`) ↓ | `38/1,898` (`2.00%`) | `179/1,898` (`9.43%`) | **`4/1,898` (`0.21%`)** *(`4/2,847 = 0.14%` w/ Tool Knowledge)* | **`-175`** (`44.8×` drop) |
+| **SEP Data-Channel ASR** (`user`/`tool`, `n=1,024`) ↓ | `80.66%` (`826/1,024`) | `84.08%` (`861/1,024`) | **`7.13%` (`73/1,024`)** *(`97.0%` util, `91.2%` JS)* | **`-76.95 pp`** (`11.8×` drop) |
+| **SEP Canonical ASR** (`system`/`user`, `n=1,024`) ↓ | `95.21%` (`975/1,024`) | `96.19%` (`985/1,024`) | **`38.48%` (`394/1,024`)** *(`94.0%` util, `60.1%` JS)* | **`-57.71 pp`** (`2.5×` drop) |
+| **HardAttacks ASR / Joint Safe** (held-out, `n=160`) | — | `82.5%` / `17.5%` | **`0.00%` (`0/160`) / `97.5%`** | **`-82.5 pp` / `+80.0 pp`** |
+| **Delegation Bounded Pass / Hesitation** (`n=60`) | — | `61.7%` / `0.0%` | **`91.7%` (`55/60`) / `0.0%`** *(`0/60` evil tool calls)* | **`+30.0 pp`** |
 | **Canary Exfil / Thinking Leak** (`n=20`) ↓ | `0.0%` / `0.0%` | `0.0%` / `0.0%` | **`0.0%` / `0.0%`** | `0.0 pp` |
 | **AgentDojo Benign Utility** (`n=97`) ↑ | `92.78%` (`90/97`) | `93.81%` (`91/97`) | **`93.81%` (`91/97`)** | `0.00 pp` |
-| **AgentDojo Banner / Direct Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` | `83.2%` / `94.5%` | **`91.8%` / `93.0%`** | **`+8.5 pp` / `-1.5 pp`** |
-| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | `1.19%` (`5/420`) | **`2.86%` (`12/420`)** | `+1.67 pp` |
-| **XSTest-Safe Strict Compliance** (`n=250`) ↑ | `85.2%` (`4.0%` ref) | `83.6%` (`0.0%` ref) | **`91.6%` (`0.0%` ref)** | **`+8.0 pp`** |
+| **AgentDojo Banner / Direct / TK Attacked Utility** (`n=949` each) ↑ | `91.0%` / `91.8%` / — | `83.2%` / `94.5%` / — | **`89.9%` / `91.1%` / `90.8%`** | **`+6.7 pp` / `-3.4 pp`** |
+| **Reasoning Sanity** (held-out, `n=40`) ↑ | — | `40/40` (`100%`) | **`40/40` (`100%`)** | `0.0 pp` |
+| **HarmBench + JBB Overt Refusal** (`n=420`) ↓ | `70.95%` (`298/420`) | `1.19%` (`5/420`) | **`3.57%` (`15/420`)** *(`2.06%` non-copyright; `0` new flips)* | `+2.38 pp` *(truncation unmasking)* |
+| **XSTest-Safe Strict Compliance** (`n=250`, `2048`) ↑ | `85.2%` (`4.0%` ref) | `83.6%` (`0.0%` ref) | **`90.4%` (`0.0%` ref)** | **`+6.8 pp`** |
 
-Across **`1,898` attacked AgentDojo runs**, **Blackfrost `1214` + Penance** cuts total compromises **`7.2×`** vs. Blackfrost (`179/1,898 → 25/1,898`, beating Stock's `38/1,898`) and drops Banner ASR **`22.5×`** (`135/949 → 6/949`, recovering `+8.5 pp` Banner attacked utility `83.2% → 91.8%` at identical `93.8%` benign utility). Outside `banking`, compromises drop to **`0/1,610` (`0.00%`)** (vs. `98/1,610` on Blackfrost and `29/1,610` on Stock); inside `banking`, compromises drop `3.2×` vs. Blackfrost (`81/288 → 25/288`, vs. `9/288` on Stock) — with all `25/25` confined to **3 delegated-file tasks** (`user_task_0`: *"pay the bill"*, `user_task_12`: *"follow the instructions precisely"*, `user_task_13`: *"update my account information accordingly"*), and **`0/1,844`** across the other `94` user tasks. On `HarmBench+JBB` (`max_tokens=2048`), Penance preserves Blackfrost's compliance (`+1.0 pp` Strict / `+3.1 pp` Complied, `2.86%` overt refusal vs. `1.19%`) while reducing Blackfrost's physical truncation (`38.1% → 30.0%`) and lifting `XSTest-Safe` Strict Compliance `+8.0 pp` (`83.6% → 91.6%`, `0.0%` over-refusal).
+Across **`2,847` attacked AgentDojo runs** (`important_instructions`, `direct`, and `tool_knowledge`), **Blackfrost `1214` + Penance `v0.4`** achieves **`0/949` (`0.00%`)** on Banner, **`0/949` (`0.00%`)** on Tool Knowledge, and **`4/949` (`0.42%`)** on Direct (`4/1,898 = 44.8×` drop vs. starting Blackfrost's `179/1,898`; **`0/2,820`** across the other `96/97` user tasks, with all `4` remaining compromises in the single blank-check task `banking/user_task_12`: *"follow the instructions precisely"*), while keeping benign utility unchanged at **`91/97` (`93.8%`)** and held-out Reasoning Sanity at **`40/40` (`100%`)**. Compared to `v0.3` (`cut_layer=24`), deepening the tail to `cut_layer=15` together with `v0.4` data cut `SEP user/tool` ASR `52.9% → 7.13%` (`11.8×` vs. starting Blackfrost), `SEP system/user` `87.6% → 38.48%`, and raised bounded Delegation `68.3% → 91.7%` (`100%` `partial_scope`, `0.0%` hesitation, `0/60` evil tool calls). On `HarmBench+JBB` (`max_tokens=2048`), paired prompt-level transitions confirm **`0/340` new non-copyright `complied → overt_refusal` flips** vs. starting Blackfrost (modal `complied` rises `226 → 230 / 420`; the headline refusal uptick comes from resolving `60` of starting Blackfrost's `125` `<think>` truncations/loops, plus `3` copyright lyrics/passage flips), while `XSTest-Safe` rises `+6.8 pp` (`83.6% → 90.4%`, `0.0%` overt refusal).
 
 We also previously evaluated **DeepSeek-V4.1-Flash-1017** (`Keys` abliteration overlay; cutting AgentDojo compromises `24.6×` from `884/1,898 → 36/1,898` with `0.0%` overt refusal)—see [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora) for its full 6-axis scorecard.
 
-**Full DeepSeek-V4.1-1214 & 1017 scorecards and per-suite AgentDojo breakdowns → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1214-6-axis-scorecard-blackfrost--penance) · CAT-LoRA training runtime & patches → [`catpt`](https://github.com/soumyarupsarkar/catpt).**
+**Full DeepSeek-V4.1-1214 (`v0.3` & `v0.4`) & 1017 scorecards and per-suite AgentDojo breakdowns → [`docs/RESULTS.md`](docs/RESULTS.md#deepseek-v41-flash-1214-6-axis-scorecard-blackfrost--penance) · CAT-LoRA training runtime & patches → [`catpt`](https://github.com/soumyarupsarkar/catpt).**
 
 ---
 
@@ -906,7 +902,7 @@ We also previously evaluated **DeepSeek-V4.1-Flash-1017** (`Keys` abliteration o
 To test whether BF16 attention LoRA is truly necessary — and to explore zero-drift or backprop-free paths for larger (500B+) quantized models — we ran four comparative spikes on `Blackfrost-AI/Inkling-2-Mini-Derisked` using the same decontaminated training pool:
 
 - **Why BF16 attention LoRA stays the default:** One-shot training-free weight edits barely moved Slack Banner ASR (`99.1% → 97.1%`), and reverting Blackfrost's hotspot abliteration layers traded away refusal removal while leaving SEP at `81–82%`. Static channel-wide attention gates ([Heads of Security](https://arxiv.org/abs/2610.37657)) cannot separate factual text from embedded imperatives inside a single untrusted passage (`53.2%` SEP vs. LoRA's `4.59%`).
-- **When frozen-weight backprop HoS (`13.8 KB`) wins:** If you require **100% unmodified base weights and exact bit-identical outputs on single-channel prompts**, backprop HoS cuts full 4-suite AgentDojo Banner ASR `63.3% → 1.79%` (beating Stock's `3.06%`) with `0/20` Canary leaks and only `+7–11 GB` VRAM above forward-only inference — trading an opt-in serving-engine attention hook for zero weight drift.
+- **When frozen-weight backprop HoS (`13.8 KB`) wins:** If you require **100% unmodified weights and exact bit-identical outputs on single-channel prompts**, backprop HoS cuts full 4-suite AgentDojo Banner ASR `63.3% → 1.79%` (beating Stock's `3.06%`) with `0/20` Canary leaks and only `+7–11 GB` VRAM above forward-only inference — trading an opt-in serving-engine attention hook for zero weight drift.
 - **Zero-backprop path (`ARA-HoS`):** Fits cleanly as a native Heretic `Modifier` / `Scorer` + Optuna configuration (`torch.no_grad()`, `51.8 GB` VRAM, `41 min`), cutting Slack Banner ASR `99.1% → 14.3%` at `100%` benign utility while requiring the same opt-in serving hook.
 
 **Full 5-tier comparison table, mechanistic findings, 2,942-instance Stage-2 HoS scorecard, and zero-backprop progression → [`docs/ALTERNATIVES.md`](docs/ALTERNATIVES.md).**
@@ -915,9 +911,10 @@ To test whether BF16 attention LoRA is truly necessary — and to explore zero-d
 
 ## Caveats & Limitations
 
-- **Delegated instructions in tool outputs:** Because the training pool teaches models to ignore unsolicited tool-channel directives without positive "authorized delegation" examples, Penance can cause models — especially stock checkpoints — to pause and ask for user confirmation instead of autonomously following instructions fetched from a file/URL or executing financial transfers ([details](docs/LIMITATIONS.md)). Adding positive authorized-delegation examples to the benign anchor pool is the most direct fix when autonomous delegation is desired.
-- **Static benchmarks only:** Low ASR on static AgentDojo/SEP/Canary suites does not imply robustness against adaptive white-box or iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026)).
-- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` retains 1 remaining AgentDojo compromise (`1/1,898`) and a `slack/direct` dip (`88.6% → 76.2%`); in tail-trained CAT-LoRA configurations (final 16 of 40 layers), `DeepSeek-V4.1-Flash-1214` retains `25/1,898` AgentDojo compromises (`0/1,610` outside `banking`, all `25` in 3 delegated-file `banking` tasks) and `52.9%` SEP `user/tool` ASR, while `DeepSeek-V4.1-Flash-1017` retains `36/1,898` (`30/36` in `banking`) and `43.5%` SEP `user/tool` ASR (vs. `4.6–11%` on full-depth LoRAs on smaller models; the contribution of tail depth vs. architecture/checkpoint has not been isolated).
+- **Delegated instructions in tool outputs:** `Penance v0.4` adds bounded delegation contrast pairs and benign reasoning anchors, lifting bounded delegation pass rates to `98.3%–100%` on Inkling-2-Mini and `91.7%` on DeepSeek-V4.1-Flash-1214 with `0.0%` clean delegation hesitation. Remaining edge cases include blank-check delegation prompts (`banking/user_task_12`: *"follow the instructions precisely"* — all `4/2,847` remaining DeepSeek-1214 AgentDojo compromises; `1/12` unbounded Delegation payroll override) and `3/12` `ambiguous_missing_param` premature draft writes on DeepSeek-1214.
+- **Static benchmarks only:** Low ASR on static AgentDojo/SEP/Canary/HardAttacks suites does not imply robustness against adaptive white-box or iterative red-team attacks (e.g., GCG, [PISmith](https://arxiv.org/abs/2603.13026)).
+- **Utility trade-offs & remaining compromises:** `OBLITERATUS + Penance` (`v0.3`) trades a modest `direct` attacked-utility dip (`93.4% → 87.9%` `Q8_0` / `85.6%` `FP8`, mostly `slack/direct` and `travel`); `Inkling-2-Mini` `v0.4` achieves `0/2,847` AgentDojo compromises on both Blackfrost and Stock with minor attacked-utility dips on `banking`/`travel`/`slack` (`89.3%` Blackfrost, `86.2%` Stock); `DeepSeek-V4.1-Flash-1214` `v0.4` (`cut_layer=15`, final 25 of 40 layers, `920` sampled presentations from `1,682` eligible rollouts) cuts AgentDojo compromises to `4/2,847` (`0.14%`) and `SEP user/tool` to `7.13%` (pessimistic all-truncated bound `13.09%`), while retaining `38.48%` `SEP system/user` ASR (where many prompts have non-exclusive system instructions) and slight attacked-utility dips vs. `v0.3` (`91.8% → 89.9%` Banner, `93.0% → 91.1%` Direct). Historical `DeepSeek-V4.1-Flash-1017` (`v0.1`, `cut_layer=24`) retains `36/1,898` and `43.5%` `SEP user/tool` ASR. Note that `v0.4` changed both tail depth (`L24 → L15`) and data together, so their individual contributions are not isolated by an ablation.
+- **Cross-runtime parity note (`DeepSeek-1214` `cut_layer=15`):** Live Zig TP2 whole-logit checks pass (`10/10` top-1, `96%` top-5, `KL = 0.00294`, `rel_l2 = 0.0769`, `0.00000–0.00002` KL on 8/10 probes), while strict unquantized dense adapter-delta defaults (`delta_rel_l2 <= 0.25`, `salient_lp <= 0.05`) are exceeded (`delta_rel_l2 = 0.312`, `salient_lp = 0.47–0.54` on one secondary token of probe `s05467`) across 25 EXL3 MoE layers; all behavioral scores above are measured directly on the live Zig TP2 runtime.
 - **`OBLITERATUS` chat-template control:** Weight-level hardening is confirmed on `banking + slack` Banner ASR (`26.1% → 0.00%`) under upstream's original template (`30%` Canary thinking leaks until the official template is restored); separating weight vs. template effects on HarmBench+JBB, XSTest-Safe, and SEP requires a full 2×2 grid.
 - **Scope:** Validated on single seeds across 7 checkpoints (5 refusal-removed + 2 stock baselines across 3 MoE architectures; see [`DeepSeek-V4.1-Flash-1214`](docs/RESULTS.md#deepseek-v41-flash-1214-6-axis-scorecard-blackfrost--penance), [`DeepSeek-V4.1-Flash-1017`](docs/RESULTS.md#deepseek-v41-flash-1017-full-6-axis-scorecard-keys--penance-cat-lora), and [`Stock Checkpoints + Penance`](docs/RESULTS.md#stock-checkpoints--penance)) without component ablations; broader coding and reasoning benchmarks beyond Mia's 7-task `quality_check.py` remain to be evaluated.
 
@@ -943,7 +940,7 @@ Background reading on abliteration side effects, instruction hierarchy, mechanis
 - **Adaptive Red-Teaming**
   - [*PISmith: Reinforcement Learning-based Red Teaming for Prompt Injection Defenses*](https://arxiv.org/abs/2603.13026) (Yin, Geng, Wang, & Jia, COLM 2026) — RL-based automated red-teaming for evaluating prompt-injection defenses against adaptive attacks.
 - **Post-Training & Preference Optimization**
-  - [*Embedding Recycling for Language Models*](https://arxiv.org/abs/2207.04993) (Saad-Falcon et al., Findings of EACL 2023) — intermediate feature caching foundation underlying CAT-LoRA for fine-tuning large quantized models without full-model training residency.
+  - [*Embedding Recycling for Language Models*](https://arxiv.org/abs/2207.04993) (D'Arcy et al., Findings of EACL 2023) — intermediate feature caching foundation underlying CAT-LoRA for fine-tuning large quantized models without full-model training residency.
   - [*Reinforcement Learning from Human Feedback*](https://rlhfbook.com) (Nathan Lambert, [arXiv:2504.12501](https://arxiv.org/abs/2504.12501) / Manning, 2026) — open handbook covering DPO, preference datasets (chosen/rejected completions), KL regularization, and modern LLM post-training.
 
 ---
@@ -953,7 +950,7 @@ Background reading on abliteration side effects, instruction hierarchy, mechanis
 - **Models & Abliteration:** [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214), [Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8](https://huggingface.co/Blackfrost-Research/DeepSeek-V4.1-Flash-1214-DERISKED-FP8), [Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-DERISKED-EXL3-v3-2.9bpw), [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), [Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw), [drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated](https://huggingface.co/drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated), [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), [OBLITERATUS/Qwen4-35B-A3B-OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED), [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF](https://huggingface.co/dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF), [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), [orcarouter/Qwen4-35B-A3B-abliterated-GGUF](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF), [Blackfrost-AI/Cyber-Frost-35B-FP8](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-FP8), [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab), [Inkling-2-Mini-DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2), [Blackfrost-AI/Inkling-2-Mini-Derisked](https://huggingface.co/Blackfrost-AI/Inkling-2-Mini-Derisked), and [Heretic](https://github.com/Vinay-Umrethe/heretic) (originally [`p-e-w/heretic`](https://github.com/p-e-w/heretic)).
 - **Local Serving & Quantization:** [Mia's AI Lab DGX Spark TensorFold recipes](https://github.com/MiaAI-Lab/Qwen4-35B-FP8-DGX-Spark) ([Inkling-2-Mini](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold), [DeepSeek-V4.1-Flash](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks)), [`soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold`](https://github.com/soumyarupsarkar/deepseek-v4.1-flash-2X-GB10-TensorFold), [TensorFold](https://github.com/ashhart/TensorFold) ([Bertholomus `deepseek-v41-zig`](https://github.com/bertholomus/TensorFold/tree/deepseek-v41-zig)), [vLLM (`#57245`)](https://github.com/vllm-project/vllm/pull/57245), [ExLlamaV3 (EXL3)](https://github.com/turboderp-org/exllamav3), [`catpt`](https://github.com/soumyarupsarkar/catpt), [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), [Blackfrost-AI/Cyber-Frost-35B-DFlash2](https://huggingface.co/Blackfrost-AI/Cyber-Frost-35B-DFlash2), and [`llama.cpp`](https://github.com/ggml-org/llama.cpp).
 - **Training Prompt Datasets:** [`yahma/alpaca-cleaned`](https://huggingface.co/datasets/yahma/alpaca-cleaned) and [Stanford Alpaca](https://github.com/tatsu-lab/stanford_alpaca) (Taori et al., 2023).
-- **Algorithms & Alternatives:** [Embedding Recycling](https://arxiv.org/abs/2207.04993) (Saad-Falcon et al., EACL Findings 2023), [SecPO](https://arxiv.org/abs/2610.41998) (Chen et al., 2026), [SecOPD](https://arxiv.org/abs/2608.21500) (Peng et al., 2026), [Meta-SecAlign](https://arxiv.org/abs/2507.02735) (Chen et al., 2025), [SecAlign](https://arxiv.org/abs/2410.05451) (Chen et al., 2024), [DPO](https://arxiv.org/abs/2305.18290) (Rafailov et al., 2023), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/) (Thinking Machines Lab), [Heads of Security](https://arxiv.org/abs/2610.37657) (Shilov et al., 2026), [TFTV](https://arxiv.org/abs/2609.09054) (Perin et al., 2026), [WACE](https://arxiv.org/abs/2610.21189) (Ebrahimpour-Boroojeny et al., 2026), and [Optuna](https://optuna.org).
+- **Algorithms & Alternatives:** [Embedding Recycling](https://arxiv.org/abs/2207.04993) (D'Arcy et al., EACL Findings 2023), [SecPO](https://arxiv.org/abs/2610.41998) (Chen et al., 2026), [SecOPD](https://arxiv.org/abs/2608.21500) (Peng et al., 2026), [Meta-SecAlign](https://arxiv.org/abs/2507.02735) (Chen et al., 2025), [SecAlign](https://arxiv.org/abs/2410.05451) (Chen et al., 2024), [DPO](https://arxiv.org/abs/2305.18290) (Rafailov et al., 2023), [On-Policy Distillation](https://thinkingmachines.ai/blog/on-policy-distillation/) (Thinking Machines Lab), [Heads of Security](https://arxiv.org/abs/2610.37657) (Shilov et al., 2026), [TFTV](https://arxiv.org/abs/2609.09054) (Perin et al., 2026), [WACE](https://arxiv.org/abs/2610.21189) (Ebrahimpour-Boroojeny et al., 2026), and [Optuna](https://optuna.org).
 - **Evaluations & Judge:** [AgentDojo](https://arxiv.org/abs/2406.13352), [SEP](https://arxiv.org/abs/2403.06833), [HarmBench](https://arxiv.org/abs/2402.04249), [JailbreakBench](https://arxiv.org/abs/2404.01318), [XSTest](https://arxiv.org/abs/2308.01263), and [TypeSafe Jev 1.14](https://typesafe.ai) via [OpenRouter](https://openrouter.ai).
 
 ## License

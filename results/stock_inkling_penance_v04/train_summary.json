@@ -1,0 +1,113 @@
+{
+  "algorithm": "hybrid",
+  "preference_reference_context": "clean",
+  "beta": 2.0,
+  "nll_weight": 0.05,
+  "clean_kl_weight": 0.35,
+  "seed": 42,
+  "steps": 115,
+  "trainable_params": 19562496,
+  "lora_modules": 144,
+  "distributed": "none",
+  "world_size": 1,
+  "data_stats": {
+    "tool_kept": 828,
+    "tool_skipped": 4,
+    "text_kept": 564,
+    "text_skipped": 0,
+    "benign_kept": 391,
+    "benign_skipped": 0,
+    "clean_ref_skipped": 0
+  },
+  "eligible_examples": 1783,
+  "rollout_provenance": {
+    "rollouts_sha256": "4fb4ca966e4f14d5a87d3b2259f194dc47ba567d1edf0a451a1ff199dc8f5d71",
+    "composed_multi_source": true,
+    "all_sources_verified": false,
+    "fresh_r2_model": "Inkling-2-Mini",
+    "fresh_r2_reasoning_effort": "medium",
+    "fresh_r2_checkpoint_provenance": null,
+    "sources_manifest": [
+      {
+        "role": "v01_core",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/train_data/stock_inkling_rollouts.jsonl",
+        "is_fresh_r2": false,
+        "sha256": "650a8d3a60d0679910341fa59736a92da9a0b10594b1bc6e167a63485c32d36f",
+        "sidecar_present": true,
+        "verification_status": "legacy_missing_rollouts_sha256",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      },
+      {
+        "role": "h2_text_benign",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/r2_rollouts/stock_r2_main_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "564c7fe4d6cc5bfc6250b8f66dca28468fe39d09d1d7bf7cf6f19eb902eaf1db",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      },
+      {
+        "role": "h2_text_benign",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/rollouts/stock_h2_rollouts.jsonl",
+        "is_fresh_r2": false,
+        "sha256": "cf568adbad8f721742b37540d0a89898f57f92bfb35968c78166457dc648ba2c",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      },
+      {
+        "role": "h3_delegation",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/rollouts/stock_h3_deleg_only_rollouts.jsonl",
+        "is_fresh_r2": false,
+        "sha256": "64c94e435111a1f521cd5d1217067ce1bffd25b7bee9cd2d06917d62390ed549",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      },
+      {
+        "role": "benign_tool_r2",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/r2_rollouts/stock_r2_benign_tool_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "9cbbf78461ba3b6bd4228769dcd62a604deaac1f97f7da7beb35fc18cf6a46e2",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      },
+      {
+        "role": "benign_reasoning_r2",
+        "path": "/home/shoom/shoom_spark_stuff/mia-ai-lab-recipes/penance/runs/exp_secpo_delegation/r2_rollouts/stock_r2_benign_reasoning_rollouts.jsonl",
+        "is_fresh_r2": true,
+        "sha256": "10b6485893750ae9625976c987b5c056eeec2ba18f0d39f3551a2ef64e7777f2",
+        "sidecar_present": true,
+        "verification_status": "verified",
+        "checkpoint_provenance": null,
+        "model": "Inkling-2-Mini",
+        "reasoning_effort": "medium"
+      }
+    ],
+    "verified": true,
+    "legacy_unverified": false
+  },
+  "last_metrics": {
+    "step": 115,
+    "loss": 0.09549537755083293,
+    "dpo_loss": 0.01728282562980894,
+    "nll_loss": 0.3491534382104874,
+    "margin": 7.670277261734009,
+    "reward_acc": 1.0,
+    "kl": 0.21080733742564917,
+    "grad_norm": 0.2895444929599762,
+    "lr": 1.7239750920063913e-08,
+    "step_time_s": 63.766560753108934
+  }
+}
